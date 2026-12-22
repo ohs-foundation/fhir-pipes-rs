@@ -881,8 +881,12 @@ mod tests {
         // says only that; a setup that runs, with keys duckdb can still
         // quote in the query's error, gives the query's failure.
         for (setup, lib, says) in [
+            // An http secret, since duckdb downloads an extension to make an
+            // s3 one.
             (
-                "CREATE SECRET s (TYPE s3, KEY_ID 'AKIAXYZ', SECRET 'shh');".to_string(),
+                "CREATE SECRET s (TYPE http, BEARER_TOKEN 'shh', \
+                 EXTRA_HTTP_HEADERS MAP {'X-Key': 'AKIAXYZ'});"
+                    .to_string(),
                 "Bad",
                 failed,
             ),
