@@ -36,7 +36,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 geojson = "1"
 # The defaults (earcut, spade, multithreading through rayon) are unused.
-geo = { version = "0.33", default-features = false }
+geo = { version = "0.34", default-features = false }
 wkb = "0.9"
 base64 = "0.23"
 sha2 = "0.11"
