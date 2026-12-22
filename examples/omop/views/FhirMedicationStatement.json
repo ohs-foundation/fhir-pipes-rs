@@ -1,0 +1,122 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedicationStatement",
+  "name": "FhirMedicationStatement",
+  "title": "Medication statements, a row per coding",
+  "status": "draft",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "MedicationStatement",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "context.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "patient_reported",
+          "path": "informationSource.getReferenceKey(Patient).exists()",
+          "type": "boolean"
+        },
+        {
+          "name": "sig",
+          "path": "dosage.first().text",
+          "type": "string"
+        },
+        {
+          "name": "medication_id",
+          "path": "medication.ofType(Reference).getReferenceKey(Medication)",
+          "type": "string"
+        },
+        {
+          "name": "text",
+          "path": "medication.ofType(CodeableConcept).text",
+          "type": "string"
+        },
+        {
+          "name": "effective_text",
+          "path": "effective.ofType(dateTime).toString()",
+          "type": "string"
+        },
+        {
+          "name": "effective_at",
+          "path": "effective.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "effective_start_text",
+          "path": "effective.ofType(Period).start.toString()",
+          "type": "string"
+        },
+        {
+          "name": "effective_start_at",
+          "path": "effective.ofType(Period).start",
+          "type": "dateTime"
+        },
+        {
+          "name": "effective_end_text",
+          "path": "effective.ofType(Period).end.toString()",
+          "type": "string"
+        },
+        {
+          "name": "effective_end_at",
+          "path": "effective.ofType(Period).end",
+          "type": "dateTime"
+        },
+        {
+          "name": "has_modifier",
+          "path": "modifierExtension.exists()",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "forEachOrNull": "medication.ofType(CodeableConcept).coding",
+      "column": [
+        {
+          "name": "coding_index",
+          "path": "%rowIndex",
+          "type": "integer"
+        },
+        {
+          "name": "system",
+          "path": "system",
+          "type": "uri"
+        },
+        {
+          "name": "code",
+          "path": "code",
+          "type": "code"
+        },
+        {
+          "name": "display",
+          "path": "display",
+          "type": "string"
+        },
+        {
+          "name": "user_selected",
+          "path": "userSelected",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

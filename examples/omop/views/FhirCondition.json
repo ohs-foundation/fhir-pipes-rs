@@ -1,0 +1,132 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirCondition",
+  "name": "FhirCondition",
+  "title": "Conditions, a row per coding",
+  "status": "draft",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Condition",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "verification",
+          "path": "verificationStatus.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "clinical_status",
+          "path": "clinicalStatus.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "text",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "onset_text",
+          "path": "onset.ofType(dateTime).toString()",
+          "type": "string"
+        },
+        {
+          "name": "onset_at",
+          "path": "onset.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "onset_start_text",
+          "path": "onset.ofType(Period).start.toString()",
+          "type": "string"
+        },
+        {
+          "name": "onset_start_at",
+          "path": "onset.ofType(Period).start",
+          "type": "dateTime"
+        },
+        {
+          "name": "recorded_text",
+          "path": "recordedDate.toString()",
+          "type": "string"
+        },
+        {
+          "name": "recorded_at",
+          "path": "recordedDate",
+          "type": "dateTime"
+        },
+        {
+          "name": "abatement_text",
+          "path": "abatement.ofType(dateTime).toString()",
+          "type": "string"
+        },
+        {
+          "name": "abatement_at",
+          "path": "abatement.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "abatement_end_text",
+          "path": "abatement.ofType(Period).end.toString()",
+          "type": "string"
+        },
+        {
+          "name": "abatement_end_at",
+          "path": "abatement.ofType(Period).end",
+          "type": "dateTime"
+        },
+        {
+          "name": "has_modifier",
+          "path": "modifierExtension.exists()",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "forEachOrNull": "code.coding",
+      "column": [
+        {
+          "name": "coding_index",
+          "path": "%rowIndex",
+          "type": "integer"
+        },
+        {
+          "name": "system",
+          "path": "system",
+          "type": "uri"
+        },
+        {
+          "name": "code",
+          "path": "code",
+          "type": "code"
+        },
+        {
+          "name": "display",
+          "path": "display",
+          "type": "string"
+        },
+        {
+          "name": "user_selected",
+          "path": "userSelected",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+{"resourceType": "MedicationRequest", "id": "q1", "status": "active", "intent": "instance-order", "subject": {"reference": "Patient/p1"}, "medicationReference": {"reference": "Medication/m1"}, "authoredOn": "2024-03-15", "dispenseRequest": {"quantity": {"value": 24}}}
+{"resourceType": "MedicationRequest", "id": "q2", "status": "active", "intent": "proposal", "subject": {"reference": "Patient/p1"}, "medicationReference": {"reference": "Medication/m1"}, "authoredOn": "2024-03-15"}

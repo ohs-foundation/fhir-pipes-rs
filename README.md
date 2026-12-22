@@ -129,6 +129,11 @@ for a run: `import run --param base=https://example.org`.
 | The DHIS2 connector and its options | [docs/dhis2.md](docs/dhis2.md) |
 | Writing and checking maps | [docs/maps.md](docs/maps.md) |
 
+## OMOP
+
+[examples/omop](examples/omop) is a package for `refresh` that writes OMOP CDM
+v5.4 tables. Its README says how to download the OHDSI vocabularies it needs.
+
 ## Commands
 
 Run `fhir-pipes <command> --help` for every option.

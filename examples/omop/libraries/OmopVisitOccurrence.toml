@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopVisitOccurrence"
+name = "OmopVisitOccurrence"
+title = "OMOP visit_occurrence"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 visit_occurrence table."
+
+[[depends_on]]
+label = "visit"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlVisit"

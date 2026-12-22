@@ -1,0 +1,12 @@
+# FHIR to OMOP. See README.md: build the Libraries and set OMOP_VOCABULARY and
+# OMOP_CODE_MAPS before a refresh.
+data = "out/warehouse"
+views = "views"
+libraries = ["out/libraries"]
+
+[server]
+base = "http://localhost:8080/fhir"
+name = "omop"
+
+[tables]
+strip_prefix = ["omop_"]         # OmopPerson writes the table person

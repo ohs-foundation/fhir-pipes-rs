@@ -1,0 +1,52 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationValue",
+  "name": "FhirObservationValue",
+  "title": "Codings of coded Observation values",
+  "status": "draft",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Observation",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "forEach": "value.ofType(CodeableConcept).coding",
+      "column": [
+        {
+          "name": "coding_index",
+          "path": "%rowIndex",
+          "type": "integer"
+        },
+        {
+          "name": "system",
+          "path": "system",
+          "type": "uri"
+        },
+        {
+          "name": "code",
+          "path": "code",
+          "type": "code"
+        },
+        {
+          "name": "display",
+          "path": "display",
+          "type": "string"
+        },
+        {
+          "name": "user_selected",
+          "path": "userSelected",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

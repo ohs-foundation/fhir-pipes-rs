@@ -1,0 +1,6 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlConcept"
+name = "EtlConcept"
+title = "Concepts looked up by name"
+status = "draft"
+kind = "SQLQuery"
+description = "Type concepts and measurement operators, from the vocabulary."

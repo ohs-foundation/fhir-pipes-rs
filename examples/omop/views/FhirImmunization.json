@@ -1,0 +1,97 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirImmunization",
+  "name": "FhirImmunization",
+  "title": "Immunizations, a row per coding",
+  "status": "draft",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Immunization",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "patient.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "text",
+          "path": "vaccineCode.text",
+          "type": "string"
+        },
+        {
+          "name": "lot_number",
+          "path": "lotNumber",
+          "type": "string"
+        },
+        {
+          "name": "quantity",
+          "path": "doseQuantity.value",
+          "type": "decimal"
+        },
+        {
+          "name": "occurrence_text",
+          "path": "occurrence.ofType(dateTime).toString()",
+          "type": "string"
+        },
+        {
+          "name": "occurrence_at",
+          "path": "occurrence.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "has_modifier",
+          "path": "modifierExtension.exists()",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "forEachOrNull": "vaccineCode.coding",
+      "column": [
+        {
+          "name": "coding_index",
+          "path": "%rowIndex",
+          "type": "integer"
+        },
+        {
+          "name": "system",
+          "path": "system",
+          "type": "uri"
+        },
+        {
+          "name": "code",
+          "path": "code",
+          "type": "code"
+        },
+        {
+          "name": "display",
+          "path": "display",
+          "type": "string"
+        },
+        {
+          "name": "user_selected",
+          "path": "userSelected",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}
