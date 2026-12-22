@@ -32,8 +32,10 @@ gives them out from its own site, free of charge. Each user downloads their own.
    | ICD-10-CM (United States) | `ICD10CM` | `http://hl7.org/fhir/sid/icd-10-cm` |
    | Units | `UCUM` | `http://unitsofmeasure.org` |
 
-   Always take `SNOMED`, `LOINC`, `RxNorm`, `RxNorm Extension` and `UCUM`,
-   even if your data does not use them: the other vocabularies map to them.
+   Always take `SNOMED`, `LOINC`, `RxNorm` and `RxNorm Extension`, even if
+   your data does not use them: the other vocabularies map to them. `UCUM`
+   came with our download without being listed; check `VOCABULARY.csv` for it. `CVX` is easy to
+   miss: without it, vaccine codes stay unmapped.
    `ICD10` and `ICD10CM` are different code systems. WHO SMART Guidelines use
    `ICD10`.
 4. Untick `CPT4` unless your data has CPT codes. It needs an extra step with
@@ -43,7 +45,8 @@ gives them out from its own site, free of charge. Each user downloads their own.
    You can download the others meanwhile.
 6. Press **Download vocabularies**, name the bundle, and choose version 5.x.
    Athena emails a link when the zip is ready, which takes from minutes to a
-   few hours. The link is also under **Download history**.
+   few hours. The link is also under **Download history**. With the
+   vocabularies above the zip is about 1 GB, and 5 GB unzipped.
 7. Unzip it outside this repository, or into `examples/omop/vocabulary/`,
    which Git ignores:
 
@@ -102,13 +105,23 @@ fhir-pipes terminology conceptmap <ConceptMap URL> --package <package.tgz> \
   --out code-maps/guideline.csv
 ```
 
-Or by hand, with the header of [code-maps/none.csv](code-maps/none.csv) (keep
+The data dictionary of a guideline (Web Annex A, a spreadsheet) is often the
+better source. The HIV and immunization ones give ICD-10, LOINC and SNOMED GPS
+codes for most data elements, each with its relationship. Copy the element id
+to `source_code`, and each code to a row of its own.
+
+Write the CSV by hand, or from such a spreadsheet, with the header of [code-maps/none.csv](code-maps/none.csv) (keep
 that file: the folder must hold at least one). Fill in `source_system`,
 `source_code`, `target_system`, `target_code` and `relationship`. Only
 `equivalent` and `source-is-narrower-than-target` are used: a target more
-specific than the record would add something nobody recorded. A code is taken
+specific than the record would add something nobody recorded. An `equivalent`
+code is preferred to a wider one, whatever its code system. A code is taken
 through one map, not a chain of them. A code's own OMOP concept, when it has
 one, comes first.
+
+Check the result with someone who knows the guideline. A wider code loses
+detail: the HIV guideline's "syphilis counselling" becomes "infectious disease
+counseling note". The source code is always kept beside the concept.
 
 **ICD-11, ICHI and ICF** need a code map too. OHDSI's
 [vocabulary build](https://github.com/OHDSI/Vocabulary-v5.0) had none of them
@@ -130,8 +143,8 @@ The rules that matter most:
   "history of malaria" becomes an `observation`. One code can map to several
   concepts, and gets a row for each.
 - **When an item has several codes**, one with a Standard concept wins, then
-  SNOMED, LOINC, RxNorm and CVX before ICD-10, before ATC, before mapped
-  codes, then the one the user selected.
+  SNOMED, LOINC, RxNorm and CVX before ICD-10, before ATC, before codes that
+  need a code map, then the one the user selected.
 - **Status**: planned, cancelled, not-done and entered-in-error records are
   left out and counted. So is anything with a modifier extension, since it
   can reverse the meaning. A provisional, differential or refuted diagnosis

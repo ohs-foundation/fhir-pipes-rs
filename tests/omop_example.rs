@@ -84,7 +84,8 @@ fn the_omop_example_writes_the_cdm_tables() {
 
     // c1 has an ICD-10 and a SNOMED code, c3 a code with two Standard
     // concepts, c5 a guideline's code mapped to ICD-10 by a code map, c14 a
-    // code the vocabulary reused. c6, c13 and c15 have no concept.
+    // code the vocabulary reused, c16 a guideline's code with an equivalent
+    // ICD-10 code and a wider SNOMED one. c6, c13 and c15 have no concept.
     assert_eq!(
         named(
             "condition_occurrence",
@@ -97,6 +98,7 @@ fn the_omop_example_writes_the_cdm_tables() {
             "c13|0|0|fever",
             "c14|1|15|X-REUSED",
             "c15|0|0|G-NARROWER",
+            "c16|1|0|G-BOTH",
             "c2|1|11|X-MALARIA",
             "c3|1|12|X-TWO",
             "c3|2|12|X-TWO",

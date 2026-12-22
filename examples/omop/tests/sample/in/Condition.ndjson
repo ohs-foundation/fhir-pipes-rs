@@ -13,3 +13,4 @@
 {"resourceType": "Condition", "id": "c13", "subject": {"reference": "Patient/p1"}, "code": {"text": "fever"}, "onsetDateTime": "2024-03-15"}
 {"resourceType": "Condition", "id": "c14", "subject": {"reference": "Patient/p1"}, "code": {"coding": [{"system": "http://hl7.org/fhir/sid/icd-10", "code": "X-REUSED", "display": "x-reused"}]}, "onsetDateTime": "2024-03-15"}
 {"resourceType": "Condition", "id": "c15", "subject": {"reference": "Patient/p1"}, "code": {"coding": [{"system": "http://example.org/guideline", "code": "G-NARROWER", "display": "g-narrower"}]}, "onsetDateTime": "2024-03-15"}
+{"resourceType": "Condition", "id": "c16", "subject": {"reference": "Patient/p1"}, "code": {"coding": [{"system": "http://example.org/guideline", "code": "G-BOTH", "display": "g-both"}]}, "onsetDateTime": "2024-03-15"}

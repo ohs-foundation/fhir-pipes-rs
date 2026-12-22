@@ -25,17 +25,21 @@ WITH used AS (
 ), code_map AS (
   -- Tables written by `fhir-pipes terminology conceptmap`. A target narrower
   -- than the source would say more than the record does, so it is not used.
-  SELECT DISTINCT source_system, source_code, target_system, target_code
+  SELECT source_system, source_code, target_system, target_code, min(relationship) AS relationship
   FROM read_csv(getenv('OMOP_CODE_MAPS') || '/*.csv', header = true, all_varchar = true, union_by_name = true)
   WHERE relationship IN ('equivalent', 'source-is-narrower-than-target')
+  GROUP BY ALL
 ), wanted AS (
-  SELECT system, code, system AS lookup_system, code AS lookup_code, false AS bridged
+  SELECT system, code, system AS lookup_system, code AS lookup_code, NULL AS relationship
   FROM used WHERE system IS NOT NULL AND code IS NOT NULL
   UNION
-  SELECT u.system, u.code, m.target_system, m.target_code, true
+  SELECT u.system, u.code, m.target_system, m.target_code, m.relationship
   FROM used AS u JOIN code_map AS m ON m.source_system = u.system AND m.source_code = u.code
 ), source AS (
-  SELECT w.*, s.vocabulary_id, s.priority, c.concept_id
+  -- The code itself is preferred to an equivalent one from a code map, and
+  -- that to a wider one, before the code system counts.
+  SELECT w.*, s.vocabulary_id, c.concept_id,
+    s.priority + CASE w.relationship WHEN 'equivalent' THEN 10 WHEN 'source-is-narrower-than-target' THEN 20 ELSE 0 END AS priority
   FROM wanted AS w
   LEFT JOIN systems AS s ON s.system = w.lookup_system
   LEFT JOIN read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT.csv', delim = '\t', header = true, quote = '', all_varchar = true) AS c
@@ -60,8 +64,8 @@ WITH used AS (
   FROM standard WHERE relationship_id = 'Maps to value'
   GROUP BY concept_id_1 HAVING count(DISTINCT concept_id) = 1
 )
-SELECT s.system, s.code, s.lookup_system, s.lookup_code, s.bridged, s.vocabulary_id, s.priority,
-  CASE WHEN NOT s.bridged THEN CAST(s.concept_id AS BIGINT) END AS source_concept_id,
+SELECT s.system, s.code, s.lookup_system, s.lookup_code, s.relationship, s.vocabulary_id, s.priority,
+  CASE WHEN s.relationship IS NULL THEN CAST(s.concept_id AS BIGINT) END AS source_concept_id,
   CAST(t.concept_id AS BIGINT) AS concept_id, t.domain_id,
   CAST(v.concept_id AS BIGINT) AS value_concept_id
 FROM source AS s

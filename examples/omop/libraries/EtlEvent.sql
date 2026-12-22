@@ -143,7 +143,7 @@ WITH coded AS (
   FROM dated AS d LEFT JOIN codes AS c ON c.system = d.system AND c.code = d.code
   QUALIFY dense_rank() OVER (
     PARTITION BY d.resource_type, d.id, d.item
-    ORDER BY c.concept_id IS NULL, d.code IS NULL, c.priority + CASE WHEN c.bridged THEN 10 ELSE 0 END NULLS LAST,
+    ORDER BY c.concept_id IS NULL, d.code IS NULL, c.priority NULLS LAST,
       coalesce(d.user_selected, false) DESC, d.coding_index, c.lookup_system, c.lookup_code) = 1
 ), answers AS (
   SELECT id, -1 AS item, coding_index, system, code, user_selected FROM value
@@ -154,7 +154,7 @@ WITH coded AS (
   FROM answers AS a LEFT JOIN codes AS c ON c.system = a.system AND c.code = a.code
   QUALIFY row_number() OVER (
     PARTITION BY a.id, a.item
-    ORDER BY c.concept_id IS NULL, c.priority + CASE WHEN c.bridged THEN 10 ELSE 0 END NULLS LAST,
+    ORDER BY c.concept_id IS NULL, c.priority NULLS LAST,
       coalesce(a.user_selected, false) DESC, a.coding_index, c.concept_id) = 1
 ), unit AS (
   SELECT system, code, min(concept_id) AS concept_id, min(source_concept_id) AS source_concept_id
