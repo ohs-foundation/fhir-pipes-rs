@@ -215,15 +215,20 @@ fn an_unknown_step_is_400() {
 
 #[test]
 fn an_unwritable_runs_directory_is_503_and_starts_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, config) = setup_with_raw("");
     let s = start_api(&config, &[]);
     let runs = data(&config).join(".serve/runs");
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o500)).unwrap();
+    // A file in its place, not a read-only mode, which root writes through.
+    fs::remove_dir(&runs).unwrap();
+    fs::write(&runs, "").unwrap();
     let (status, _) = s.post("/run", Some("{}"));
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(status, 503);
-    assert_eq!(fs::read_dir(&runs).unwrap().count(), 0);
+    fs::remove_file(&runs).unwrap();
+    fs::create_dir(&runs).unwrap();
+    // Not a 409: the refused run is not under way.
+    let id = s.start_run(r#"{"only": ["views"]}"#);
+    s.finished(&id);
+    assert_eq!(fs::read_dir(&runs).unwrap().count(), 1);
 }
 
 #[test]
@@ -345,11 +350,7 @@ fn cancel_stops_a_running_child_and_its_hook_writer() {
         .trim()
         .parse()
         .unwrap();
-    // SAFETY: signal 0 only checks that the process exists.
-    assert!(
-        unsafe { libc::kill(pid, 0) } != 0,
-        "the hook's writer outlived the cancel"
-    );
+    assert!(!pid_alive(pid), "the hook's writer outlived the cancel");
     delivered(&s, &id);
     let (status, _) = s.post(&format!("/runs/{id}/cancel"), None);
     assert_eq!(status, 409);
@@ -576,7 +577,16 @@ fn read_pid(path: &Path) -> i32 {
     }
 }
 
+/// Whether `pid` still runs. A zombie does not: it was stopped, and is only
+/// not reaped yet, which some containers' PID 1 is slow to do or never does.
 fn pid_alive(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, rest)) = stat.rsplit_once(')')
+        && rest.trim_start().starts_with('Z')
+    {
+        return false;
+    }
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
 }
@@ -804,7 +814,6 @@ fn a_cancel_during_the_publish_lets_it_finish() {
 /// rather than being forgotten.
 #[test]
 fn an_unrecordable_recovery_stops_serve_at_start() {
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, config) = setup_with_raw("");
     let run = data(&config).join(".serve/runs/20261021T020000Z-7f3a");
     fs::create_dir_all(&run).unwrap();
@@ -813,9 +822,10 @@ fn an_unrecordable_recovery_stops_serve_at_start() {
         json_record("20261021T020000Z-7f3a", "running"),
     )
     .unwrap();
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o500)).unwrap();
+    // The record is written through run.json.tmp: a directory there stops the
+    // write, which a read-only mode would not do for root.
+    fs::create_dir(run.join("run.json.tmp")).unwrap();
     let (code, stderr) = serve_fails(&config, "127.0.0.1:0", &[("FHIR_PIPES_SERVE_TOKEN", TOKEN)]);
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("20261021T020000Z-7f3a"), "{stderr}");
 }
