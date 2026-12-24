@@ -20,6 +20,7 @@ use crate::files_form::{self, FilesForm};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
+use crate::settings::typed_folder;
 use crate::tables::{Format, PreviewWork, Work, table_made, types_in};
 use crate::ui::{
     Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under, labelled,
@@ -184,12 +185,12 @@ impl TablesPage {
         self.types = if dir.is_empty() {
             Ok(BTreeSet::new())
         } else {
-            types_in(Path::new(&dir)).map_err(|e| format!("Could not read the folder: {e}"))
+            types_in(&typed_folder(&dir)).map_err(|e| format!("Could not read the folder: {e}"))
         };
         let out = if dir.is_empty() {
             String::new()
         } else {
-            Path::new(&dir).join("tables").display().to_string()
+            typed_folder(&dir).join("tables").display().to_string()
         };
         if self.out.read(cx).value().trim() == self.default_out {
             self.out
@@ -216,7 +217,7 @@ impl TablesPage {
     }
 
     fn input_dir(&self) -> PathBuf {
-        PathBuf::from(&self.looked_at)
+        typed_folder(&self.looked_at)
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -230,12 +231,17 @@ impl TablesPage {
         } else if out.is_empty() {
             Message::Problem("Choose an output folder.".into())
         } else {
-            let started = Work::new(&self.input_dir(), Path::new(&out), &self.chosen(), format)
-                .map_err(|e| format!("Could not prepare the tables: {e}"))
-                .and_then(|work| {
-                    let (run, events) = process::start(&work.call())?;
-                    Ok((run, work, events))
-                });
+            let started = Work::new(
+                &self.input_dir(),
+                &typed_folder(&out),
+                &self.chosen(),
+                format,
+            )
+            .map_err(|e| format!("Could not prepare the tables: {e}"))
+            .and_then(|work| {
+                let (run, events) = process::start(&work.call())?;
+                Ok((run, work, events))
+            });
             match started {
                 Ok((run, work, events)) => {
                     self.running = Some((run, work));
@@ -511,7 +517,7 @@ impl TablesPage {
                 .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
         };
         let made = matches!(self.message, Message::Good(_));
-        let out = PathBuf::from(self.out.read(cx).value().trim());
+        let out = typed_folder(&self.out.read(cx).value());
         let header = header("Tables", "CSV or Parquet files made from an export", cx)
             .when(made, |this| {
                 this.child(

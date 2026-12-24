@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::process::Call;
 use crate::progress;
 use crate::servers::{Kind, Server};
+use crate::settings::typed_folder;
 
 /// What the window asks to have downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +45,7 @@ impl Export {
         Ok(Export {
             server: server.clone(),
             types,
-            out: PathBuf::from(out),
+            out: typed_folder(out),
             incremental,
         })
     }

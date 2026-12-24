@@ -5,10 +5,12 @@ use std::path::Path;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, TestSupportExt as _, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, div, px};
 
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
+use crate::menus;
+use crate::process;
 use crate::servers_page::{ServersChanged, ServersPage};
 use crate::sources_page::{MakeTables, SourcesPage};
 use crate::tables_page::TablesPage;
@@ -124,13 +126,13 @@ impl Shell {
             },
         )
         .detach();
-        // The window closes once a view with edits is saved or given up.
         let shell = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
+        let may_close = move |window: &mut Window, cx: &mut App| {
             shell
                 .update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
-        });
+        };
+        menus::close_when(may_close, window, cx);
         let sources = cx.new(|_| SourcesPage::new(settings));
         cx.subscribe_in(&sources, window, |this, _, MakeTables(out), window, cx| {
             this.make_tables(out, window, cx)
@@ -149,15 +151,20 @@ impl Shell {
         }
     }
 
+    /// Whether the window can close now. Else it closes once a view with
+    /// edits is saved or given up, and what is running may be stopped.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.views.update(cx, |views, cx| views.changed(cx)) {
-            return true;
+        if self.views.update(cx, |views, cx| views.changed(cx)) {
+            self.go(Place::Views, window, cx);
+            self.views
+                .update(cx, |views, cx| views.leave(menus::close, window, cx));
+            return false;
         }
-        self.go(Place::Views, window, cx);
-        self.views.update(cx, |views, cx| {
-            views.leave(|window, _| window.remove_window(), window, cx)
-        });
-        false
+        if process::running() {
+            menus::close(window, cx);
+            return false;
+        }
+        true
     }
 
     fn servers_changed(

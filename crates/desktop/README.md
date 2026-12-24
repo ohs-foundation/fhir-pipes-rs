@@ -15,6 +15,10 @@ A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses an
 External sources. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is.
 
+The menu bar has the usual Mac items. Quitting, or closing the window, asks first while an
+export, import, table or refresh is going on, and then stops it. In a folder field, `~` is the
+home folder, and a folder with no place to start from is in the home folder.
+
 ## Saved servers
 
 | Type | Sign-in |
