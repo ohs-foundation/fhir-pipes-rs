@@ -1,18 +1,28 @@
 //! `views test`: run SQL-on-FHIR test-case files in memory and compare each
 //! case's rows with what it expects.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use fhir_pipes_sof::ViewDefinition;
+use serde_json::{Value, json};
 
 use super::diagnostic;
 use crate::error::{Findings, usage};
 
+/// What a run of `views test` prints, and which view it tests.
+pub(super) struct Options<'a> {
+    /// The view that every case is run with, in place of its own.
+    pub(super) view: Option<&'a Path>,
+    pub(super) json: bool,
+    pub(super) color: bool,
+}
+
 /// Run the test-case file `manifest`, or every `.json` file in the directory
-/// `manifest`, and print a summary; a failed case is a findings error.
-pub(super) fn run(manifest: &Path, color: bool) -> Result<()> {
+/// `manifest`, and print each case; a failed case is a findings error.
+pub(super) fn run(manifest: &Path, options: &Options) -> Result<()> {
     let mut files = Vec::new();
     if manifest.is_dir() {
         let mut entries = crate::fs::sorted_entries(manifest)
@@ -22,26 +32,92 @@ pub(super) fn run(manifest: &Path, color: bool) -> Result<()> {
     } else {
         files.push(manifest.to_path_buf());
     }
-    let (mut pass, mut total) = (0usize, 0usize);
+    let view = options.view.map(read_test_view).transpose()?;
+    let mut cases = Vec::new();
     for file in &files {
-        let (p, t) = run_test_file(file, color)?;
-        pass += p;
-        total += t;
+        let ran = run_test_file(file, view.as_ref())?;
+        if !options.json {
+            ran.iter().for_each(|case| case.print(options.color));
+        }
+        cases.extend(ran);
     }
-    let summary = format!("{pass}/{total} passed");
-    if pass == total {
-        println!("{}", diagnostic::ok(&summary, color));
+
+    let pass = cases.iter().filter(|case| case.outcome.pass).count();
+    if options.json {
+        let cases: Vec<Value> = cases.iter().map(Case::to_json).collect();
+        println!("{}", serde_json::to_string_pretty(&cases)?);
     } else {
-        println!("{summary}");
+        let summary = format!("{pass}/{} passed", cases.len());
+        if pass == cases.len() {
+            println!("{}", diagnostic::ok(&summary, options.color));
+        } else {
+            println!("{summary}");
+        }
+    }
+    if pass < cases.len() {
         return Err(Findings.into());
     }
     Ok(())
 }
 
-/// Run one test-case file in memory, printing each case. Returns
-/// `(passed, total)`.
-fn run_test_file(path: &Path, color: bool) -> Result<(usize, usize)> {
-    let doc: serde_json::Value = serde_json::from_str(
+/// The view file at `path` as JSON, once it is known to be a view.
+fn read_test_view(path: &Path) -> Result<Value> {
+    let (text, _) = super::read_view(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// A test case that has run.
+struct Case {
+    /// The name of its file, and its place among the file's tests.
+    file: String,
+    index: usize,
+    title: String,
+    outcome: Outcome,
+}
+
+impl Case {
+    fn print(&self, color: bool) {
+        let Case { file, title, .. } = self;
+        let marker = diagnostic::marker(self.outcome.pass, color);
+        if self.outcome.pass {
+            println!("  {marker} [{file}] {title}");
+        } else {
+            println!("  {marker} [{file}] {title}: {}", self.outcome.detail);
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut case = json!({
+            "file": self.file,
+            "index": self.index,
+            "title": self.title,
+            "passed": self.outcome.pass,
+        });
+        if !self.outcome.pass {
+            case["message"] = json!(self.outcome.detail);
+        }
+        if let Some((columns, rows)) = &self.outcome.rows {
+            case["columns"] = json!(columns);
+            case["rows"] = json!(rows);
+        }
+        case
+    }
+}
+
+/// How a test case ended.
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    pass: bool,
+    /// Why it failed; empty for one that passed.
+    detail: String,
+    /// The columns and rows the view gave, unless it could not run.
+    rows: Option<(Vec<String>, Vec<Value>)>,
+}
+
+/// Run the cases of one file in memory, with `view` in place of their own when
+/// there is one.
+fn run_test_file(path: &Path, view: Option<&Value>) -> Result<Vec<Case>> {
+    let doc: Value = serde_json::from_str(
         &fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))
             .map_err(usage)?,
@@ -49,77 +125,93 @@ fn run_test_file(path: &Path, color: bool) -> Result<(usize, usize)> {
     .with_context(|| format!("parsing {}", path.display()))
     .map_err(usage)?;
 
-    let resources: Vec<serde_json::Value> = doc
-        .get("resources")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let empty = Vec::new();
-    let tests = doc
-        .get("tests")
-        .and_then(|v| v.as_array())
-        .unwrap_or(&empty);
+    let list = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned();
+    let resources = list(&doc, "resources").unwrap_or_default();
+    let tests = list(&doc, "tests").unwrap_or_default();
 
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let (mut pass, mut total) = (0usize, 0usize);
-    for test in tests {
-        total += 1;
-        let title = test
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("<untitled>");
-        let (ok, detail) = run_one_test(test, &resources);
-        let marker = diagnostic::marker(ok, color);
-        if ok {
-            pass += 1;
-            println!("  {marker} [{name}] {title}");
-        } else {
-            println!("  {marker} [{name}] {title}: {detail}");
+    // A case with no view tests the one its file is named after:
+    // `views/tests/Names.json` has the tests of `views/Names.json`.
+    let mut view = view.map(Cow::Borrowed);
+    if view.is_none() && tests.iter().any(|test| test.get("view").is_none()) {
+        let beside = path
+            .canonicalize()
+            .ok()
+            .and_then(|path| Some(path.parent()?.parent()?.join(path.file_name()?)));
+        if let Some(beside) = beside.filter(|path| path.is_file()) {
+            view = Some(Cow::Owned(read_test_view(&beside)?));
         }
     }
-    Ok((pass, total))
+    let replace = matches!(view, Some(Cow::Borrowed(_)));
+
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let run = |(index, test): (usize, &Value)| {
+        let own = test.get("view").filter(|_| !replace);
+        let view = own.or(view.as_deref()).unwrap_or(&Value::Null);
+        let own = list(test, "resources");
+        Case {
+            file: file.to_string(),
+            index,
+            title: test
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("<untitled>")
+                .to_string(),
+            outcome: run_one_test(test, view, own.as_ref().unwrap_or(&resources)),
+        }
+    };
+    Ok(tests.iter().enumerate().map(run).collect())
 }
 
-fn run_one_test(test: &serde_json::Value, resources: &[serde_json::Value]) -> (bool, String) {
-    use serde_json::Value;
+fn run_one_test(test: &Value, view: &Value, resources: &[Value]) -> Outcome {
     let expect_error = test
         .get("expectError")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let failed = |detail: String| Outcome {
+        pass: expect_error,
+        detail,
+        rows: None,
+    };
 
-    let view = match ViewDefinition::from_json(&test.get("view").cloned().unwrap_or(Value::Null)) {
+    if view.is_null() {
+        return failed("the test has no view, and there is none with its file's name".into());
+    }
+    let view = match ViewDefinition::from_json(view) {
         Ok(v) => v,
-        Err(e) => return (expect_error, format!("parse error: {e}")),
+        Err(e) => return failed(format!("parse error: {e}")),
     };
     let result = match fhir_pipes_sof::execute_blocking(&view, resources) {
         Ok(r) => r,
-        Err(e) => return (expect_error, format!("execute error: {e}")),
+        Err(e) => return failed(format!("execute error: {e}")),
     };
-    if expect_error {
-        return (false, "expected an error but execution succeeded".into());
-    }
+    let columns: Vec<String> = result.columns.iter().map(|c| c.name.clone()).collect();
+    let rows = result.to_json_array();
 
-    if let Some(expect) = test.get("expect").and_then(Value::as_array) {
-        let actual = result.to_json_array();
-        if multiset_eq(&actual, expect) {
-            (true, String::new())
-        } else {
-            (false, format!("rows differ: got {}", Value::Array(actual)))
-        }
+    let list = |key: &str| test.get(key).and_then(Value::as_array);
+    let (pass, detail) = if expect_error {
+        (false, "expected an error but execution succeeded".into())
+    } else if let Some(expect) = list("expect") {
+        let detail = format!("rows differ: got {}", json!(rows));
+        (multiset_eq(&rows, expect), detail)
     } else if let Some(count) = test.get("expectCount").and_then(Value::as_u64) {
-        let got = result.data.len() as u64;
+        let got = rows.len() as u64;
         (got == count, format!("want {count} rows, got {got}"))
-    } else if let Some(cols) = test.get("expectColumns").and_then(Value::as_array) {
-        let got: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
-        let want: Vec<&str> = cols.iter().filter_map(Value::as_str).collect();
-        (got == want, format!("want columns {want:?}, got {got:?}"))
+    } else if let Some(want) = list("expectColumns") {
+        let want: Vec<&str> = want.iter().filter_map(Value::as_str).collect();
+        let detail = format!("want columns {want:?}, got {columns:?}");
+        (columns == want, detail)
     } else {
         (true, String::new())
+    };
+    Outcome {
+        pass,
+        detail: if pass { String::new() } else { detail },
+        rows: Some((columns, rows)),
     }
 }
 
 /// Order-insensitive comparison of two sets of JSON rows.
-fn multiset_eq(a: &[serde_json::Value], b: &[serde_json::Value]) -> bool {
+fn multiset_eq(a: &[Value], b: &[Value]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -131,8 +223,7 @@ fn multiset_eq(a: &[serde_json::Value], b: &[serde_json::Value]) -> bool {
 }
 
 /// JSON with object keys sorted, for comparing rows as sets.
-fn canonical_json(v: &serde_json::Value) -> String {
-    use serde_json::Value;
+fn canonical_json(v: &Value) -> String {
     match v {
         Value::Object(map) => {
             let sorted: std::collections::BTreeMap<&String, &Value> = map.iter().collect();
@@ -154,8 +245,6 @@ fn canonical_json(v: &serde_json::Value) -> String {
 mod tests {
     use super::*;
 
-    use serde_json::{Value, json};
-
     fn resources() -> Vec<Value> {
         vec![
             json!({"resourceType": "Patient", "id": "p1", "gender": "female"}),
@@ -176,6 +265,23 @@ mod tests {
             .extend(expect.as_object().unwrap().clone());
         test
     }
+
+    fn run_one_test(test: &Value, resources: &[Value]) -> (bool, String) {
+        let outcome = super::run_one_test(test, &test["view"], resources);
+        (outcome.pass, outcome.detail)
+    }
+
+    /// How many of a file's cases pass, and how many it has.
+    fn count(path: &Path, view: Option<&Value>) -> (usize, usize) {
+        let cases = run_test_file(path, view).unwrap();
+        (cases.iter().filter(|c| c.outcome.pass).count(), cases.len())
+    }
+
+    const PLAIN: Options = Options {
+        view: None,
+        json: false,
+        color: false,
+    };
 
     #[test]
     fn rows_are_compared_as_a_multiset_whatever_the_order() {
@@ -266,23 +372,50 @@ mod tests {
             json!([case(json!({"expectCount": 2})), case(json!({}))]),
         );
         fs::write(dir.path().join("notes.txt"), "not a test file").unwrap();
-        assert_eq!(
-            run_test_file(&dir.path().join("a.json"), false).unwrap(),
-            (2, 2)
-        );
-        run(dir.path(), false).unwrap();
+        assert_eq!(count(&dir.path().join("a.json"), None), (2, 2));
+        run(dir.path(), &PLAIN).unwrap();
 
         file("b.json", json!([case(json!({"expectCount": 5}))]));
-        assert_eq!(
-            run_test_file(&dir.path().join("b.json"), false).unwrap(),
-            (0, 1)
-        );
-        let err = run(dir.path(), false).unwrap_err();
+        assert_eq!(count(&dir.path().join("b.json"), None), (0, 1));
+        let err = run(dir.path(), &PLAIN).unwrap_err();
         assert!(err.is::<Findings>(), "{err:#}");
 
         // A file that is not JSON is the operator's to fix.
         fs::write(dir.path().join("c.json"), "{").unwrap();
-        let err = run(&dir.path().join("c.json"), false).unwrap_err();
+        let err = run(&dir.path().join("c.json"), &PLAIN).unwrap_err();
         assert_eq!(crate::error::exit_code(&err), 2, "{err:#}");
+    }
+
+    #[test]
+    fn a_case_with_no_view_tests_the_one_its_file_is_named_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        let file = tests.join("Names.json");
+        let doc = json!({"resources": resources(), "tests": [
+            {"title": "shared", "expectCount": 2},
+            // Resources of its own take the place of the file's.
+            {"title": "own", "resources": [resources()[0]], "expect": [
+                {"id": "p1", "gender": "female"}
+            ]},
+            {"title": "own view", "view": view(), "expectCount": 2},
+        ]});
+        fs::write(&file, doc.to_string()).unwrap();
+        assert_eq!(count(&file, None), (1, 3));
+
+        let mut named = view();
+        named["resourceType"] = json!("ViewDefinition");
+        fs::write(dir.path().join("Names.json"), named.to_string()).unwrap();
+        assert_eq!(count(&file, None), (3, 3));
+
+        // A given view is used for all of them.
+        named["resource"] = json!("Observation");
+        assert_eq!(count(&file, Some(&named)), (0, 3));
+        let case = &run_test_file(&file, Some(&named)).unwrap()[1];
+        let got = case.to_json();
+        assert_eq!(got["index"], 1);
+        assert_eq!(got["message"], "rows differ: got []");
+        assert_eq!(got["columns"], json!(["id", "gender"]));
+        assert_eq!(got["rows"], json!([]));
     }
 }

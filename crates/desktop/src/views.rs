@@ -160,6 +160,27 @@ pub fn files_in(dir: &Path) -> Result<Vec<ViewFile>, String> {
     Ok(paths.into_iter().filter_map(file).collect())
 }
 
+/// Writes the file whole or not at all, and keeps who may read it.
+pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    // A link stays one, to the changed file.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let mut partial = tempfile::Builder::new()
+        .prefix(".fhir-pipes-")
+        // What a new file has, less what the person's umask takes away.
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(folder)?;
+    partial.write_all(text.as_bytes())?;
+    if let Ok(earlier) = std::fs::metadata(&path) {
+        partial.as_file().set_permissions(earlier.permissions())?;
+    }
+    partial.as_file().sync_all()?;
+    partial.persist(&path)?;
+    Ok(())
+}
+
 /// What the views page remembers between runs of the app, and its file.
 #[derive(Debug, Clone)]
 pub struct Workbench {
@@ -317,5 +338,25 @@ mod tests {
             (files[1].name(), files[4].name()),
             ("Children".into(), "e.json".into())
         );
+    }
+
+    #[test]
+    fn a_saved_file_keeps_who_may_read_it_and_stays_a_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("a.json"), dir.path().join("b.json"));
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        replace_file(&link, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        // A new file is not private as a temporary one is.
+        let new = dir.path().join("c.json");
+        replace_file(&new, "x").unwrap();
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_ne!(mode & 0o044, 0, "{mode:o}");
     }
 }

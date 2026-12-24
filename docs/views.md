@@ -44,3 +44,32 @@ fhir-pipes views test crates/sof/tests/spec
 - `views validate` and `views lint` exit 1 when they find problems. Both write findings as JSON (`--json`) or SARIF (`--sarif`), with the JSON pointer, line and column of what each is about.
 - `views lint` reports paths that cannot run, because they do not parse or use a function or constant that there is not (FH12), unknown elements (FH01), a choice element without `ofType()` (FH02), and a complex element, an array or a Reference in a scalar column (FH03 to FH05). It warns when `resource` is not an R4 or R5 type (FH13), since nothing under it can then be checked. `--shareable` also checks the portable FHIRPath subset; `--allow-fn NAME` exempts an engine-specific function.
 - `views lint --package hl7.fhir.r4.core --version 4.0.1` checks against a FHIR package instead (the local cache `~/.fhir/packages`, else packages.fhir.org). `--package` also takes a package.tgz, an unpacked package or a directory of StructureDefinitions. It needs a build with the `fhir-packages` feature (see the [README](../README.md#building-and-testing)).
+
+## Tests
+
+`views test` runs files in the [SQL-on-FHIR test format](https://sql-on-fhir.org/): resources, and tests with the rows (`expect`), row count (`expectCount`), columns (`expectColumns`) or error (`expectError`) that a view should give. Rows are compared in any order. It exits 1 when a test fails.
+
+Two things can be left to the folder and the test, so that a view's tests sit beside it and follow its changes:
+
+- A test with no `view` tests the view its file is named after: `views/tests/Names.json` has the tests of `views/Names.json`.
+- A test with `resources` of its own is run on those, not on the file's.
+
+```json
+{
+  "title": "Names",
+  "tests": [
+    {
+      "title": "The first name is used",
+      "resources": [{"resourceType": "Patient", "id": "p1", "name": [{"family": "Okoro"}, {"family": "Bello"}]}],
+      "expect": [{"id": "p1", "family": "Okoro"}]
+    }
+  ]
+}
+```
+
+```sh
+fhir-pipes views test views/tests                                      # in CI
+fhir-pipes views test views/tests/Names.json --view draft/Names.json   # another version of the view
+```
+
+`--json` prints a list with each test's `file`, `index`, `title` and `passed`, why it failed (`message`), and the `columns` and `rows` the view gave.

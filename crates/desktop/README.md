@@ -8,6 +8,9 @@ It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
+[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
+inside; [macos/README.md](macos/README.md) says how, and how to sign it.
+
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
 External sources. Views lists the ViewDefinitions that tables are made from.
 External sources only says what the command line can do for now. The app is light or
@@ -66,6 +69,13 @@ the text, and rows from before an error stay until it is fixed. Clicking a row s
 resource it came from. The file changes only on Save, which asks first if another
 program has changed it. Included views are changed by editing a copy, which is then used
 in their place.
+
+Under Tests are the view's tests: a few resources each, and the rows the view should make
+of them. They run after each edit, and a failed one shows the expected rows beside the
+view's. "Keep as test…" on a row's resource starts one from real data, with only the
+fields the view's paths name, and warns that what is left can still identify a person.
+They are saved in `tests` beside the view, in a file of the same name, in the format
+[`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
 `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.

@@ -14,6 +14,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
@@ -27,9 +28,10 @@ use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process;
 use crate::settings::make_private_dir;
+use crate::tests_pane::{TestsPane, ask_to_leave};
 use crate::trial::{self, Data, Made, Problem, Sample, Trial};
 use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
-use crate::views::{View, Workbench, file_name, own_folder};
+use crate::views::{View, Workbench, file_name, own_folder, replace_file};
 
 /// How long after the last edit the view is tried.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -52,6 +54,23 @@ pub enum Origin {
     New(PathBuf),
     /// It comes with the app and cannot be changed.
     Included,
+}
+
+impl Origin {
+    /// The file it is saved in.
+    fn file(&self) -> Option<&Path> {
+        match self {
+            Origin::File(path) | Origin::New(path) => Some(path),
+            Origin::Included => None,
+        }
+    }
+}
+
+/// What the page shows of the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Json,
+    Tests,
 }
 
 /// The rows the table shows.
@@ -92,7 +111,9 @@ pub struct ViewEditor {
     table: Entity<TableState<Grid>>,
     source: Option<Source>,
     message: Message,
-    _subscriptions: [Subscription; 2],
+    mode: Mode,
+    tests: Entity<TestsPane>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<Ask> for ViewEditor {}
@@ -118,7 +139,11 @@ impl ViewEditor {
             editor.create_range_decorations_collection(Vec::new(), cx)
         });
         let table = cx.new(|cx| grid_state(window, cx));
+        let file = origin.file().map(Path::to_path_buf);
+        let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
         let subscriptions = [
+            // The number that failed is on the button that shows them.
+            cx.observe(&tests, |_, _, cx| cx.notify()),
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.message = Message::None;
@@ -151,6 +176,8 @@ impl ViewEditor {
             table,
             source: None,
             message: Message::None,
+            mode: Mode::Json,
+            tests,
             _subscriptions: subscriptions,
         };
         if let Err(why) = &this.workbench {
@@ -168,9 +195,13 @@ impl ViewEditor {
         self.editor.read(cx).value().to_string()
     }
 
+    fn text_changed(&self, cx: &Context<Self>) -> bool {
+        self.origin != Origin::Included && self.text(cx) != self.saved
+    }
+
     /// Whether there is something that is not saved.
     pub fn changed(&self, cx: &Context<Self>) -> bool {
-        self.origin != Origin::Included && self.text(cx) != self.saved
+        self.text_changed(cx) || self.tests.read(cx).unsaved()
     }
 
     fn data(&self) -> Option<&PathBuf> {
@@ -194,12 +225,18 @@ impl ViewEditor {
     /// another program, unless there are edits here.
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Origin::File(path) = &self.origin
-            && !self.changed(cx)
+            && !self.text_changed(cx)
             && let Ok(text) = std::fs::read_to_string(path)
             && text != self.saved
         {
             self.take(text, window, cx);
         }
+        self.reread_tests(cx);
+    }
+
+    fn reread_tests(&self, cx: &mut Context<Self>) {
+        let file = self.origin.file().map(Path::to_path_buf);
+        self.tests.update(cx, |tests, cx| tests.set_file(file, cx));
     }
 
     /// Shows the text that the file now has.
@@ -248,6 +285,11 @@ impl ViewEditor {
         self.trial = None;
         self.problems = trial.problems;
         self.checked = text.clone();
+        // Text that is not JSON has no view to test.
+        if !matches!(self.problems.as_slice(), [Problem { code: None, .. }]) {
+            self.tests
+                .update(cx, |tests, cx| tests.set_text(text.clone(), cx));
+        }
         self.mark(cx);
         match trial.made {
             Some(Ok((made, took))) => {
@@ -354,6 +396,17 @@ impl ViewEditor {
         cx.notify();
     }
 
+    /// Starts a test of the selected row's resource.
+    fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resource = self.source.as_ref().map(|s| serde_json::from_str(&s.json));
+        if let Some(Ok(resource)) = resource {
+            self.mode = Mode::Tests;
+            self.tests
+                .update(cx, |tests, cx| tests.keep(&resource, window, cx));
+            cx.notify();
+        }
+    }
+
     /// Writes the file, then does `then`. Asks first when that would undo a
     /// change by another program.
     pub fn save(
@@ -423,7 +476,20 @@ impl ViewEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.changed(cx) {
+        if self.tests.read(cx).unsaved() {
+            let answer = ask_to_leave(window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.tests.update(cx, |tests, cx| tests.close_form(cx));
+                        this.leave(then, window, cx);
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        if !self.text_changed(cx) {
             return then(self, window, cx);
         }
         let answer = window.prompt(
@@ -449,6 +515,7 @@ impl ViewEditor {
         let file = own_folder(&self.settings).join(format!("{}.json", self.name()));
         self.origin = Origin::New(file);
         self.saved = String::new();
+        self.reread_tests(cx);
         self.message = Message::Info(
             "This is now your copy. Once saved, it is used in place of the included one.".into(),
         );
@@ -456,7 +523,7 @@ impl ViewEditor {
     }
 
     fn build(&mut self, cx: &mut Context<Self>) {
-        if self.changed(cx) {
+        if self.text_changed(cx) {
             self.message =
                 Message::Problem("Save the view first. Tables are made from the file.".into());
         } else {
@@ -507,7 +574,7 @@ impl ViewEditor {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave(|_, _, cx| cx.emit(Ask::Close), window, cx)
             }));
-        let changed = self.changed(cx);
+        let changed = self.text_changed(cx);
         let status = field(&self.text(cx), "status").filter(|s| !s.is_empty());
         let status = status.map(|s| {
             let mut letters = s.chars();
@@ -530,6 +597,28 @@ impl ViewEditor {
             note,
             cx,
         );
+        let (tests, failing) = self.tests.read(cx).counts();
+        let tests = match (tests, failing) {
+            (0, _) => "Tests".to_string(),
+            (_, 0) => format!("Tests {tests}"),
+            _ => format!("Tests, {failing} failing"),
+        };
+        let this = cx.entity();
+        let modes = TabBar::new("mode")
+            .segmented()
+            .selected_index(match self.mode {
+                Mode::Json => 0,
+                Mode::Tests => 1,
+            })
+            .child(Tab::new().label("JSON"))
+            .child(Tab::new().label(tests))
+            .on_click(move |at, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.mode = if *at == 0 { Mode::Json } else { Mode::Tests };
+                    cx.notify();
+                })
+            });
+        let header = header.child(modes);
         let header = match self.origin {
             Origin::Included => header.child(
                 Button::new("copy-view")
@@ -802,6 +891,14 @@ impl ViewEditor {
                     .py(px(8.))
                     .child(section(source.title.clone()).truncate())
                     .child(muted("where this row came from", cx).flex_1())
+                    .when(self.origin != Origin::Included, |this| {
+                        this.child(
+                            Button::new("keep")
+                                .small()
+                                .label("Keep as test…")
+                                .on_click(cx.listener(|this, _, window, cx| this.keep(window, cx))),
+                        )
+                    })
                     .child(
                         Button::new("close-source")
                             .ghost()
@@ -849,7 +946,13 @@ impl Render for ViewEditor {
             .when(!self.problems.is_empty(), |this| {
                 this.child(self.problem_list(cx))
             });
-        page().child(self.header(cx)).child(self.toolbar(cx)).child(
+        let page = page().child(self.header(cx));
+        if self.mode == Mode::Tests {
+            return page
+                .children(self.message.line(cx).map(|line| strip(cx).child(line)))
+                .child(div().flex_1().min_h(px(0.)).child(self.tests.clone()));
+        }
+        page.child(self.toolbar(cx)).child(
             div().flex_1().min_h(px(0.)).child(
                 v_resizable("view-and-rows")
                     .child(resizable_panel().child(text))
@@ -901,7 +1004,7 @@ fn strip(cx: &Context<ViewEditor>) -> Div {
         .border_color(cx.theme().border)
 }
 
-fn counted(n: u64, what: &str) -> String {
+pub fn counted(n: u64, what: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{} {what}{s}", thousands(n))
 }
@@ -979,27 +1082,6 @@ fn marks(json: &str, row: &[String]) -> Vec<Range<usize>> {
         start += line.len();
     }
     found
-}
-
-/// Writes the file whole or not at all, and keeps who may read it.
-fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
-    // A link stays one, to the changed file.
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut partial = tempfile::Builder::new()
-        .prefix(".fhir-pipes-")
-        // What a new file has, less what the person's umask takes away.
-        .permissions(std::fs::Permissions::from_mode(0o666))
-        .tempfile_in(folder)?;
-    partial.write_all(text.as_bytes())?;
-    if let Ok(earlier) = std::fs::metadata(&path) {
-        partial.as_file().set_permissions(earlier.permissions())?;
-    }
-    partial.as_file().sync_all()?;
-    partial.persist(&path)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1180,26 +1262,6 @@ mod tests {
         assert_eq!(left.get(), 2);
         let copy = own_folder(dir.path()).join("Names.json");
         assert_eq!(std::fs::read_to_string(copy).unwrap(), VIEW);
-    }
-
-    #[test]
-    fn a_saved_file_keeps_who_may_read_it_and_stays_a_link() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let (file, link) = (dir.path().join("a.json"), dir.path().join("b.json"));
-        std::fs::write(&file, "old").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        replace_file(&link, "new").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o640);
-        assert!(link.symlink_metadata().unwrap().is_symlink());
-        // A new file is not private as a temporary one is.
-        let new = dir.path().join("c.json");
-        replace_file(&new, "x").unwrap();
-        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
-        assert_ne!(mode & 0o044, 0, "{mode:o}");
     }
 
     #[test]

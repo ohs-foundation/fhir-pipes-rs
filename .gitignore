@@ -4,6 +4,7 @@ out/
 /*.ndjson
 /.worktrees
 /target
+/crates/desktop/target
 /data
 .DS_Store
 # The profile copy transform keeps beside a snapshot.
