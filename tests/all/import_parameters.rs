@@ -449,6 +449,18 @@ fn params_reach_maps_views_and_a_library() {
     assert!(out.contains("stg_task 0 rows"), "{out}");
 }
 
+/// Its cases set every parameter, among them asOf, whose name is a word of
+/// DuckDB's SQL.
+#[test]
+fn the_digit_package_passes_its_tests() {
+    if !have_duckdb("the_digit_package_passes_its_tests") {
+        return;
+    }
+    let (_tmp, pkg) = package("icr-digit");
+    let (out, err) = text(&fhir_pipes(&["import", "test", "--package", s(&pkg)]));
+    assert!(out.contains("2 cases: 2 passed, 0 failed"), "{out}{err}");
+}
+
 #[test]
 fn library_parameters_must_be_package_parameters() {
     let (_tmp, pkg) = package("digit-visits");

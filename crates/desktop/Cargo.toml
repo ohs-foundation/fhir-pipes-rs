@@ -8,8 +8,14 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# tree-sitter: the colours of the JSON and SQL in the editors.
-gpui-kit = { version = "1", features = ["tree-sitter", "tree-sitter-sql"] }
+# tree-sitter: the colours of the JSON, SQL and TOML in the editors.
+# JavaScript's are used for maps.
+gpui-kit = { version = "1", features = [
+    "tree-sitter",
+    "tree-sitter-javascript",
+    "tree-sitter-sql",
+    "tree-sitter-toml",
+] }
 async-channel = "2"
 # The types of the editor's completions, which gpui-kit takes but does not export.
 anyhow = "1"

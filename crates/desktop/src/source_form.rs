@@ -13,7 +13,7 @@ use gpui_kit::{
 use crate::process::{self, Event, Outcome, Run};
 use crate::server_form::{forget_secret, position, secret_of};
 use crate::servers::new_id;
-use crate::sources::{SignIn, Source, Sources};
+use crate::sources::{Kind, SignIn, Source, Sources};
 use crate::ui::{Message, body, follow, header, labelled, muted, on_enter, output_lines, page};
 
 /// The form is finished: with the changed sources, or with nothing changed.
@@ -28,6 +28,7 @@ pub struct SourceForm {
     sources: Sources,
     /// The source as it was saved; `None` for a new one.
     saved: Option<Source>,
+    kind: Kind,
     id: String,
     name: Entity<InputState>,
     url: Entity<InputState>,
@@ -48,9 +49,11 @@ pub struct SourceForm {
 impl EventEmitter<Done> for SourceForm {}
 
 impl SourceForm {
+    /// For `saved`, or for a new source of this kind.
     pub fn new(
         sources: Sources,
         saved: Option<Source>,
+        kind: Kind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -79,6 +82,7 @@ impl SourceForm {
             let row = position(&SignIn::ALL, source.sign_in);
             SelectState::new(titles, Some(IndexPath::default().row(row)), window, cx)
         });
+        name.update(cx, |field, cx| field.focus(window, cx));
         let mut subscriptions = on_enter(
             &[&name, &url, &instance, &user, &secret],
             window,
@@ -93,6 +97,7 @@ impl SourceForm {
         SourceForm {
             sources,
             id: source_id(&saved),
+            kind: saved.as_ref().map_or(kind, |s| s.kind),
             saved,
             name,
             url,
@@ -120,6 +125,7 @@ impl SourceForm {
         let text = |field: &Entity<InputState>| field.read(cx).value().to_string();
         let source = Source {
             id: self.id.clone(),
+            kind: self.kind,
             name: text(&self.name),
             url: text(&self.url),
             instance: text(&self.instance),
@@ -130,6 +136,9 @@ impl SourceForm {
         .checked()?;
         if let Some(why) = self.sources.taken(&source) {
             return Err(why);
+        }
+        if self.kind == Kind::Records {
+            return Ok((source, None));
         }
         let secret = text(&self.secret).trim().to_string();
         if !secret.is_empty() {
@@ -195,7 +204,9 @@ impl SourceForm {
         if let Err(why) = sources.remove(&saved.id) {
             return self.problem(why, cx);
         }
-        forget_secret(saved.keychain_url(), cx);
+        if saved.kind == Kind::Dhis2 {
+            forget_secret(saved.keychain_url(), cx);
+        }
         cx.emit(Done::Removed(sources, saved.id.clone()));
     }
 
@@ -266,43 +277,54 @@ impl Render for SourceForm {
             .flex_none()
             .max_w(px(560.))
             .gap(px(14.))
-            .child(labelled("Name", Input::new(&self.name).disabled(busy)))
-            .child(labelled(
-                "DHIS2 address",
-                Input::new(&self.url).disabled(busy),
-            ))
-            .child(labelled(
-                "Sign-in",
-                Select::new(&self.sign_in).disabled(busy),
-            ))
-            .when(sign_in == SignIn::Password, |this| {
-                this.child(labelled("Username", Input::new(&self.user).disabled(busy)))
-            })
-            .child(labelled(
-                sign_in.secret_label(),
-                Input::new(&self.secret).disabled(busy),
-            ))
-            .child(
-                div()
-                    .v_flex()
-                    .gap(px(5.))
-                    .child(labelled(
-                        "Short name",
-                        Input::new(&self.instance).disabled(busy),
-                    ))
-                    .child(muted(
-                        "It is part of the id of every resource. If you change it, the next \
-                         import makes new resources and not new versions of the earlier ones.",
-                        cx,
-                    )),
-            )
-            .child(muted(
-                "Nothing is written to DHIS2. An account that can only read is enough.",
+            .child(labelled("Name", Input::new(&self.name).disabled(busy)));
+        let dhis2 = self.kind == Kind::Dhis2;
+        let fields = if !dhis2 {
+            fields.child(muted(
+                "For a system whose records are already in files, one NDJSON file for each type \
+                 of record. You choose the files and the conversion next.",
                 cx,
-            ));
+            ))
+        } else {
+            fields
+                .child(labelled(
+                    "DHIS2 address",
+                    Input::new(&self.url).disabled(busy),
+                ))
+                .child(labelled(
+                    "Sign-in",
+                    Select::new(&self.sign_in).disabled(busy),
+                ))
+                .when(sign_in == SignIn::Password, |this| {
+                    this.child(labelled("Username", Input::new(&self.user).disabled(busy)))
+                })
+                .child(labelled(
+                    sign_in.secret_label(),
+                    Input::new(&self.secret).disabled(busy),
+                ))
+                .child(
+                    div()
+                        .v_flex()
+                        .gap(px(5.))
+                        .child(labelled(
+                            "Short name",
+                            Input::new(&self.instance).disabled(busy),
+                        ))
+                        .child(muted(
+                            "It is part of the id of every resource. If you change it, the next \
+                         import makes new resources and not new versions of the earlier ones.",
+                            cx,
+                        )),
+                )
+                .child(muted(
+                    "Nothing is written to DHIS2. An account that can only read is enough.",
+                    cx,
+                ))
+        };
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
-            None => "Add DHIS2 server".into(),
+            None if dhis2 => "Add DHIS2 server".into(),
+            None => "Add other system".into(),
         };
         let header = header(title, "", cx)
             .when(self.saved.is_some(), |this| {
@@ -310,7 +332,7 @@ impl Render for SourceForm {
                     Button::new("remove")
                         .when(self.removing, |this| this.danger())
                         .label(if self.removing {
-                            "Remove this source and its secret"
+                            "Remove this source"
                         } else {
                             "Remove"
                         })
@@ -323,12 +345,14 @@ impl Render for SourceForm {
                     .label("Cancel")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
             )
-            .child(
-                Button::new("test")
-                    .label("Test connection")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
-            )
+            .when(dhis2, |this| {
+                this.child(
+                    Button::new("test")
+                        .label("Test connection")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+                )
+            })
             .child(
                 Button::new("save")
                     .primary()

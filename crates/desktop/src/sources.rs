@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::conversions::{self, Which};
 use crate::process::Call;
 use crate::servers::web_address;
 use crate::settings;
@@ -19,18 +20,21 @@ const USER_ENV: &str = "FHIR_PIPES_DHIS2_USER";
 const PASSWORD_ENV: &str = "FHIR_PIPES_DHIS2_PASSWORD";
 const TOKEN_ENV: &str = "FHIR_PIPES_DHIS2_TOKEN";
 
-/// The system a source is. DHIS2 is the only one so far.
+/// The system a source is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     #[default]
     Dhis2,
+    /// Any system: its records are files that another program wrote.
+    Records,
 }
 
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
             Kind::Dhis2 => "DHIS2",
+            Kind::Records => "Files of records",
         }
     }
 }
@@ -68,18 +72,31 @@ pub struct Source {
     pub id: String,
     pub name: String,
     pub kind: Kind,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
-    /// In the id of every resource made from the source.
+    /// In the id of every resource made from a DHIS2 source.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub instance: String,
     pub sign_in: SignIn,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub user: String,
+    /// The folder of the files, when it is not a server.
+    #[serde(skip_serializing_if = "path_is_empty")]
+    pub records: PathBuf,
+    /// What makes FHIR resources of its records, if one was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<Which>,
     pub import: Import,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<LastImport>,
 }
 
-/// What is imported from a DHIS2 source, and where to.
+fn path_is_empty(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
+/// What is imported from a source, and where to. All but the folder is
+/// DHIS2's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Import {
@@ -203,6 +220,9 @@ impl Source {
         if self.name.is_empty() {
             return Err("Enter a name.".into());
         }
+        if self.kind == Kind::Records {
+            return Ok(self);
+        }
         if self.url.is_empty() {
             return Err("Enter the address of the DHIS2 server.".into());
         }
@@ -223,6 +243,13 @@ impl Source {
             return Err("Enter the username.".into());
         }
         Ok(self)
+    }
+
+    /// The conversion that was chosen, or DHIS2's own.
+    pub fn conversion(&self) -> Option<Which> {
+        let own = || Which::Included(conversions::DHIS2.into());
+        let chosen = self.conversion.clone();
+        chosen.or_else(|| (self.kind == Kind::Dhis2).then(own))
     }
 
     /// The variables that sign fhir-pipes-dhis2 in to this source.
@@ -395,6 +422,9 @@ impl Sources {
         if others().any(|s| s.name.eq_ignore_ascii_case(&source.name)) {
             return Some(format!("There is already a source named {}.", source.name));
         }
+        if source.instance.is_empty() {
+            return None;
+        }
         let other = others().find(|s| s.instance.eq_ignore_ascii_case(&source.instance))?;
         Some(format!(
             "{} already has the short name {}. Enter another.",
@@ -528,6 +558,26 @@ pub mod tests {
         assert!(problem(|s| s.instance = "sl_demo".into()).contains("short name"));
         assert!(problem(|s| s.name = "سيراليون".into()).contains("short name"));
         assert!(problem(|s| s.user.clear()).contains("username"));
+    }
+
+    #[test]
+    fn a_source_of_files_needs_a_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = Sources::read(dir.path()).unwrap();
+        for (id, name) in [("1", "Visits"), ("2", "Stock")] {
+            let source = Source {
+                id: id.into(),
+                name: name.into(),
+                kind: Kind::Records,
+                ..Source::default()
+            };
+            let source = source.checked().unwrap();
+            assert_eq!(sources.taken(&source), None);
+            assert_eq!(source.conversion(), None);
+            sources.save(source).unwrap();
+        }
+        let dhis2 = Which::Included(conversions::DHIS2.into());
+        assert_eq!(demo().conversion(), Some(dhis2));
     }
 
     #[test]

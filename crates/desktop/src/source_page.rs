@@ -1,17 +1,19 @@
 // ABOUTME: The page of one external source: what is imported from it, Import and Stop, and the output.
 // ABOUTME: An import reads the records with fhir-pipes-dhis2, then maps them to FHIR with `fhir-pipes import run`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, SharedString, Window, div, px};
+use gpui_kit::{Context, Div, Entity, EventEmitter, SharedString, Window, div, px};
 use jiff::Timestamp;
 
+use crate::conversions::{self, About, Which};
 use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
@@ -19,7 +21,7 @@ use crate::settings::typed_folder;
 use crate::source_form::source_secret;
 use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
-use crate::sources::{Import, LastImport, Source};
+use crate::sources::{Import, Kind, LastImport, Source};
 use crate::ui::{
     self, Message, Output, Tone, badge, body, choose_path, follow, header_under, labelled, muted,
     page,
@@ -34,6 +36,8 @@ pub enum Ask {
     Save(Box<Source>),
     /// To make tables from the import in this folder.
     Tables(PathBuf),
+    /// To show a conversion.
+    Conversion(Which),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +57,24 @@ struct Started {
     problem: Option<String>,
 }
 
+impl Started {
+    fn new(work: Work) -> Started {
+        Started {
+            work,
+            clock: Instant::now(),
+            problem: None,
+        }
+    }
+}
+
+const MAPPING: &str = "Making FHIR resources…";
+
 pub struct SourcePage {
+    settings: PathBuf,
     source: Source,
+    /// The conversions that read this kind of source.
+    conversions: Vec<(Which, About)>,
+    records: Entity<InputState>,
     country_code: Entity<InputState>,
     periods: Entity<InputState>,
     out: Entity<InputState>,
@@ -72,7 +92,12 @@ pub struct SourcePage {
 impl EventEmitter<Ask> for SourcePage {}
 
 impl SourcePage {
-    pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: &Path,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut field = |value: String, placeholder: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -81,7 +106,13 @@ impl SourcePage {
             })
         };
         let import = &source.import;
-        SourcePage {
+        let mut this = SourcePage {
+            settings: settings.to_path_buf(),
+            conversions: Vec::new(),
+            records: field(
+                source.records.display().to_string(),
+                "Folder with the files of records",
+            ),
             country_code: field(import.country_code.clone(), "Optional, such as SLE"),
             periods: field(import.periods.clone(), "2025, 2026Q1, LAST_12_MONTHS"),
             out: field(
@@ -96,7 +127,28 @@ impl SourcePage {
             message: Message::None,
             imported: None,
             output: Output::new(cx),
-        }
+        };
+        this.look(cx);
+        this
+    }
+
+    /// Reads which conversions there are.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        let all = conversions::all(&self.settings).unwrap_or_default();
+        let dhis2 = Which::Included(conversions::DHIS2.into()).about().records;
+        let with_about = all.into_iter().map(|which| {
+            let about = which.about();
+            (which, about)
+        });
+        self.conversions = with_about
+            // One that cannot be read now may still be the one that is used.
+            .filter(|(_, about)| {
+                self.source.kind == Kind::Records
+                    || about.problem.is_some()
+                    || about.records.iter().any(|record| dhis2.contains(record))
+            })
+            .collect();
+        cx.notify();
     }
 
     pub fn running(&self) -> bool {
@@ -109,6 +161,7 @@ impl SourcePage {
             country_code: text(&self.country_code),
             periods: text(&self.periods),
             out: typed_folder(&text(&self.out)),
+            values: self.source.import.values && self.source.kind == Kind::Dhis2,
             ..self.source.import.clone()
         }
     }
@@ -149,7 +202,15 @@ impl SourcePage {
             Ok(import) => import,
             Err(why) => return self.problem(why, cx),
         };
-        if let Some(file) = in_the_way(&import.out) {
+        let Some(conversion) = self.source.conversion() else {
+            return self.problem("Choose a conversion.", cx);
+        };
+        let from_files = self.source.kind == Kind::Records;
+        let records = typed_folder(&self.records.read(cx).value());
+        if from_files && !records.is_dir() {
+            return self.problem("Choose the folder with the files of records.", cx);
+        }
+        if let Some(file) = in_the_way(&conversion, &import.out) {
             return self.problem(
                 format!(
                     "The folder has a {file} that did not come from an import, and it would be \
@@ -158,28 +219,31 @@ impl SourcePage {
                 cx,
             );
         }
-        let work = match Work::new(&import.out) {
+        let given = from_files.then_some(records.as_path());
+        let work = match Work::new(&conversion, given, &import.out) {
             Ok(work) => work,
-            Err(e) => return self.problem(format!("Could not start: {e}"), cx),
+            Err(why) => return self.problem(why, cx),
         };
         self.source.import = import;
+        self.source.records = records;
         cx.emit(Ask::Save(Box::new(self.source.clone())));
-        self.step = Some(Step::SigningIn);
-        self.message = Message::Info("Reading the Keychain…".into());
         self.imported = None;
         self.output.clear();
+        if from_files {
+            let call = work.map();
+            self.started = Some(Started::new(work));
+            return self.run_step(Step::Mapping, MAPPING.into(), &call, cx);
+        }
+        self.step = Some(Step::SigningIn);
+        self.message = Message::Info("Reading the Keychain…".into());
         cx.notify();
         let secret = source_secret(&self.source, cx);
         cx.spawn(async move |this, cx| {
             let secret = secret.await;
             let _ = this.update(cx, |this, cx| match secret {
                 Ok(secret) => {
-                    let call = work.keep(this.source.extract(&work.records(), &secret));
-                    this.started = Some(Started {
-                        work,
-                        clock: Instant::now(),
-                        problem: None,
-                    });
+                    let call = work.keep(this.source.extract(work.records(), &secret));
+                    this.started = Some(Started::new(work));
                     let reading = format!("Reading {}…", this.source.name);
                     this.run_step(Step::Reading, reading, &call, cx);
                 }
@@ -239,7 +303,7 @@ impl SourcePage {
             // What reading had to say is not why mapping fails.
             started.problem = None;
             let call = started.work.map();
-            return self.run_step(Step::Mapping, "Making FHIR resources…".into(), &call, cx);
+            return self.run_step(Step::Mapping, MAPPING.into(), &call, cx);
         }
         self.step = None;
         let Some(started) = self.started.take() else {
@@ -300,7 +364,100 @@ impl SourcePage {
         )
     }
 
-    fn fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn choose_conversion(&mut self, which: Which, cx: &mut Context<Self>) {
+        self.source.conversion = Some(which);
+        self.message = Message::None;
+        cx.emit(Ask::Save(Box::new(self.source.clone())));
+        cx.notify();
+    }
+
+    /// The conversion that is used, and the buttons to choose or see one.
+    fn conversion(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let current = self.source.conversion();
+        let known: Vec<Which> = self.conversions.iter().map(|(w, _)| w.clone()).collect();
+        let about = self
+            .conversions
+            .iter()
+            .find(|(w, _)| Some(w) == current.as_ref());
+        let about = about.map(|(_, about)| match &about.problem {
+            Some(why) => why.clone(),
+            None => about.title.clone(),
+        });
+        let label = current.as_ref().map_or("Choose…".into(), Which::name);
+        let (this, checked) = (cx.entity(), current.clone());
+        let choose = Button::new("choose-conversion")
+            .label(label)
+            .dropdown_caret(true)
+            .disabled(self.running())
+            .dropdown_menu(move |menu, _, _| {
+                known.iter().fold(menu, |menu, which| {
+                    let (this, chosen) = (this.clone(), which.clone());
+                    menu.item(
+                        PopupMenuItem::new(which.name())
+                            .checked(checked.as_ref() == Some(which))
+                            .on_click(move |_, _, cx| {
+                                let which = chosen.clone();
+                                this.update(cx, |this, cx| this.choose_conversion(which, cx));
+                            }),
+                    )
+                })
+            });
+        labelled(
+            "Conversion",
+            div()
+                .h_flex()
+                .gap_2()
+                .child(choose)
+                .children(current.map(|which| {
+                    Button::new("show-conversion")
+                        .label("Show")
+                        .accessibility_label("Show the conversion")
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(Ask::Conversion(which.clone()))),
+                        )
+                }))
+                .children(about.map(|about| muted(about, cx).min_w_0())),
+        )
+    }
+
+    /// Where the files are, and which there can be.
+    fn records_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let running = self.running();
+        let current = self.source.conversion();
+        let about = self
+            .conversions
+            .iter()
+            .find(|(w, _)| Some(w) == current.as_ref());
+        let files = about.map(|(_, about)| {
+            let files = about.records.iter().map(|name| format!("{name}.ndjson"));
+            format!(
+                "The conversion reads {}. A file that is not there is left out.",
+                files.collect::<Vec<_>>().join(", ")
+            )
+        });
+        div()
+            .v_flex()
+            .gap(px(5.))
+            .child(labelled(
+                "Folder of records",
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(Input::new(&self.records).disabled(running))
+                    .child(
+                        Button::new("choose-records")
+                            .label("Choose…")
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                choose_path(&this.records, true, window, cx)
+                            })),
+                    ),
+            ))
+            .children(files.map(|files| muted(files, cx)))
+    }
+
+    /// What is imported from DHIS2.
+    fn dhis2_fields(&self, cx: &Context<Self>) -> Div {
         let running = self.running();
         let import = &self.source.import;
         let indicators = import.indicators.iter().map(|c| c.name.clone()).collect();
@@ -311,9 +468,7 @@ impl SourcePage {
             .collect();
         div()
             .v_flex()
-            .flex_none()
             .gap(px(14.))
-            .max_w(px(720.))
             .child(muted(
                 "Every org unit becomes a Location, and every facility an Organization too.",
                 cx,
@@ -362,6 +517,21 @@ impl SourcePage {
                 "Country code",
                 Input::new(&self.country_code).disabled(running),
             ))
+    }
+
+    fn fields(&self, cx: &Context<Self>) -> Div {
+        let running = self.running();
+        div()
+            .v_flex()
+            .flex_none()
+            .gap(px(14.))
+            .max_w(px(720.))
+            .map(|this| match self.source.kind {
+                Kind::Dhis2 => this.child(self.dhis2_fields(cx)).child(self.conversion(cx)),
+                Kind::Records => this
+                    .child(self.conversion(cx))
+                    .child(self.records_field(cx)),
+            })
             .child(labelled(
                 "Output folder",
                 div()
@@ -445,7 +615,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         cx.update(gpui_kit::init);
-        let window = cx.add_window(|window, cx| SourcePage::new(demo(), window, cx));
+        let window = cx.add_window(|window, cx| SourcePage::new(dir.path(), demo(), window, cx));
         window
             .update(cx, |page, window, cx| {
                 std::fs::create_dir(&out).unwrap();
@@ -471,11 +641,9 @@ mod tests {
 
                 let begin = |page: &mut SourcePage, step| {
                     page.step = Some(step);
-                    page.started = Some(Started {
-                        work: Work::new(&out).unwrap(),
-                        clock: Instant::now(),
-                        problem: None,
-                    });
+                    let conversion = page.source.conversion().unwrap();
+                    let work = Work::new(&conversion, None, &out).unwrap();
+                    page.started = Some(Started::new(work));
                 };
                 begin(page, Step::Reading);
                 for line in ["level 2", "fhir-pipes-dhis2: HTTP 401: {", "  \"x\""] {
@@ -494,6 +662,39 @@ mod tests {
                 assert!(matches!(&page.message, Message::Good(_)));
                 assert!(page.source.last.is_some());
                 assert_eq!(page.imported.as_ref(), Some(&out));
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_source_of_files_says_what_is_missing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let source = Source {
+            name: "Visits".into(),
+            kind: Kind::Records,
+            ..Source::default()
+        };
+        let window = cx.add_window(|window, cx| SourcePage::new(dir.path(), source, window, cx));
+        window
+            .update(cx, |page, window, cx| {
+                let out = dir.path().join("out").display().to_string();
+                page.out.update(cx, |f, cx| f.set_value(out, window, cx));
+                page.start(cx);
+                assert_eq!(page.message.problem(), "Choose a conversion.");
+                // Any can be chosen: the files say nothing of their system.
+                assert!(page.conversions.len() >= 3);
+                page.choose_conversion(page.conversions[2].0.clone(), cx);
+                page.start(cx);
+                assert!(page.message.problem().contains("files of records"));
+                let records = dir.path().display().to_string();
+                page.records
+                    .update(cx, |f, cx| f.set_value(records, window, cx));
+                page.start(cx);
+                // It goes straight to the conversion, with no Keychain.
+                assert!(page.message.problem().contains("Could not run"));
+                assert_eq!(page.source.records, dir.path());
+                assert!(!page.running());
             })
             .unwrap();
     }

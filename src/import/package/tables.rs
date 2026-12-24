@@ -98,8 +98,9 @@ impl Tables {
                 ))
             })?;
             let var = format!("{}{name}", parameters::ENV_PREFIX);
+            // In quotes: a name can be a word of SQL's, such as asOf.
             setup.push_str(&format!(
-                "SET VARIABLE {name} = CAST(getenv('{var}') AS {sql_type});\n"
+                "SET VARIABLE \"{name}\" = CAST(getenv('{var}') AS {sql_type});\n"
             ));
             env.push((var, value.text()));
         }

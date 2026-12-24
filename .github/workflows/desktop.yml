@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths: &paths
       - 'crates/desktop/**'
+      - 'examples/import/**'
       - 'Cargo.lock'
       - '.github/workflows/desktop.yml'
   pull_request:
