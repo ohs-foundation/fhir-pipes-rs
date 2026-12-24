@@ -13,6 +13,7 @@ use gpui_kit::{Context, Entity, EventEmitter, PathPromptOptions, SharedString, W
 
 use crate::jobs::precise_duration;
 use crate::process::{self, Call, Event, Outcome, Run};
+use crate::settings::typed_folder;
 use crate::ui::{
     Message, body, choose_path, follow, header_under, labelled, muted, output_lines, page,
 };
@@ -111,7 +112,7 @@ impl FilesForm {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        let out = PathBuf::from(self.out.read(cx).value().trim());
+        let out = typed_folder(&self.out.read(cx).value());
         self.lines.clear();
         self.opened = None;
         self.message = if self.files.is_empty() {

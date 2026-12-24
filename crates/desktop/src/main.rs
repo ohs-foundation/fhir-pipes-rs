@@ -14,6 +14,7 @@ mod files_form;
 mod grid;
 mod jobs;
 mod jobs_page;
+mod menus;
 mod omop;
 mod omop_page;
 mod process;
@@ -59,6 +60,7 @@ fn main() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             style::install(cx);
+            menus::install(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

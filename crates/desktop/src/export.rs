@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::process::Call;
 use crate::progress;
 use crate::servers::{Kind, Server};
+use crate::settings::typed_folder;
 
 /// Which resources of each type to download. The default is all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +146,7 @@ impl Export {
         Ok(Export {
             server: server.clone(),
             types,
-            out: PathBuf::from(out),
+            out: typed_folder(out),
             incremental,
             filter,
         })

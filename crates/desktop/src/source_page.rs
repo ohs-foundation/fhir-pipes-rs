@@ -19,6 +19,7 @@ use jiff::Timestamp;
 use crate::export_page::note_problem;
 use crate::jobs::{duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
+use crate::settings::typed_folder;
 use crate::source_form::source_secret;
 use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
@@ -116,7 +117,7 @@ impl SourcePage {
         Import {
             country_code: text(&self.country_code),
             periods: text(&self.periods),
-            out: text(&self.out).trim().into(),
+            out: typed_folder(&text(&self.out)),
             ..self.source.import.clone()
         }
     }
