@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+use crate::guides;
 use crate::queries;
 use crate::settings;
 
@@ -37,6 +38,8 @@ pub struct View {
     pub json: String,
     /// It is a file of the person's own.
     pub own: bool,
+    /// The name and version of the guide it is from, if it is from one.
+    pub guide: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +98,7 @@ impl View {
             columns: d.select.iter().map(Select::columns).sum(),
             json,
             own,
+            guide: None,
         })
     }
 }
@@ -250,7 +254,8 @@ pub struct Library {
 
 impl Library {
     /// The app's views and the person's own, in the folders that `settings`
-    /// names. One of theirs takes the place of the app's with the same name.
+    /// names, and those of the guides that are linked. One of theirs takes the
+    /// place of a guide's with the same name, and a guide's that of the app's.
     pub fn of(settings: &Path) -> Library {
         let mut library = Library {
             views: starters(),
@@ -268,7 +273,36 @@ impl Library {
                 Err(why) => library.problems.push(why),
             }
         }
+        library.add_guides(settings);
         library
+    }
+
+    fn add_guides(&mut self, settings: &Path) {
+        let (guides, problems) = guides::linked(settings);
+        self.problems.extend(problems);
+        let has = |names: &[(String, String)], name: &str| {
+            let same = names.iter().find(|(_, n)| n.eq_ignore_ascii_case(name));
+            same.map(|(guide, _)| guide.clone())
+        };
+        let mut added: Vec<(String, String)> = Vec::new();
+        for guide in &guides {
+            for (json, view) in guide.parsed() {
+                let name = guides::name_in(json);
+                let own = self.used.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name));
+                match (view, has(&added, &name)) {
+                    _ if own => {}
+                    (_, Some(first)) => self.problems.push(guide_not_used(guide, &name, &first)),
+                    (Err(why), _) => {
+                        let label = guide.label();
+                        self.problems.push(format!("{name} of {label}: {why}"));
+                    }
+                    (Ok(view), None) => {
+                        added.push((guide.label(), name));
+                        self.add(view);
+                    }
+                }
+            }
+        }
     }
 
     fn add_file(&mut self, file: ViewFile) {
@@ -297,6 +331,12 @@ impl Library {
             None => self.views.push(view),
         }
     }
+}
+
+/// Says that a view of `guide` gives way to the one of the guide `first`.
+pub fn guide_not_used(guide: &guides::Guide, name: &str, first: &str) -> String {
+    let label = guide.label();
+    format!("{name} of {label} is not used: {first} also has a view of that name, and comes first.")
 }
 
 fn not_used(file: &Path, used: &Path, name: &str) -> String {

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::settings;
+use crate::web;
 
 /// The longest an answer may take. A long one takes a minute or two.
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -296,19 +297,8 @@ impl Service {
     }
 
     fn send_once(&self, path: &str, body: Option<&Value>) -> Result<Value, Failure> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            // The key goes nowhere else.
-            .max_redirects(0)
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .into();
+        // The key goes nowhere else, so no redirect is followed.
+        let agent = web::agent(TIMEOUT, 0);
         let url = format!("{}{path}", self.address);
         let headers = match self.provider {
             Provider::Claude => [

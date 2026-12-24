@@ -444,6 +444,11 @@ impl TablesPage {
             .when(view.own, |this| {
                 this.child(badge("Your view", Tone::Plain, cx))
             })
+            .children(
+                view.guide
+                    .clone()
+                    .map(|guide| badge(guide, Tone::Plain, cx)),
+            )
             .children(problems.and_then(|problems| count_badge(problems, cx)));
         let previewed = view.clone();
         let label = view.title.clone();
