@@ -16,15 +16,18 @@ pub enum Kind {
     #[default]
     Generic,
     Hapi,
+    /// A HAPI server's PostgreSQL database, read in place of its API.
+    HapiDatabase,
     Medplum,
     Aidbox,
     Google,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Generic,
         Kind::Hapi,
+        Kind::HapiDatabase,
         Kind::Medplum,
         Kind::Aidbox,
         Kind::Google,
@@ -34,6 +37,7 @@ impl Kind {
         match self {
             Kind::Generic => "Any FHIR R4 server",
             Kind::Hapi => "HAPI FHIR",
+            Kind::HapiDatabase => "HAPI FHIR database",
             Kind::Medplum => "Medplum",
             Kind::Aidbox => "Aidbox",
             Kind::Google => "Google Cloud Healthcare",
@@ -44,7 +48,7 @@ impl Kind {
     pub fn flag(self) -> &'static str {
         match self {
             Kind::Generic | Kind::Google => "generic",
-            Kind::Hapi => "hapi",
+            Kind::Hapi | Kind::HapiDatabase => "hapi",
             Kind::Medplum => "medplum",
             Kind::Aidbox => "aidbox",
         }
@@ -54,6 +58,7 @@ impl Kind {
         match self {
             Kind::Generic => "https://example.org/fhir",
             Kind::Hapi => "https://hapi.example.org/fhir",
+            Kind::HapiDatabase => "",
             Kind::Medplum => "https://api.medplum.com/fhir/R4",
             Kind::Aidbox => "https://example.aidbox.app/fhir",
             Kind::Google => "projects/…/locations/…/datasets/…/fhirStores/…",
@@ -70,6 +75,8 @@ impl Kind {
                 SignIn::ClientSecret,
                 SignIn::ClientKey,
             ],
+            // Its address is in the connection string, with the password.
+            Kind::HapiDatabase => &[SignIn::ConnectionString],
             Kind::Medplum => &[SignIn::ClientSecret],
             // Aidbox takes a Client's id and secret as HTTP Basic auth.
             Kind::Aidbox => &[SignIn::Password],
@@ -88,6 +95,7 @@ pub enum SignIn {
     ClientSecret,
     ClientKey,
     Google,
+    ConnectionString,
 }
 
 impl SignIn {
@@ -99,13 +107,14 @@ impl SignIn {
             SignIn::ClientSecret => "Client ID and secret",
             SignIn::ClientKey => "Client ID and private key (SMART)",
             SignIn::Google => "Google account or key file",
+            SignIn::ConnectionString => "Connection string",
         }
     }
 
     pub fn has_secret(self) -> bool {
         matches!(
             self,
-            SignIn::Token | SignIn::Password | SignIn::ClientSecret
+            SignIn::Token | SignIn::Password | SignIn::ClientSecret | SignIn::ConnectionString
         )
     }
 }
@@ -152,8 +161,20 @@ impl Server {
             (_, SignIn::Token) => Some("Token"),
             (Kind::Aidbox, SignIn::Password) | (_, SignIn::ClientSecret) => Some("Client secret"),
             (_, SignIn::Password) => Some("Password"),
+            (_, SignIn::ConnectionString) => Some("Connection string"),
             _ => None,
         }
+    }
+
+    /// Whether it has a web address of its own to enter.
+    pub fn asks_url(&self) -> bool {
+        self.kind != Kind::HapiDatabase
+    }
+
+    /// What is wrong with a secret typed for this server, if anything.
+    pub fn secret_problem(&self, secret: &str) -> Option<&'static str> {
+        (self.sign_in == SignIn::ConnectionString && !is_postgres_url(secret))
+            .then_some("The connection string must start with postgres:// or postgresql://.")
     }
 
     /// Whether the token URL and scope are asked for. Medplum's token URL
@@ -197,6 +218,10 @@ impl Server {
 
         if self.name.is_empty() {
             return Err("Enter a name.".into());
+        }
+        if !self.asks_url() {
+            self.url.clear();
+            return Ok(self);
         }
         if self.url.is_empty() {
             return Err("Enter the server's address.".into());
@@ -258,6 +283,7 @@ impl Server {
                 ("FHIR_PIPES_CLIENT_KEY_ID", self.key_id.clone()),
                 ("FHIR_PIPES_TOKEN_URL", self.token_endpoint()),
             ],
+            SignIn::ConnectionString => vec![("FHIR_PIPES_HAPI_DATABASE_URL", secret)],
             SignIn::Google => {
                 let mut env = vec![("FHIR_PIPES_GOOGLE_AUTH", "1".to_string())];
                 if !self.key_file.is_empty() {
@@ -290,6 +316,10 @@ impl Server {
 
 fn in_sentence(label: &str) -> String {
     label[..1].to_lowercase() + &label[1..]
+}
+
+pub fn is_postgres_url(text: &str) -> bool {
+    text.starts_with("postgres://") || text.starts_with("postgresql://")
 }
 
 fn web_address(url: &str, what: &str) -> Result<(), String> {
