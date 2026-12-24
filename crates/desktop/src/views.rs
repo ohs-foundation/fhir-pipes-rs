@@ -239,6 +239,8 @@ pub struct Library {
     pub views: Vec<View>,
     /// The files that could not be used, and why.
     pub problems: Vec<String>,
+    /// Each file that is used and the name of its view.
+    used: Vec<(PathBuf, String)>,
 }
 
 impl Library {
@@ -248,6 +250,7 @@ impl Library {
         let mut library = Library {
             views: starters(),
             problems: Vec::new(),
+            used: Vec::new(),
         };
         let mut folders = vec![own_folder(settings)];
         match Workbench::read(settings) {
@@ -264,27 +267,57 @@ impl Library {
     }
 
     fn add_file(&mut self, file: ViewFile) {
-        if let Err(why) = file.view.and_then(|view| self.add(view)) {
-            self.problems
-                .push(format!("{}: {why}", file_name(&file.path)));
+        match file.view {
+            Ok(view) => {
+                let same = |(_, name): &&(PathBuf, String)| name.eq_ignore_ascii_case(&view.name);
+                if let Some((used, name)) = self.used.iter().find(same) {
+                    self.problems.push(not_used(&file.path, used, name));
+                    return;
+                }
+                self.used.push((file.path, view.name.clone()));
+                self.add(view);
+            }
+            Err(why) => self
+                .problems
+                .push(format!("{}: {why}", file_name(&file.path))),
         }
     }
 
-    fn add(&mut self, view: View) -> Result<(), String> {
+    /// Puts it in place of the app's with the same name, or after the others.
+    fn add(&mut self, view: View) {
         // macOS file names differ by more than their case.
         let same = |v: &&mut View| v.name.eq_ignore_ascii_case(&view.name);
         match self.views.iter_mut().find(same) {
-            Some(other) if other.own => Err(format!("another file has the name {}", view.name)),
-            Some(starter) => {
-                *starter = view;
-                Ok(())
-            }
-            None => {
-                self.views.push(view);
-                Ok(())
-            }
+            Some(starter) => *starter = view,
+            None => self.views.push(view),
         }
     }
+}
+
+fn not_used(file: &Path, used: &Path, name: &str) -> String {
+    // Two folders can have files of the same name.
+    let (file, used) = match file.file_name() == used.file_name() {
+        true => (file.display().to_string(), used.display().to_string()),
+        false => (file_name(file), file_name(used)),
+    };
+    format!("{file} is not used: {used} also has the name {name}, and comes first.")
+}
+
+/// Says of each file whose view has the name of an earlier one that it is not
+/// used, and which one is.
+pub fn same_names<'a>(files: impl Iterator<Item = (&'a Path, &'a str)>) -> Vec<String> {
+    let mut used: Vec<(&Path, &str)> = Vec::new();
+    let mut problems = Vec::new();
+    for (file, name) in files {
+        match used
+            .iter()
+            .find(|(_, other)| other.eq_ignore_ascii_case(name))
+        {
+            Some((first, name)) => problems.push(not_used(file, first, name)),
+            None => used.push((file, name)),
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
@@ -346,6 +379,8 @@ mod tests {
         assert!(library.views[0].own);
         let problems = library.problems.join("\n");
         assert_eq!(library.problems.len(), 3, "{problems}");
+        let same = "c.json is not used: b.json also has the name Children, and comes first.";
+        assert!(problems.contains(same), "{problems}");
         for file in ["c.json", "d.json", "e.json"] {
             assert!(problems.contains(file), "{problems}");
         }

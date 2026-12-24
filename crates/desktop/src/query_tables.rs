@@ -1,6 +1,7 @@
 // ABOUTME: The tables that a query can read: the choice of where they are from, and a list of them with their columns.
 // ABOUTME: An export's are made when the page is shown, and again when its files or the views have changed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -9,14 +10,15 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncApp, Context, Div, EventEmitter, PathPromptOptions, SharedString, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AsyncApp, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+use crate::checks::{Checks, count_badge};
 use crate::jobs::precise_duration;
 use crate::process;
 use crate::progress::Progress;
-use crate::queries::{self, From, Table, Tables};
+use crate::queries::{self, From, Table, Tables, table_name};
 use crate::ui::muted;
 use crate::view_editor::{counted, exports, first};
 use crate::views::{Library, View, Workbench, file_name};
@@ -59,6 +61,9 @@ pub struct QueryTables {
     from: Option<From>,
     made: Option<Made>,
     state: State,
+    /// The text of the view that each table is of.
+    texts: HashMap<String, String>,
+    checks: Entity<Checks>,
     _quit: Subscription,
 }
 
@@ -66,11 +71,15 @@ impl EventEmitter<Use> for QueryTables {}
 
 impl QueryTables {
     pub fn new(settings: &Path, cx: &mut Context<Self>) -> Self {
+        let checks = Checks::shared(cx);
+        cx.observe(&checks, |_, _, cx| cx.notify()).detach();
         QueryTables {
             settings: settings.to_path_buf(),
             from: None,
             made: None,
             state: State::Empty,
+            texts: HashMap::new(),
+            checks,
             // The tables of an export hold patients' data. Nothing is
             // dropped when the app ends.
             _quit: cx.on_app_quit(|this, _| {
@@ -132,6 +141,12 @@ impl QueryTables {
             From::Export(_) => self.views(),
             From::Warehouse(_) => Vec::new(),
         };
+        let texts = views.iter().map(|view| view.json.clone());
+        self.checks.update(cx, |checks, cx| checks.check(texts, cx));
+        self.texts = views
+            .iter()
+            .map(|view| (table_name(&view.name), view.json.clone()))
+            .collect();
         let contents = match &from {
             From::Export(_) => None,
             From::Warehouse(id) => self.warehouse(id).and_then(|w| {
@@ -331,6 +346,8 @@ impl QueryTables {
 
     fn table(&self, i: usize, table: &Table, cx: &Context<Self>) -> Div {
         let hover = cx.theme().list_hover;
+        let text = self.texts.get(&table.name);
+        let problems = text.and_then(|text| self.checks.read(cx).found(text));
         let entry = |id: (&'static str, usize), label: String, name: String, kind: Kind| {
             div()
                 .id(id)
@@ -361,6 +378,7 @@ impl QueryTables {
                 .font_semibold()
                 .child(table.name.clone()),
         )
+        .children(problems.and_then(|problems| count_badge(problems, cx)))
         .children(table.rows.map(|rows| muted(counted(rows, "row"), cx)))
         .test_support();
         let columns = table.columns.iter().enumerate().map(|(j, (name, ty))| {
