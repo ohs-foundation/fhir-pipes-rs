@@ -6,12 +6,12 @@ use std::path::Path;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, EventEmitter, SharedString, Window, div};
+use gpui_kit::{Context, Div, EventEmitter, SharedString, Window, div, px};
 
 use crate::jobs::{History, Job, Jobs, Record, local_time};
 use crate::process::Outcome;
 use crate::servers::Server;
-use crate::ui::Message;
+use crate::ui::{Message, Tone, badge, body, card, header, muted, page, section};
 
 /// What a job's buttons ask of the export page.
 pub enum Ask {
@@ -102,7 +102,7 @@ impl JobsPage {
         cx.notify();
     }
 
-    fn job_row(&self, job: &Job, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn job_row(&self, job: &Job, first: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = |what: &str| SharedString::from(format!("{what}-{}", job.id));
         let server = self.servers.iter().find(|(id, _)| *id == job.server);
         let last = self.history.as_ref().ok().and_then(|h| h.last(&job.id));
@@ -112,10 +112,11 @@ impl JobsPage {
         div()
             .v_flex()
             .gap_1()
-            .p_3()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
+            .px(px(12.))
+            .py(px(10.))
+            .when(!first, |this| {
+                this.border_t_1().border_color(theme.table_row_border)
+            })
             .child(
                 div()
                     .h_flex()
@@ -184,14 +185,16 @@ impl JobsPage {
             })
     }
 
-    fn run_row(&self, run: &Record, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn run_row(&self, run: &Record, first: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let name = run.name.clone().unwrap_or_else(|| "Not a saved job".into());
         div()
             .v_flex()
             .gap_1()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px(px(12.))
+            .py(px(10.))
+            .when(!first, |this| {
+                this.border_t_1().border_color(cx.theme().table_row_border)
+            })
             .child(name)
             .child(details(&run.server, &run.types, &run.out, "", cx))
             .child(result(run, cx))
@@ -199,13 +202,7 @@ impl JobsPage {
 }
 
 /// What an export downloads, and from and to where.
-fn details(
-    server: &str,
-    types: &[String],
-    out: &Path,
-    note: &str,
-    cx: &Context<JobsPage>,
-) -> gpui_kit::Div {
+fn details(server: &str, types: &[String], out: &Path, note: &str, cx: &Context<JobsPage>) -> Div {
     let types = types.join(", ");
     div()
         .text_sm()
@@ -213,57 +210,72 @@ fn details(
         .child(format!("{types} from {server} to {}{note}", out.display()))
 }
 
-/// When a run started, how it ended, and what it counted.
-fn result(run: &Record, cx: &Context<JobsPage>) -> gpui_kit::Div {
-    let theme = cx.theme();
-    let color = match run.outcome {
-        Outcome::Succeeded => theme.success,
-        Outcome::Stopped => theme.warning,
-        Outcome::Failed(_) => theme.danger,
+/// How a run ended, when it started, and what it counted.
+fn result(run: &Record, cx: &Context<JobsPage>) -> Div {
+    let (word, tone) = match run.outcome {
+        Outcome::Succeeded => ("Done", Tone::Good),
+        Outcome::Stopped => ("Stopped", Tone::Warning),
+        Outcome::Failed(_) => ("Failed", Tone::Problem),
     };
     let counted = run.counted();
+    let when = format!("{}: {}", local_time(run.started), run.ending());
     div()
         .v_flex()
         .gap_1()
-        .text_sm()
-        .child(div().text_color(color).child(format!(
-            "{}: {}",
-            local_time(run.started),
-            run.ending()
-        )))
-        .children((!counted.is_empty()).then_some(counted))
+        .child(
+            div()
+                .h_flex()
+                .gap_2()
+                .child(badge(word, tone, cx))
+                .child(div().min_w_0().child(when)),
+        )
+        .children((!counted.is_empty()).then(|| muted(counted, cx)))
 }
 
 impl Render for JobsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
-        let note = |text: &str| div().text_color(muted).child(text.to_string());
         let problem = |why: &String| div().text_color(danger).child(why.clone());
-        div()
-            .id("jobs")
-            .v_flex()
-            .size_full()
-            .overflow_y_scroll()
-            .gap_3()
-            .child(div().text_lg().child("Saved jobs"))
-            .when(!matches!(self.message, Message::None), |this| {
-                this.child(self.message.line(cx))
-            })
-            .map(|this| match &self.jobs {
-                Err(why) => this.child(problem(why)),
-                Ok(jobs) if jobs.jobs.is_empty() => this.child(note(
-                    "None yet. Fill in an export and choose “Save as job…” to run it again from here.",
-                )),
-                Ok(jobs) => this.children(jobs.jobs.iter().map(|job| self.job_row(job, cx))),
-            })
-            .child(div().pt_3().text_lg().child("Recent exports"))
-            .map(|this| match &self.history {
-                Err(why) => this.child(problem(why)),
-                Ok(history) if history.runs.is_empty() => this.child(note("None yet.")),
-                Ok(history) => {
-                    this.children(history.runs.iter().map(|run| self.run_row(run, cx)))
-                }
-            })
+        let jobs = match &self.jobs {
+            Err(why) => problem(why),
+            Ok(jobs) if jobs.jobs.is_empty() => muted(
+                "None yet. Fill in an export and choose “Save as job…” to run it again from here.",
+                cx,
+            ),
+            Ok(jobs) => {
+                let rows = jobs.jobs.iter().enumerate();
+                card(cx).children(rows.map(|(i, job)| self.job_row(job, i == 0, cx)))
+            }
+        };
+        let runs = match &self.history {
+            Err(why) => problem(why),
+            Ok(history) if history.runs.is_empty() => muted("None yet.", cx),
+            Ok(history) => {
+                let rows = history.runs.iter().enumerate();
+                card(cx).children(rows.map(|(i, run)| self.run_row(run, i == 0, cx)))
+            }
+        };
+        let part = |title: &'static str, list: Div| {
+            div()
+                .v_flex()
+                .flex_none()
+                .gap(px(8.))
+                .child(section(title))
+                .child(list)
+        };
+        page()
+            .child(header(
+                "Jobs",
+                "Saved exports, and how the last ones went",
+                cx,
+            ))
+            .child(
+                body()
+                    .id("jobs")
+                    .overflow_y_scroll()
+                    .children(self.message.line(cx))
+                    .child(part("Saved jobs", jobs))
+                    .child(part("Recent exports", runs)),
+            )
     }
 }

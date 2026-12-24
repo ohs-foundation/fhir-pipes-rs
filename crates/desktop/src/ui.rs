@@ -1,20 +1,236 @@
-// ABOUTME: Pieces shared by the app's pages: labelled fields, messages, output lines, the folder dialog.
-// ABOUTME: Also how a page follows the events of a running fhir-pipes.
+// ABOUTME: What the app's pages are built from: header, body, badges, cards, list tables, labelled fields, messages.
+// ABOUTME: Also the folder dialog, and how a page follows the events of a running fhir-pipes.
 
 use async_channel::Receiver;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, PathPromptOptions, SharedString, Window, div};
+use gpui_kit::{
+    AnyElement, App, Context, Div, Entity, Hsla, MouseButton, PathPromptOptions, Pixels,
+    SharedString, Stateful, Window, div, px, relative,
+};
 
 use crate::process::Event;
 
+/// The space at the sides of a page.
+pub const GUTTER: Pixels = px(18.);
+
+/// A page: a header, then its body.
+pub fn page() -> Div {
+    div().v_flex().size_full()
+}
+
+/// The bar at the top of a page: its title, a note beside it, and the
+/// page's buttons, added as children, at the right. It moves the window, as
+/// a title bar does.
+pub fn header(title: impl Into<SharedString>, note: impl Into<SharedString>, cx: &App) -> Div {
+    bar(cx).child(heading(title)).child(
+        drag_area("header-drag")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .h_flex()
+            .child(muted(note, cx).truncate()),
+    )
+}
+
+/// The header of a page inside another, which `back` returns to.
+pub fn header_under(
+    back: impl IntoElement,
+    title: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    bar(cx)
+        .child(back)
+        .child(muted("/", cx))
+        .child(heading(title))
+        .child(
+            drag_area("header-drag")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .h_flex()
+                .child(muted(note, cx).truncate()),
+        )
+}
+
+fn bar(cx: &App) -> Div {
+    div()
+        .h_flex()
+        .flex_none()
+        .h(px(56.))
+        .gap(px(12.))
+        .px(GUTTER)
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+fn heading(title: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(17.))
+        .font_semibold()
+        .child(title.into())
+}
+
+/// An empty part of the window that moves it when dragged and, when clicked
+/// twice, does what a title bar does.
+pub fn drag_area(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 1 {
+                window.start_window_move();
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
+}
+
+/// The part of a page under its header.
+pub fn body() -> Div {
+    div()
+        .v_flex()
+        .flex_1()
+        .min_h(px(0.))
+        .px(GUTTER)
+        .py(px(16.))
+        .gap(px(16.))
+}
+
+/// The title of a part of a page.
+pub fn section(title: impl Into<SharedString>) -> Div {
+    div().font_semibold().child(title.into())
+}
+
+/// Small text that says something about what is next to it.
+pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// A bordered box with round corners. What is in it reaches its edges.
+pub fn card(cx: &App) -> Div {
+    div()
+        .v_flex()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius_lg)
+        .overflow_hidden()
+}
+
+/// What a badge says about the thing it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Good,
+    Warning,
+    Problem,
+}
+
+impl Tone {
+    /// The colours of its text and background.
+    fn colors(self, cx: &App) -> (Hsla, Hsla) {
+        let theme = cx.theme();
+        let tinted = |color: Hsla| (color, color.opacity(0.1));
+        match self {
+            Tone::Plain => (theme.muted_foreground, theme.muted),
+            Tone::Good => tinted(theme.success),
+            Tone::Warning => tinted(theme.warning),
+            Tone::Problem => tinted(theme.danger),
+        }
+    }
+}
+
+/// A word or two on a tinted background, such as `2 warnings`.
+pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
+    let (color, background) = tone.colors(cx);
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .font_medium()
+        .text_color(color)
+        .bg(background)
+        .child(text.into())
+}
+
+/// A column of a list table: its title and its share of the width, of 1.
+#[derive(Debug, Clone, Copy)]
+pub struct Col {
+    title: &'static str,
+    share: f32,
+    number: bool,
+}
+
+impl Col {
+    pub const fn new(title: &'static str, share: f32) -> Self {
+        Col {
+            title,
+            share,
+            number: false,
+        }
+    }
+
+    /// A column of numbers, which line up at the right.
+    pub const fn number(title: &'static str, share: f32) -> Self {
+        Col {
+            title,
+            share,
+            number: true,
+        }
+    }
+}
+
+/// The row of column titles at the top of a list table, which goes in a
+/// [`card`] with a [`list_row`] for each thing listed.
+pub fn list_head(cols: &[Col], cx: &App) -> Div {
+    let theme = cx.theme();
+    let cells = cols.iter().map(|col| col.title.into_any_element());
+    cells_in(cols, cells)
+        .text_size(px(12.))
+        .font_medium()
+        .bg(theme.table_head)
+        .text_color(theme.table_head_foreground)
+}
+
+/// A row of a list table, with a cell for each column.
+pub fn list_row(cols: &[Col], cells: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
+    cells_in(cols, cells)
+        .border_t_1()
+        .border_color(cx.theme().table_row_border)
+}
+
+fn cells_in(cols: &[Col], cells: impl IntoIterator<Item = AnyElement>) -> Div {
+    div()
+        .h_flex()
+        .w_full()
+        .children(cols.iter().zip(cells).map(|(col, cell)| {
+            div()
+                .w(relative(col.share))
+                .min_w_0()
+                .px(px(10.))
+                .py(px(7.))
+                .when(col.number, |this| this.text_right())
+                .child(cell)
+        }))
+}
+
+/// A field with its name above it.
 pub fn labelled(label: &'static str, field: impl IntoElement) -> impl IntoElement {
     div()
         .v_flex()
-        .gap_1()
-        .child(div().text_sm().child(label))
+        .gap(px(5.))
+        .child(div().text_size(px(12.)).font_medium().child(label))
         .child(field)
 }
 
@@ -30,16 +246,17 @@ pub enum Message {
 }
 
 impl Message {
-    pub fn line(&self, cx: &App) -> impl IntoElement + use<> {
+    /// Its text in its colour, or nothing when there is nothing to say.
+    pub fn line(&self, cx: &App) -> Option<Div> {
         let theme = cx.theme();
         let (color, text) = match self {
-            Message::None => (theme.foreground, SharedString::default()),
+            Message::None => return None,
             Message::Info(text) => (theme.foreground, text.clone()),
             Message::Good(text) => (theme.success, text.clone()),
             Message::Stopped(text) => (theme.warning, text.clone()),
             Message::Problem(text) => (theme.danger, text.clone()),
         };
-        div().min_w_0().text_color(color).child(text)
+        Some(div().min_w_0().text_color(color).child(text))
     }
 
     #[cfg(test)]
@@ -52,13 +269,13 @@ impl Message {
 }
 
 /// Lines of output that can be selected and copied.
-pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> gpui_kit::Div {
+pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
     div()
         .p_3()
-        .rounded(cx.theme().radius)
+        .rounded(cx.theme().radius_lg)
         .bg(cx.theme().muted)
         .font_family(cx.theme().mono_font_family.clone())
-        .text_sm()
+        .text_size(px(12.))
         .children(
             lines
                 .iter()
