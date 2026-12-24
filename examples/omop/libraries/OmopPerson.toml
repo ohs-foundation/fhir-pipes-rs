@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopPerson"
+name = "OmopPerson"
+title = "OMOP person"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 person table."
+
+[[depends_on]]
+label = "person"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"

@@ -1,0 +1,1 @@
+{"resourceType": "Medication", "id": "m1", "code": {"coding": [{"system": "http://www.whocc.no/atc", "code": "A-ANTIMALARIAL", "display": "a-antimalarial"}]}}

@@ -1,0 +1,25 @@
+concept_id	concept_name	domain_id	vocabulary_id	concept_class_id	standard_concept	concept_code	valid_start_date	valid_end_date	invalid_reason
+2000000001	Malaria	Condition	SNOMED	Example	S	T-MALARIA	19700101	20991231	
+2000000002	Second finding	Condition	SNOMED	Example	S	T-SECOND	19700101	20991231	
+2000000003	History of	Observation	SNOMED	Example	S	T-HISTORY	19700101	20991231	
+2000000004	Yes	Meas Value	SNOMED	Example	S	T-YES	19700101	20991231	
+2000000005	Splint	Device	SNOMED	Example	S	T-SPLINT	19700101	20991231	
+2000000011	Malaria	Condition	ICD10	Example		X-MALARIA	19700101	20991231	
+2000000012	Two findings	Condition	ICD10	Example		X-TWO	19700101	20991231	
+2000000013	History of malaria	Observation	ICD10	Example		X-HISTORY	19700101	20991231	
+2000000014	Old meaning	Condition	ICD10	Example		X-REUSED	19700101	20001231	D
+2000000015	New meaning	Condition	ICD10	Example		X-REUSED	19700101	20991231	
+2000000021	Blood pressure panel	Measurement	LOINC	Example	S	L-PANEL	19700101	20991231	
+2000000022	Systolic	Measurement	LOINC	Example	S	L-SYS	19700101	20991231	
+2000000023	Diastolic	Measurement	LOINC	Example	S	L-DIA	19700101	20991231	
+2000000024	Haemoglobin	Measurement	LOINC	Example	S	L-HB	19700101	20991231	
+2000000025	Smoker	Observation	LOINC	Example	S	L-SMOKE	19700101	20991231	
+2000000031	mmHg	Unit	UCUM	Example	S	mm[Hg]	19700101	20991231	
+2000000032	g/dL	Unit	UCUM	Example	S	g/dL	19700101	20991231	
+2000000041	Antimalarial	Drug	ATC	Example	C	A-ANTIMALARIAL	19700101	20991231	
+2000000042	Antimalarial tablet	Drug	RxNorm	Example	S	R-TABLET	19700101	20991231	
+2000000051	Measles vaccine	Drug	CVX	Example	S	V-MEASLES	19700101	20991231	
+2000000061	EHR prescription	Type Concept	Type Concept	Example	S	P-1	19700101	20991231	
+2000000062	EHR administration record	Type Concept	Type Concept	Example	S	P-2	19700101	20991231	
+2000000063	Patient self-report	Type Concept	Type Concept	Example	S	P-3	19700101	20991231	
+2000000071	<	Meas Value Operator	SNOMED	Example	S	T-LESS	19700101	20991231	

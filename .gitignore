@@ -9,3 +9,7 @@ out/
 # The profile copy transform keeps beside a snapshot.
 tests/fixtures/snapshot/profile.toml
 examples/icr/snapshot/profile.toml
+
+# The OHDSI vocabularies are licensed: never commit a download.
+/examples/omop/vocabulary/
+/examples/omop/*.zip

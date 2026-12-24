@@ -1,0 +1,50 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlCode"
+name = "EtlCode"
+title = "Source codes and their OMOP concepts"
+status = "draft"
+kind = "SQLQuery"
+description = "Each code in the data with the Standard concepts it maps to, its domain, and the value concept of a Maps to value relationship. A code with no Standard concept is kept, with no concept_id."
+
+[[depends_on]]
+label = "condition"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirCondition"
+
+[[depends_on]]
+label = "observation"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservation"
+
+[[depends_on]]
+label = "component"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationComponent"
+
+[[depends_on]]
+label = "value"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationValue"
+
+[[depends_on]]
+label = "component_value"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationComponentValue"
+
+[[depends_on]]
+label = "procedure"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirProcedure"
+
+[[depends_on]]
+label = "medication_statement"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedicationStatement"
+
+[[depends_on]]
+label = "medication_request"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedicationRequest"
+
+[[depends_on]]
+label = "medication"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedication"
+
+[[depends_on]]
+label = "immunization"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirImmunization"
+
+[[depends_on]]
+label = "systems"
+resource = "https://healthcampaigns.org/fhir/omop/Library/CodeSystem"

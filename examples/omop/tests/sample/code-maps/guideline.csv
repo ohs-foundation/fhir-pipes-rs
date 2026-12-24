@@ -1,0 +1,5 @@
+source_system,source_version,source_code,source_display,target_system,target_version,target_code,target_display,relationship
+http://example.org/guideline,,G-MALARIA,,http://hl7.org/fhir/sid/icd-10,,X-MALARIA,,equivalent
+http://example.org/guideline,,G-NARROWER,,http://hl7.org/fhir/sid/icd-10,,X-MALARIA,,source-is-broader-than-target
+http://example.org/guideline,,G-BOTH,,http://snomed.info/sct,,T-SECOND,,source-is-narrower-than-target
+http://example.org/guideline,,G-BOTH,,http://hl7.org/fhir/sid/icd-10,,X-MALARIA,,equivalent

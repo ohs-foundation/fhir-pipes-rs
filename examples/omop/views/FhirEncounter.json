@@ -1,0 +1,62 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirEncounter",
+  "name": "FhirEncounter",
+  "title": "Encounters",
+  "status": "draft",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Encounter",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "class",
+          "path": "class.code",
+          "type": "code"
+        },
+        {
+          "name": "start_text",
+          "path": "period.start.toString()",
+          "type": "string"
+        },
+        {
+          "name": "start_at",
+          "path": "period.start",
+          "type": "dateTime"
+        },
+        {
+          "name": "end_text",
+          "path": "period.end.toString()",
+          "type": "string"
+        },
+        {
+          "name": "end_at",
+          "path": "period.end",
+          "type": "dateTime"
+        },
+        {
+          "name": "has_modifier",
+          "path": "modifierExtension.exists()",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

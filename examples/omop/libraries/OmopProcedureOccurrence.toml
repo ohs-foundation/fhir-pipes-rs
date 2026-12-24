@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopProcedureOccurrence"
+name = "OmopProcedureOccurrence"
+title = "OMOP procedure_occurrence"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 procedure_occurrence table."
+
+[[depends_on]]
+label = "event"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlEvent"

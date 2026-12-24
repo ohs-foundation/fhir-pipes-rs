@@ -1,0 +1,14 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlVisit"
+name = "EtlVisit"
+title = "Encounters and their visit_occurrence_id"
+status = "draft"
+kind = "SQLQuery"
+description = "Every Encounter, with its visit_occurrence_id and dates, or why it has no visit row."
+
+[[depends_on]]
+label = "encounter"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirEncounter"
+
+[[depends_on]]
+label = "person"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"

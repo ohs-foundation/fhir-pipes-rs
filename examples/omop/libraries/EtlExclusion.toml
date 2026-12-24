@@ -1,0 +1,18 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlExclusion"
+name = "EtlExclusion"
+title = "What was left out"
+status = "draft"
+kind = "SQLQuery"
+description = "How many resources of each type have no OMOP row, by reason. Observation components are counted apart."
+
+[[depends_on]]
+label = "person"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"
+
+[[depends_on]]
+label = "visit"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlVisit"
+
+[[depends_on]]
+label = "event"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlEvent"

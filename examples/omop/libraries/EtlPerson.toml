@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"
+name = "EtlPerson"
+title = "Patients and their person_id"
+status = "draft"
+kind = "SQLQuery"
+description = "Every Patient, with its person_id, or why it has no person row."
+
+[[depends_on]]
+label = "patient"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirPatient"

@@ -1,0 +1,6 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/CodeSystem"
+name = "CodeSystem"
+title = "FHIR code systems and OMOP vocabularies"
+status = "draft"
+kind = "SQLView"
+description = "The OMOP vocabulary of each FHIR code system. Lower priority is preferred when a CodeableConcept has several codes."
