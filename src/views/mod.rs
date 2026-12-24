@@ -170,9 +170,19 @@ enum ViewsCommand {
     /// `{resources, tests: [{title, view, expect | expectCount | expectColumns
     /// | expectError}]}`) in memory and report each case. Exits non-zero on any
     /// failure.
+    ///
+    /// A test can have `resources` of its own in place of the file's. One with
+    /// no `view` tests the view its file is named after: `views/Names.json`
+    /// for `views/tests/Names.json`.
     Test {
         /// A test-case JSON file, or a directory of them.
         manifest: PathBuf,
+        /// Run every test with this ViewDefinition in place of its own.
+        #[arg(long)]
+        view: Option<PathBuf>,
+        /// Print each test's result, and the rows its view gave, as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -291,7 +301,18 @@ async fn run_command(command: &ViewsCommand, color: bool) -> Result<()> {
             }
             Ok(())
         }
-        ViewsCommand::Test { manifest } => test_cases::run(manifest, color),
+        ViewsCommand::Test {
+            manifest,
+            view,
+            json,
+        } => {
+            let options = test_cases::Options {
+                view: view.as_deref(),
+                json: *json,
+                color,
+            };
+            test_cases::run(manifest, &options)
+        }
         ViewsCommand::Lint {
             view,
             package,

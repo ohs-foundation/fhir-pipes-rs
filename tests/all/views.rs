@@ -224,6 +224,59 @@ fn test_runs_the_official_suite() {
 }
 
 #[test]
+fn tests_beside_a_view_run_with_it_or_with_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let file = dir.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        file
+    };
+    let view = |path: &str| {
+        format!(
+            r#"{{"resourceType": "ViewDefinition", "name": "Names", "resource": "Patient",
+                "select": [{{"column": [{{"name": "family", "path": "{path}"}}]}}]}}"#
+        )
+    };
+    write("views/Names.json", &view("name.first().family"));
+    let draft = write("draft.json", &view("name.last().family"));
+    let tests = write(
+        "views/tests/Names.json",
+        r#"{"tests": [{"title": "first", "expect": [{"family": "Okoro"}], "resources": [
+            {"resourceType": "Patient", "name": [{"family": "Okoro"}, {"family": "Bello"}]}]}]}"#,
+    );
+
+    views()
+        .args(["--no-color", "test"])
+        .arg(tests.parent().unwrap())
+        .assert()
+        .success()
+        .stdout(contains("1/1 passed"));
+
+    let run = views()
+        .args(["test", "--json"])
+        .arg(&tests)
+        .arg("--view")
+        .arg(&draft)
+        .assert()
+        .code(1);
+    let cases: serde_json::Value = serde_json::from_slice(&run.get_output().stdout).unwrap();
+    assert_eq!(cases[0]["passed"], false);
+    assert_eq!(cases[0]["columns"], serde_json::json!(["family"]));
+    assert_eq!(cases[0]["rows"][0]["family"], "Bello");
+
+    // A view that is not one is a mistake in the command, not a failed test.
+    let bad = write("bad.json", "{");
+    views()
+        .arg("test")
+        .arg(&tests)
+        .arg("--view")
+        .arg(&bad)
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn out_that_is_the_input_file_is_refused_and_the_input_survives() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("Patient.ndjson");
