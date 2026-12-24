@@ -19,6 +19,7 @@ mod external;
 mod extract;
 mod generate_snapshot;
 mod import;
+mod import_guide;
 mod import_package;
 mod import_parameters;
 mod import_previous;

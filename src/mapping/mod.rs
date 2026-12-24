@@ -227,6 +227,22 @@ impl MapPackage {
         );
     }
 
+    /// Whether a map that is StructureMap JSON has `%name` in it. Those are
+    /// not in `external_variables`, which reads FML.
+    pub fn json_reads(&self, name: &str) -> bool {
+        let variable = format!("%{name}");
+        self.maps
+            .iter()
+            .filter(|l| l.path.extension().is_some_and(|e| e == "json"))
+            .filter_map(|l| serde_json::to_string(&l.map).ok())
+            .any(|text| {
+                text.match_indices(&variable).any(|(at, found)| {
+                    let rest = &text[at + found.len()..];
+                    !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+    }
+
     /// The `%name` variables each FML map reads that the map does not
     /// define itself (as a group parameter, a rule variable or a `let`
     /// constant), with the file; in `let name = %name;` the `%name` is one.

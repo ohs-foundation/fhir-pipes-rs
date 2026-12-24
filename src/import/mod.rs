@@ -99,6 +99,10 @@ pub enum ImportCommand {
     /// Run an import package's test cases (tests/<case>/in/) and compare the output with
     /// tests/<case>/expected/. Exits 1 when a case fails
     Test(package::TestArgs),
+    /// Write an import package as one Library resource, for an implementation guide to publish
+    Pack(package::PackArgs),
+    /// List the import packages in an implementation guide, and with --out write their folders
+    Unpack(package::UnpackArgs),
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -190,6 +194,8 @@ pub fn run(cmd: &ImportCommand, profile: Option<&str>) -> anyhow::Result<()> {
         ImportCommand::Check(args) => return package::check(args),
         ImportCommand::Run(args) => return package::run_command(args),
         ImportCommand::Test(args) => return package::test_command(args),
+        ImportCommand::Pack(args) => return package::pack(args),
+        ImportCommand::Unpack(args) => return package::unpack(args),
         _ => {}
     }
     let profile = Profile::load(profile)?;
@@ -197,9 +203,11 @@ pub fn run(cmd: &ImportCommand, profile: Option<&str>) -> anyhow::Result<()> {
     match cmd {
         ImportCommand::LocationBoundaries(args) => location_boundaries::run(args, &profile)?,
         ImportCommand::LocationSites(args) => location_sites::run(args, &profile)?,
-        ImportCommand::Check(_) | ImportCommand::Run(_) | ImportCommand::Test(_) => {
-            unreachable!("run above")
-        }
+        ImportCommand::Check(_)
+        | ImportCommand::Run(_)
+        | ImportCommand::Test(_)
+        | ImportCommand::Pack(_)
+        | ImportCommand::Unpack(_) => unreachable!("run above"),
     }
     Ok(())
 }

@@ -7,12 +7,13 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, PathPromptOptions, Subscription, TestSupportExt as _, Window,
-    div, px,
+    AnyElement, App, Context, Entity, PathPromptOptions, Subscription, Task, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::conversion_editor::{self, ConversionEditor};
 use crate::conversions::{self, About, Which};
+use crate::process;
 use crate::ui::{Col, Message, Tone, badge, body, card, header, list_head, list_row, muted, page};
 
 const COLS: [Col; 3] = [
@@ -26,6 +27,8 @@ pub struct ConversionsPage {
     conversions: Vec<(Which, About)>,
     editor: Option<(Entity<ConversionEditor>, Subscription)>,
     message: Message,
+    /// The conversions of linked guides are being read.
+    reading: Option<Task<()>>,
 }
 
 impl ConversionsPage {
@@ -35,6 +38,7 @@ impl ConversionsPage {
             conversions: Vec::new(),
             editor: None,
             message: Message::None,
+            reading: None,
         }
     }
 
@@ -44,6 +48,20 @@ impl ConversionsPage {
             editor.update(cx, |editor, cx| editor.shown(window, cx));
         }
         self.look(cx);
+        let settings = self.settings.clone();
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let program = process::program();
+            let (changed, problems) = conversions::read_guides(&program, &settings).await;
+            let _ = this.update(cx, |this, cx| {
+                if changed {
+                    this.look(cx);
+                }
+                if !problems.is_empty() {
+                    this.message = Message::Problem(problems.join("\n").into());
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
@@ -166,11 +184,7 @@ impl ConversionsPage {
                             .font_semibold()
                             .child(which.name()),
                     )
-                    .children(
-                        which
-                            .is_included()
-                            .then(|| badge("Included", Tone::Plain, cx)),
-                    )
+                    .children(which.from().map(|from| badge(from, Tone::Plain, cx)))
                     .into_any_element(),
                 what,
                 muted(about.records.join(", "), cx).into_any_element(),
@@ -219,8 +233,9 @@ impl Render for ConversionsPage {
                     .children(self.message.line(cx))
                     .child(list)
                     .child(muted(
-                        "To change one that is included, open it and edit a copy. Then choose the \
-                         copy on the external source's page.",
+                        "To change one that is included or from a guide, open it and edit a copy. Then \
+                         choose the copy on the external source's page. Guides are linked on the \
+                         Views page.",
                         cx,
                     )),
             )

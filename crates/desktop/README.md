@@ -244,10 +244,15 @@ A conversion is an import package ([docs/import.md](../../docs/import.md)). The 
 icr-dhis2, icr-digit and digit-visits of [examples/import](../../examples/import) built in;
 `build.rs` has the list.
 
-- One that is included cannot be changed. "Edit a copy" writes its files to
+- One that is included or from a guide cannot be changed. "Edit a copy" writes its files to
   `conversions/NAME` in the settings folder.
 - "Add folder…" lists a folder where it is, such as one in a Git repository. The list is in
   `conversions.json`. "Remove from list" leaves the folder.
+- A linked guide's conversions are written with `fhir-pipes import unpack` to
+  `guide-conversions/GUIDE/NAME`, when Conversions or a source is opened and the guide is new
+  or has changed. The folder is the same for each version, so a source goes on with the
+  newest one. Those of a guide that is no longer linked are removed. What a guide's author
+  includes is in [docs/import.md](../../docs/import.md#packages-in-an-implementation-guide).
 - "Check" runs `fhir-pipes import check` and "Run tests" `fhir-pipes import test`, on a
   temporary copy with the edits that are not saved. A mistake is marked in its file.
 - "Expect these results…" is shown when a test fails. It runs `import test --update`, which

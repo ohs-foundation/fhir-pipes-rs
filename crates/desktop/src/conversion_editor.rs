@@ -62,6 +62,7 @@ impl EventEmitter<Close> for ConversionEditor {}
 /// The part of the list of files that a path is in.
 fn group(path: &str) -> &'static str {
     match path.split_once('/') {
+        Some(("maps", file)) if file.starts_with("StructureDefinition-") => "Record types",
         Some(("maps", file)) if file.ends_with(".json") && !file.contains("StructureMap") => {
             "Code tables"
         }
@@ -371,7 +372,7 @@ impl ConversionEditor {
                 open.saved = text;
             }
         }
-        if !self.which.is_included() {
+        if !self.which.is_fixed() {
             self.message = Message::Good("Saved".into());
         }
         true
@@ -494,10 +495,10 @@ impl ConversionEditor {
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
-        let included = self.which.is_included();
+        let fixed = self.which.is_fixed();
         let mut badges = Vec::new();
-        if included {
-            badges.push(badge("Included", Tone::Plain, cx));
+        if let Some(from) = self.which.from() {
+            badges.push(badge(from, Tone::Plain, cx));
         }
         if self.changed(cx) {
             badges.push(badge("Not saved", Tone::Warning, cx));
@@ -511,7 +512,7 @@ impl ConversionEditor {
                     this.leave(|_, _, cx| cx.emit(Close), window, cx)
                 }));
         let folder = match &self.which {
-            Which::Included(_) => None,
+            Which::Included(_) | Which::Guide(_) => None,
             Which::Folder(folder) => Some(folder.clone()),
         };
         let note = folder.as_deref().map(short).unwrap_or_default();
@@ -529,7 +530,7 @@ impl ConversionEditor {
                     .label("Show in Finder")
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder)))
             }))
-            .child(match included {
+            .child(match fixed {
                 true => Button::new("copy-conversion")
                     .label("Edit a copy")
                     .on_click(cx.listener(|this, _, window, cx| this.name_copy(window, cx))),
@@ -669,7 +670,7 @@ impl ConversionEditor {
         let found = self.found.as_ref();
         let can_accept = matches!(found, Some((Ask::Test, f)) if !f.good && f.problems.is_empty())
             && self.running.is_none()
-            && !self.which.is_included();
+            && !self.which.is_fixed();
         let bar = strip(cx)
             .bg(cx.theme().background)
             .h(px(42.))
@@ -765,7 +766,7 @@ impl Render for ConversionEditor {
                 .h_full()
                 .appearance(false)
                 .bordered(false)
-                .readonly(self.which.is_included())
+                .readonly(self.which.is_fixed())
                 .aria_label("The text of the file")
         });
         page()
