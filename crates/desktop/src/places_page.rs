@@ -15,10 +15,9 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
-use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{duration, thousands};
 use crate::places::{self, Found, Level, PlacesWork, issue_text};
-use crate::process::{self, Event, Outcome, Run};
+use crate::process::{self, Event, Outcome, Run, note_problem, why_failed};
 use crate::settings::typed_folder;
 use crate::source_import::in_the_way_of;
 use crate::source_page::Ask;
