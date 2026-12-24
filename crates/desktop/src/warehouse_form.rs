@@ -549,7 +549,7 @@ impl WarehouseForm {
                 .child(div().h_flex().child(choose))
                 .child(muted(
                     "A fhir-pipes.toml, to name and split the tables as it does and to use its \
-                     profile and Libraries, or a profile alone. Each refresh reads it again. Its \
+                     profile, Libraries, map tiles and bucket, or a profile alone. Each refresh reads it again. Its \
                      server, folder and views are not used.",
                     cx,
                 )),
@@ -694,7 +694,7 @@ impl WarehouseForm {
     fn tiles_fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let known = match self.countries.as_slice() {
             [] => "Codes as your locations have them, such as NGA, SLE.".into(),
-            codes => format!("The locations have {}.", codes.join(", ")),
+            codes => format!("The locations have these: {}.", codes.join(", ")),
         };
         div()
             .v_flex()
