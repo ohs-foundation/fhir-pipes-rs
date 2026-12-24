@@ -520,7 +520,7 @@ pub struct ExtractArgs {
 #[derive(clap::Args, Debug, Clone)]
 pub struct CheckArgs {
     /// Base URL of the FHIR server, or a Cloud Healthcare API FHIR store path (projects/P/locations/L/datasets/D/fhirStores/S)
-    #[arg(long, value_parser = parse_server)]
+    #[arg(long, value_parser = parse_server, required_unless_present = "hapi_db", default_value = "")]
     pub server: String,
     #[command(flatten)]
     pub auth: AuthArgs,
@@ -539,6 +539,11 @@ pub struct CheckArgs {
     /// count arrives
     #[arg(long, requires = "list_types")]
     pub json: bool,
+    /// Check a HAPI FHIR JPA server's PostgreSQL database in place of a
+    /// server, as `export --hapi-db` reads it; the connection string comes
+    /// only from $FHIR_PIPES_HAPI_DATABASE_URL
+    #[arg(long, conflicts_with = "server")]
+    pub hapi_db: bool,
     /// Attempts per request
     #[arg(long, default_value_t = 1)]
     pub retries: usize,

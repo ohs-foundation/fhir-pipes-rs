@@ -59,6 +59,10 @@ count for says `no count`. `--json` writes the list as JSON, one object per
 line: first the server and all its types, then each type with its count
 (`null` for none) as it arrives.
 
+With `--hapi-db` in place of `--server`, `check` tests the database that
+`export --hapi-db` reads: that it can be reached, has the tables, and lets
+this user read them. `--list-types` then counts the resources in it.
+
 `--server-kind` (in `refresh` also `FHIR_PIPES_SERVER_KIND` or `server.kind`)
 adds the search parameters some servers need:
 

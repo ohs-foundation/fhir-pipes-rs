@@ -187,24 +187,45 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
 /// The `--hapi-db` side of `run_export`.
 #[cfg(feature = "postgres")]
 fn export_hapi_db(args: &ExportArgs, types: &[&str], report: &mut Report) -> Result<()> {
-    let url = std::env::var(HAPI_DB_URL_ENV)
+    hapi_db::export(&hapi_db_url()?, args, types, report)
+}
+
+#[cfg(feature = "postgres")]
+fn hapi_db_url() -> Result<String> {
+    std::env::var(HAPI_DB_URL_ENV)
         .ok()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| {
             PipesError::Usage(format!(
                 "--hapi-db needs the database's connection string in ${HAPI_DB_URL_ENV}"
             ))
-        })?;
-    hapi_db::export(&url, args, types, report)
+        })
+}
+
+/// `check --hapi-db`: what the database is, and how many resources of each
+/// type it has when `count`. Fails if a table `export` reads cannot be read.
+#[cfg(feature = "postgres")]
+pub fn check_hapi_db(count: bool) -> Result<(String, Vec<(String, u64)>)> {
+    hapi_db::check(&hapi_db_url()?, count)
+}
+
+#[cfg(not(feature = "postgres"))]
+pub fn check_hapi_db(_count: bool) -> Result<(String, Vec<(String, u64)>)> {
+    Err(without_postgres())
 }
 
 #[cfg(not(feature = "postgres"))]
 fn export_hapi_db(_args: &ExportArgs, _types: &[&str], _report: &mut Report) -> Result<()> {
-    Err(PipesError::Usage(
+    Err(without_postgres())
+}
+
+#[cfg(not(feature = "postgres"))]
+fn without_postgres() -> PipesError {
+    PipesError::Usage(
         "--hapi-db needs PostgreSQL support, which this fhir-pipes was built without; \
          build it with `--features postgres`"
             .into(),
-    ))
+    )
 }
 
 /// Bring every type up to date by search, `--concurrency` types at a time.
