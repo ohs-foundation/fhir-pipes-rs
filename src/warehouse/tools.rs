@@ -24,13 +24,19 @@ fn candidates(tool: &str) -> Vec<String> {
     }
 }
 
-/// Where a tool is: a path as given, else the first match on PATH.
+/// Where a tool is: a path as given, else the duckdb that comes with
+/// fhir-pipes (`beside`), else the first match on PATH.
 pub fn find(tool: &str) -> Option<PathBuf> {
     if is_path(tool) {
         return candidates(tool)
             .into_iter()
             .map(PathBuf::from)
             .find(|p| p.is_file());
+    }
+    if tool == DUCKDB
+        && let Some(duckdb) = beside(&std::env::current_exe().ok()?)
+    {
+        return Some(duckdb);
     }
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths).find_map(|dir| {
@@ -39,6 +45,18 @@ pub fn find(tool: &str) -> Option<PathBuf> {
             .map(|name| dir.join(name))
             .find(|p| p.is_file())
     })
+}
+
+/// The usual name of duckdb.
+const DUCKDB: &str = "duckdb";
+
+/// The duckdb in the same directory as the program `exe`: the desktop app
+/// ships the two together, at versions that are known to work.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    candidates(DUCKDB)
+        .into_iter()
+        .map(|name| exe.with_file_name(name))
+        .find(|p| p.is_file())
 }
 
 /// Fail early, before any step runs, when a tool a selected step needs is missing.
@@ -106,9 +124,18 @@ const NO_INIT: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// `duckdb` with `-init` an empty file, so the user's `~/.duckdbrc` does not
 /// run first: it could change settings or the output format a step reads,
 /// or run statements of its own. Every duckdb fhir-pipes starts is made here.
+/// Agent mode, which changes the output when a coding agent runs fhir-pipes,
+/// is off.
 pub fn duckdb_command(duckdb: &str) -> Command {
-    let mut c = Command::new(duckdb);
-    c.args(["-init", NO_INIT]);
+    let shipped = std::env::current_exe()
+        .ok()
+        .filter(|_| duckdb == DUCKDB)
+        .and_then(|exe| beside(&exe));
+    let mut c = match shipped {
+        Some(path) => Command::new(path),
+        None => Command::new(duckdb),
+    };
+    c.args(["-init", NO_INIT]).env("DUCKDB_AGENT_MODE", "0");
     c
 }
 
@@ -151,6 +178,16 @@ mod tests {
         assert!(find(cmd.to_str().unwrap()).is_some());
         assert!(find(r"C:\no\such\tool").is_none());
         assert!(find("no-such-tool-anywhere").is_none());
+    }
+
+    #[test]
+    fn a_duckdb_beside_the_program_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fhir-pipes");
+        assert_eq!(beside(&exe), None);
+        let duckdb = dir.path().join(&candidates(DUCKDB)[0]);
+        std::fs::write(&duckdb, "").unwrap();
+        assert_eq!(beside(&exe), Some(duckdb));
     }
 
     #[test]

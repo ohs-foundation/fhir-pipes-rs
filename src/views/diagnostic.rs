@@ -73,7 +73,7 @@ fn value_at(source: &str, pointer: &str) -> Option<Range<usize>> {
 
 /// The line and column of byte `at`, each counted from 1, the column in
 /// characters.
-fn position(source: &str, at: usize) -> (usize, usize) {
+pub fn position(source: &str, at: usize) -> (usize, usize) {
     let before = &source[..at];
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     (
