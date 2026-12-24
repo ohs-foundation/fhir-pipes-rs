@@ -221,7 +221,36 @@ impl Warehouse {
 
     /// What the folder's tables hold, once a refresh has finished.
     pub fn contents(&self) -> Option<Contents> {
-        let manifest = std::fs::read(self.folder.join("manifest.json")).ok()?;
+        Contents::read(&self.folder)
+    }
+
+    /// Why the last refresh failed, as it recorded it.
+    pub fn last_error(&self) -> Option<String> {
+        last_error(&self.folder)
+    }
+}
+
+/// Why the last refresh of the tables in `folder` failed, as it recorded it.
+pub fn last_error(folder: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct LastRun {
+        error: Option<String>,
+    }
+    let run = std::fs::read(folder.join("last-run.json")).ok()?;
+    serde_json::from_slice::<LastRun>(&run).ok()?.error
+}
+
+/// The tables of a warehouse and how many rows each has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contents {
+    pub refreshed_at: Timestamp,
+    pub rows: BTreeMap<String, u64>,
+}
+
+impl Contents {
+    /// What a finished refresh wrote in `folder`.
+    pub fn read(folder: &Path) -> Option<Contents> {
+        let manifest = std::fs::read(folder.join("manifest.json")).ok()?;
         let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
         Some(Contents {
             refreshed_at: manifest.refreshed_at,
@@ -232,23 +261,6 @@ impl Warehouse {
                 .collect(),
         })
     }
-
-    /// Why the last refresh failed, as it recorded it.
-    pub fn last_error(&self) -> Option<String> {
-        #[derive(Deserialize)]
-        struct LastRun {
-            error: Option<String>,
-        }
-        let run = std::fs::read(self.folder.join("last-run.json")).ok()?;
-        serde_json::from_slice::<LastRun>(&run).ok()?.error
-    }
-}
-
-/// The tables of a warehouse and how many rows each has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Contents {
-    pub refreshed_at: Timestamp,
-    pub rows: BTreeMap<String, u64>,
 }
 
 #[derive(Deserialize)]

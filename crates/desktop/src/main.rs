@@ -11,6 +11,8 @@ mod files_form;
 mod grid;
 mod jobs;
 mod jobs_page;
+mod omop;
+mod omop_page;
 mod process;
 mod progress;
 mod server_form;

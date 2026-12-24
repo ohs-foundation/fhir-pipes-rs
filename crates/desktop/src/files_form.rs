@@ -1,5 +1,5 @@
 // ABOUTME: The form that opens FHIR files from this Mac: it sorts them by resource type into a folder.
-// ABOUTME: The folder is then like an export's, so tables and views can be made from it.
+// ABOUTME: The folder is then like an export's, so tables can be made from it. Two pages open it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,10 @@ fn glob_escaped(path: &Path) -> OsString {
 }
 
 pub struct FilesForm {
+    /// The title of the page it returns to.
+    back: &'static str,
+    /// The label of the button that takes the sorted files there.
+    take: &'static str,
     files: Vec<PathBuf>,
     out: Entity<InputState>,
     /// The run, and the folder it writes.
@@ -65,8 +69,15 @@ pub struct FilesForm {
 impl EventEmitter<Done> for FilesForm {}
 
 impl FilesForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        back: &'static str,
+        take: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         FilesForm {
+            back,
+            take,
             files: Vec::new(),
             out: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("An empty folder for the sorted files")
@@ -180,7 +191,7 @@ impl Render for FilesForm {
         } else if let Some(folder) = self.opened.clone() {
             Button::new("use-files")
                 .primary()
-                .label("Make tables")
+                .label(self.take)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Done::Opened(folder.clone()))))
         } else {
             Button::new("open-files")
@@ -190,8 +201,8 @@ impl Render for FilesForm {
         };
         let back = Button::new("cancel-files")
             .ghost()
-            .label("Tables")
-            .accessibility_label("Back to the tables")
+            .label(self.back)
+            .accessibility_label(format!("Back to {}", self.back))
             .disabled(busy)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled)));
         let folder = div()
@@ -265,7 +276,8 @@ mod tests {
     #[gpui_kit::test]
     fn the_files_and_the_folder_are_needed(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let window = cx.add_window(FilesForm::new);
+        let window =
+            cx.add_window(|window, cx| FilesForm::new("Tables", "Make tables", window, cx));
         window
             .update(cx, |form, _, cx| {
                 form.start(cx);

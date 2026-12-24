@@ -10,5 +10,5 @@ SELECT
   CAST(left('5.4', 10) AS VARCHAR) AS cdm_version,
   CAST(756265 AS INTEGER) AS cdm_version_concept_id,
   CAST(left(vocabulary_version, 20) AS VARCHAR) AS vocabulary_version
-FROM read_csv(getenv('OMOP_VOCABULARY') || '/VOCABULARY.csv', delim = '\t', header = true, quote = '', all_varchar = true)
+FROM read_csv(getenv('OMOP_VOCABULARY') || '/VOCABULARY.csv' || coalesce(getenv('OMOP_VOCABULARY_SUFFIX'), ''), delim = '\t', header = true, quote = '', all_varchar = true)
 WHERE vocabulary_id = 'None'

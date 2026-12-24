@@ -37,11 +37,22 @@ pub enum Outcome {
 pub struct Call {
     args: Vec<OsString>,
     env: Vec<(&'static str, String)>,
+    /// The folder to run in, if not this program's.
+    dir: Option<PathBuf>,
 }
 
 impl Call {
     pub fn new(args: Vec<OsString>, env: Vec<(&'static str, String)>) -> Call {
-        Call { args, env }
+        Call {
+            args,
+            env,
+            dir: None,
+        }
+    }
+
+    pub fn in_dir(mut self, dir: &Path) -> Call {
+        self.dir = Some(dir.to_path_buf());
+        self
     }
 
     /// Start `program`. Credentials are in its environment, not its
@@ -54,6 +65,9 @@ impl Call {
             if name.to_string_lossy().starts_with("FHIR_PIPES_") {
                 command.env_remove(name);
             }
+        }
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
         }
         let mut child = command
             .args(&self.args)

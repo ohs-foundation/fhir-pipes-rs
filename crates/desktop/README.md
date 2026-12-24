@@ -11,8 +11,8 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
-A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
-External sources. Views lists the ViewDefinitions that tables are made from.
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP
+and External sources. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is.
 
 ## Saved servers
@@ -154,6 +154,23 @@ of the same names in the schema.
   string is in the Keychain. Removing a warehouse leaves its folder and its database
   tables.
 - A refresh runs only when its button is clicked; there is no schedule.
+
+## OMOP
+
+The OMOP page converts an export, or files from this Mac, to
+[OMOP CDM v5.4](https://ohdsi.github.io/CommonDataModel/cdm54.html) tables, with the
+package in [examples/omop](../../examples/omop). It writes one Parquet file per table,
+and shows the rows of each, the codes that have no concept, and what was left out.
+
+- It needs the `duckdb` program.
+- It needs a copy of the OHDSI vocabularies, which each person downloads from
+  <https://athena.ohdsi.org>. They are not in the app or in this repository, as parts are
+  licensed. The files can be compressed with `zstd` or `gzip`. The app keeps only the
+  folder's path, in `omop.json`.
+- The app has the package's views and SQL, each named in `src/omop.rs`, and no other file
+  of that folder.
+- `etl` in the output folder has `unmapped.csv`, `left_out.csv`, and the tables that link
+  OMOP ids to FHIR resources. These hold source identifiers and are not OMOP tables.
 
 ## Look and layout
 

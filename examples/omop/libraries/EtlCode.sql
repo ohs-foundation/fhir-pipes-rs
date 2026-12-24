@@ -42,7 +42,7 @@ WITH used AS (
     s.priority + CASE w.relationship WHEN 'equivalent' THEN 10 WHEN 'source-is-narrower-than-target' THEN 20 ELSE 0 END AS priority
   FROM wanted AS w
   LEFT JOIN systems AS s ON s.system = w.lookup_system
-  LEFT JOIN read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT.csv', delim = '\t', header = true, quote = '', all_varchar = true) AS c
+  LEFT JOIN read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT.csv' || coalesce(getenv('OMOP_VOCABULARY_SUFFIX'), ''), delim = '\t', header = true, quote = '', all_varchar = true) AS c
     ON c.vocabulary_id = s.vocabulary_id AND c.concept_code = w.lookup_code
   -- A code can be listed twice when a vocabulary reused it: keep the valid one.
   QUALIFY row_number() OVER (
@@ -50,13 +50,13 @@ WITH used AS (
     ORDER BY nullif(c.invalid_reason, '') IS NOT NULL, c.valid_end_date DESC, c.concept_id) = 1
 ), related AS (
   SELECT concept_id_1, concept_id_2, relationship_id
-  FROM read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT_RELATIONSHIP.csv', delim = '\t', header = true, quote = '', all_varchar = true)
+  FROM read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT_RELATIONSHIP.csv' || coalesce(getenv('OMOP_VOCABULARY_SUFFIX'), ''), delim = '\t', header = true, quote = '', all_varchar = true)
   WHERE relationship_id IN ('Maps to', 'Maps to value') AND nullif(invalid_reason, '') IS NULL
     AND concept_id_1 IN (SELECT concept_id FROM source)
 ), standard AS (
   SELECT r.concept_id_1, r.relationship_id, c.concept_id, c.domain_id
   FROM related AS r
-  JOIN read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT.csv', delim = '\t', header = true, quote = '', all_varchar = true) AS c ON c.concept_id = r.concept_id_2
+  JOIN read_csv(getenv('OMOP_VOCABULARY') || '/CONCEPT.csv' || coalesce(getenv('OMOP_VOCABULARY_SUFFIX'), ''), delim = '\t', header = true, quote = '', all_varchar = true) AS c ON c.concept_id = r.concept_id_2
   WHERE c.standard_concept = 'S'
 ), value_of AS (
   -- Only when there is one: with several, nothing says which goes with which.
