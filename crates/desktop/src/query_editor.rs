@@ -55,6 +55,8 @@ pub struct QueryEditor {
     editor: Entity<EditorState>,
     tables: Entity<QueryTables>,
     running: Option<Running>,
+    /// The folder of tables that the last run read.
+    ran_on: Option<PathBuf>,
     /// The text of the last query that gave rows, and what it gave.
     shown: Option<(String, Answer)>,
     /// Why the last run gave nothing.
@@ -95,7 +97,7 @@ impl QueryEditor {
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         let subscriptions = [
-            cx.observe(&tables, |_, _, cx| cx.notify()),
+            cx.observe(&tables, |this, _, cx| this.tables_changed(cx)),
             cx.subscribe_in(&tables, window, |this, _, Use(name, kind), window, cx| {
                 this.use_name(name, *kind, window, cx)
             }),
@@ -119,6 +121,7 @@ impl QueryEditor {
             editor,
             tables,
             running: None,
+            ran_on: None,
             shown: None,
             wrong: None,
             table: cx.new(|cx| grid_state(window, cx)),
@@ -136,6 +139,19 @@ impl QueryEditor {
     pub fn changed(&self, cx: &Context<Self>) -> bool {
         let text = self.text(cx);
         text != self.saved && !(self.path.is_none() && text.trim().is_empty())
+    }
+
+    /// What a run gave of other tables is not kept: it would pass for rows
+    /// of these.
+    fn tables_changed(&mut self, cx: &mut Context<Self>) {
+        if self.ran_on.is_some() && self.ran_on.as_deref() != self.tables.read(cx).folder() {
+            self.ran_on = None;
+            self.running = None;
+            self.shown = None;
+            self.wrong = None;
+            self.mark(cx);
+        }
+        cx.notify();
     }
 
     /// Puts a name at the cursor. A table's makes the first query.
@@ -194,6 +210,7 @@ impl QueryEditor {
         self.wrong = None;
         self.mark(cx);
         let text = self.text(cx);
+        self.ran_on = Some(folder.clone());
         let task = cx.spawn(async move |this, cx| {
             let program = process::program();
             let running = queries::run(&program, &folder, &text, limit);
