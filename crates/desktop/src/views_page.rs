@@ -89,10 +89,10 @@ fn tests_of(path: &Path) -> Option<Result<Value, String>> {
 }
 
 const COLS: [Col; 6] = [
-    Col::new("Name", 0.24),
-    Col::new("Title", 0.16),
+    Col::new("Name", 0.23),
+    Col::new("Title", 0.15),
     Col::new("Reads", 0.15),
-    Col::number("Columns", 0.15),
+    Col::number("Columns", 0.17),
     Col::new("Checks", 0.14),
     Col::new("Tests", 0.16),
 ];
