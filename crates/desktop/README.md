@@ -242,10 +242,14 @@ package in [examples/omop](../../examples/omop). It writes one Parquet file per 
 and shows the rows of each, the codes that have no concept, and what was left out.
 
 - It needs the `duckdb` program: the one beside `fhir-pipes`, else one that is installed.
-- It needs a copy of the OHDSI vocabularies, which each person downloads from
-  <https://athena.ohdsi.org>. They are not in the app or in this repository, as parts are
-  licensed. The files can be compressed with `zstd` or `gzip`. The app keeps only the
-  folder's path, in `omop.json`.
+- It needs a vocabulary, which each person gets for themselves, usually from
+  [athena.ohdsi.org](https://athena.ohdsi.org). The Vocabulary page loads the zip, or a
+  folder, and `src/vocabulary.rs` keeps the three files that are read, compressed with
+  zstd, in `omop-vocabulary` in the settings folder. `loaded.json` there says what they
+  have. About 500 MB of zip takes 420 MB. A load that fails or is stopped leaves the
+  earlier vocabulary as it was.
+- A vocabulary's folder that was chosen before the app loaded them is still read where it
+  is, until one is loaded. Its path is in `omop.json`.
 - The app has the package's views and SQL, each named in `src/omop.rs`, and no other file
   of that folder.
 - `etl` in the output folder has `unmapped.csv`, `left_out.csv`, and the tables that link

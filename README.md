@@ -44,7 +44,7 @@ See [docs/dhis2.md](docs/dhis2.md#installing-fhir-pipes-dhis2).
 
 `--server-kind`, `--token-auth` and `--scope` need v0.6.0 or later.
 
-There is also a [desktop app for the Mac](docs/desktop.md), a prototype that is
+There is also a Mac app, [FHIR Pipes Studio](docs/desktop.md), a prototype that is
 built from source.
 
 ## Quickstart: a SQL-on-FHIR warehouse
