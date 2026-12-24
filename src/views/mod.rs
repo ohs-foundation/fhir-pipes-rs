@@ -181,7 +181,15 @@ fn read_view(path: &Path) -> Result<(String, ViewDefinition)> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading ViewDefinition {}", path.display()))
         .map_err(usage)?;
+    serde_json::from_str::<serde::de::IgnoredAny>(&text)
+        .with_context(|| format!("{} is not valid JSON", path.display()))
+        .map_err(usage)?;
     let (_, view) = parse_view(&text)
+        // Read from the text, an error says where it is.
+        .map_err(|e| match serde_json::from_str::<ViewDefinition>(&text) {
+            Err(placed) => placed.into(),
+            Ok(_) => e,
+        })
         .with_context(|| format!("parsing ViewDefinition {}", path.display()))
         .map_err(usage)?
         .with_context(|| format!("{} is not a ViewDefinition", path.display()))
@@ -396,7 +404,23 @@ mod tests {
         );
         let broken = dir.path().join("b.json");
         fs::write(&broken, "{").unwrap();
-        assert!(is_usage(&read_view(&broken).unwrap_err()));
+        let err = read_view(&broken).unwrap_err();
+        assert!(is_usage(&err));
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains("not valid JSON") && shown.contains("line 1"),
+            "{shown}"
+        );
+        fs::write(
+            &broken,
+            "{\"resourceType\": \"ViewDefinition\", \"resource\": \"Patient\",\n\"select\": [{\"column\": [{\"name\": \"id\"}]}]}",
+        )
+        .unwrap();
+        let shown = format!("{:#}", read_view(&broken).unwrap_err());
+        assert!(
+            shown.contains("`path`") && shown.contains("line 2"),
+            "{shown}"
+        );
         assert!(is_usage(
             &read_view(&dir.path().join("missing.json")).unwrap_err()
         ));

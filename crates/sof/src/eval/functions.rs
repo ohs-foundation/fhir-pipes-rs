@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use octofhir_fhirpath::core::error_code::FP0053;
@@ -13,10 +14,25 @@ use octofhir_fhirpath::evaluator::function_registry::{
     EmptyPropagation, FunctionCategory, FunctionMetadata, FunctionSignature, LazyFunctionEvaluator,
     PureFunctionEvaluator,
 };
+
 use octofhir_fhirpath::{
-    Collection, EvaluationContext, ExpressionNode, FhirPathError, FhirPathValue,
+    Collection, EvaluationContext, ExpressionNode, FhirPathError, FhirPathValue, FunctionRegistry,
+    create_function_registry,
 };
 use serde_json::Value;
+
+/// The FHIRPath functions a view can call: the engine's own, the SQL-on-FHIR
+/// ones, and the ones whose meaning differs there.
+pub(super) fn registry() -> FunctionRegistry {
+    let mut registry = create_function_registry();
+    registry.register_lazy_function(Arc::new(GetResourceKey));
+    registry.register_lazy_function(Arc::new(GetReferenceKey));
+    // SoF-divergent function semantics: override the engine's defaults to
+    // match the SQL-on-FHIR conformance suite (join() with no separator,
+    // and the spec's precision-boundary rules for low/highBoundary).
+    registry.register_pure_function(Arc::new(JoinFn));
+    registry
+}
 
 // --- SoF custom FHIRPath functions ---------------------------------------
 //
