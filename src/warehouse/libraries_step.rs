@@ -80,6 +80,8 @@ pub(super) fn libraries_step(
             lib.name,
             t.elapsed().as_secs_f64()
         );
+        let live = s.parquet_dir().join(&table);
+        crate::progress::output(crate::progress::Kind::Table, &table, &live, rows as usize);
         written.insert(table);
     }
     Ok(written)

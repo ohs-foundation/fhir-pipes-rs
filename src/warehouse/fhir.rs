@@ -116,6 +116,7 @@ pub fn export(s: &Settings, types: &[&str]) -> Result<()> {
         hapi_db,
         concurrency: s.concurrency,
         report: None,
+        progress: Default::default(),
         retries: DEFAULT_RETRIES,
         timeout: DEFAULT_TIMEOUT_SECS,
     })?;

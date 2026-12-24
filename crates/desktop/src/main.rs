@@ -3,6 +3,7 @@
 
 mod export;
 mod export_page;
+mod files_form;
 mod grid;
 mod jobs;
 mod jobs_page;

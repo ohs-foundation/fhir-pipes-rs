@@ -597,6 +597,8 @@ pub struct ExportArgs {
     /// Also write the report as JSON to this file
     #[arg(long)]
     pub report: Option<PathBuf>,
+    #[command(flatten)]
+    pub progress: crate::progress::ProgressArgs,
     /// Attempts per request
     #[arg(long, default_value_t = DEFAULT_RETRIES)]
     pub retries: usize,
