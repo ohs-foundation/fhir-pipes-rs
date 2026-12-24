@@ -146,7 +146,14 @@ Tables page. That sorts the rows that are shown; `ORDER BY` sorts what the query
 
 Queries are saved in `queries` in the settings folder as [SQLQuery
 Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
-Views without a `url` cannot be named there, and the app says which they are.
+Views without a `url` cannot be named there, and the app says which they are. The included
+views and new ones have one.
+
+To run them in `fhir-pipes refresh`, put copies of the views in its views folder, run
+`fhir-pipes libraries build <settings>/queries --out <folder>`, and list that folder under
+`libraries` in its config. The included `Patients` and `LocationList` have a `country`
+column, so the config needs another name for the partition column, such as `[partition]
+column = "area"`.
 
 [`fhir-pipes query`](../../docs/query.md) runs the SQL with DuckDB. `src/queries.rs` makes
 the tables, runs it and reads and writes the files; `src/query_tables.rs` and

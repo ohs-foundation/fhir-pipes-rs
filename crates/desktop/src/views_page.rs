@@ -697,6 +697,8 @@ impl ViewsPage {
 fn first_text(name: &str, resource: &str) -> String {
     let view = json!({
         "resourceType": "ViewDefinition",
+        // A saved query names the views it reads by it.
+        "url": format!("https://example.org/fhir/ViewDefinition/{name}"),
         "name": name,
         "status": "draft",
         "resource": resource,

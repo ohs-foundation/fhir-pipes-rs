@@ -1,5 +1,6 @@
 {
   "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/analytics/ViewDefinition/Practitioners",
   "name": "Practitioners",
   "title": "Practitioners",
   "status": "active",

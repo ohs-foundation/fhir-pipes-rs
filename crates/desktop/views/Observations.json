@@ -1,5 +1,6 @@
 {
   "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/analytics/ViewDefinition/Observations",
   "name": "Observations",
   "title": "Observations",
   "status": "active",
