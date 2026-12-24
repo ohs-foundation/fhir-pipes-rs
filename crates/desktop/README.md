@@ -45,6 +45,15 @@ new enough to have those options. It appears at once, and the counts fill in as
 the server answers. Types with no resources are hidden until "Show the empty
 types" is on.
 
+## Part of a server
+
+"Only some dates, patients or a group" exports the resources that were last updated in a
+range of dates, or belong to some patients or to the members of a Group. These are
+`--since`, `--until`, `--patient` and `--group` of `fhir-pipes export`, which has
+[the details](../../docs/export.md#part-of-a-server). `fhir-pipes` refuses to write such
+an export into a folder that has a complete one. It cannot be combined with "Only what
+changed", or used with a HAPI FHIR database.
+
 ## Progress
 
 Exports, jobs and warehouse refreshes show a bar for each resource type while they run.
@@ -54,13 +63,14 @@ option. A bar without a length means that the server has not said how many there
 
 ## Jobs
 
-"Save as job…" keeps the server, types, output folder and "Only what changed"
-under a name. Saving again under the same name updates the job. The Jobs page runs
+"Save as job…" keeps the server, types, output folder, "Only what changed" and the
+dates, patients or group under a name. Saving again under the same name updates the job. The Jobs page runs
 jobs, and lists the last 200 exports with how each ended and how many resources
 its files had.
 
 Jobs are in `jobs.json` and past exports in `history.json`, next to
-`servers.json`. They hold no secrets and no resources. A job is run only when its
+`servers.json`. They hold no secrets and no resources, but a job for some patients
+has their ids. The history has only how many patients there were. A job is run only when its
 button is clicked; there is no schedule.
 
 ## Views

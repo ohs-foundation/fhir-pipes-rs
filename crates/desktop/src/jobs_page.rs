@@ -107,6 +107,7 @@ impl JobsPage {
         let server = self.servers.iter().find(|(id, _)| *id == job.server);
         let last = self.history.as_ref().ok().and_then(|h| h.last(&job.id));
         let theme = cx.theme();
+        let filter = job.filter.note();
         let removing = self.removing.as_deref() == Some(&job.id);
         let (run, open, remove) = (job.clone(), job.clone(), job.id.clone());
         div()
@@ -165,9 +166,9 @@ impl JobsPage {
                     &job.types,
                     &job.out,
                     if job.incremental {
-                        ", only what changed"
+                        "only what changed"
                     } else {
-                        ""
+                        &filter
                     },
                     cx,
                 ),
@@ -196,7 +197,7 @@ impl JobsPage {
                 this.border_t_1().border_color(cx.theme().table_row_border)
             })
             .child(name)
-            .child(details(&run.server, &run.types, &run.out, "", cx))
+            .child(details(&run.server, &run.types, &run.out, &run.filter, cx))
             .child(result(run, cx))
     }
 }
@@ -204,6 +205,10 @@ impl JobsPage {
 /// What an export downloads, and from and to where.
 fn details(server: &str, types: &[String], out: &Path, note: &str, cx: &Context<JobsPage>) -> Div {
     let types = types.join(", ");
+    let note = match note {
+        "" => String::new(),
+        note => format!(" ({note})"),
+    };
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)

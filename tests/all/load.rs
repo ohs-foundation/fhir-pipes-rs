@@ -567,12 +567,21 @@ fn parallel_bundles_still_put_parents_first() {
         .times(1)
         .respond_with(slow(100)),
     );
+    // A bundle's line is printed just after the next one is let go, so a
+    // quick clinic could have its line before the ward's.
+    server.expect(
+        Expectation::matching(posted_bundle(|b| {
+            b["entry"][0]["request"]["url"] == "Location/clinic"
+        }))
+        .times(1)
+        .respond_with(slow(100)),
+    );
     server.expect(
         Expectation::matching(posted_bundle(|b| {
             let url = &b["entry"][0]["request"]["url"];
-            url == "Location/clinic" || url == "Location/lone1" || url == "Location/lone2"
+            url == "Location/lone1" || url == "Location/lone2"
         }))
-        .times(3)
+        .times(2)
         .respond_with(ok(transaction_response())),
     );
     let a = load(
