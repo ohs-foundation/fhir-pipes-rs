@@ -22,7 +22,9 @@ version and its checksums, and downloads it once. It keeps DuckDB's signature,
 which allows it to load extensions such as `spatial`; signed again without
 that entitlement it could not.
 
-`rclone` is also its makers' own build, checked the same way. `tippecanoe` has
+`rclone` is also its makers' own build, checked the same way. It is built for a
+newer macOS than the app's oldest (`vtool -show-build` tells which), so on an
+old one the upload may not work. `tippecanoe` has
 no builds to download, so `bundle.sh` builds it from its source and keeps the
 result for the next time. Both are signed with the app. The licences of all
 three are in [licenses](licenses). A new version of `tippecanoe` can have
