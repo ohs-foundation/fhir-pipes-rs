@@ -22,6 +22,7 @@ use crate::settings_page::{OpenSettings, SettingsPage};
 use crate::sources_page::{self, SourcesPage};
 use crate::start_page::{self, StartPage, is_new};
 use crate::tables_page::TablesPage;
+use crate::transfer_page::TransferPage;
 use crate::ui::{drag_area, muted};
 use crate::views_page::{self, ViewsPage};
 use crate::warehouses_page::WarehousesPage;
@@ -42,6 +43,7 @@ enum Place {
     Servers,
     Exports,
     Jobs,
+    Transfer,
     Views,
     Queries,
     Tables,
@@ -55,7 +57,10 @@ enum Place {
 impl Place {
     /// The sidebar's groups, in order.
     const GROUPS: [(&'static str, &'static [Place]); 4] = [
-        ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
+        (
+            "FHIR data",
+            &[Place::Servers, Place::Exports, Place::Jobs, Place::Transfer],
+        ),
         (
             "Analysis",
             &[
@@ -76,6 +81,7 @@ impl Place {
             Place::Servers => "Servers",
             Place::Exports => "Exports",
             Place::Jobs => "Jobs",
+            Place::Transfer => "Copy to a server",
             Place::Views => "Views",
             Place::Queries => "Queries",
             Place::Tables => "Tables",
@@ -94,6 +100,7 @@ pub struct Shell {
     servers: Entity<ServersPage>,
     exports: Entity<ExportPage>,
     jobs: Entity<JobsPage>,
+    transfer: Entity<TransferPage>,
     views: Entity<ViewsPage>,
     queries: Entity<QueriesPage>,
     tables: Entity<TablesPage>,
@@ -133,6 +140,7 @@ impl Shell {
         } else {
             Place::Exports
         };
+        let transfer = cx.new(|cx| TransferPage::new(&saved, window, cx));
         let exports = cx.new(|cx| ExportPage::new(saved, jobs.clone(), window, cx));
         cx.subscribe_in(&servers, window, Self::servers_changed)
             .detach();
@@ -202,6 +210,8 @@ impl Shell {
         let omop = cx.new(|cx| OmopPage::new(settings, window, cx));
         cx.observe(&exports, |this, _, cx| this.show_busy(cx))
             .detach();
+        cx.observe(&transfer, |this, _, cx| this.show_busy(cx))
+            .detach();
         cx.observe(&tables, |this, _, cx| this.show_busy(cx))
             .detach();
         cx.observe(&warehouses, |this, _, cx| this.show_busy(cx))
@@ -216,6 +226,7 @@ impl Shell {
             servers,
             exports,
             jobs,
+            transfer,
             views,
             queries: cx.new(|cx| QueriesPage::new(settings, cx)),
             tables,
@@ -234,6 +245,7 @@ impl Shell {
     fn show_busy(&mut self, cx: &mut Context<Self>) {
         let busy = [
             (Place::Exports, self.exports.read(cx).running()),
+            (Place::Transfer, self.transfer.read(cx).busy()),
             (Place::Tables, self.tables.read(cx).busy()),
             (Place::Warehouses, self.warehouses.read(cx).busy()),
             (Place::Omop, self.omop.read(cx).busy(cx)),
@@ -331,6 +343,8 @@ impl Shell {
             });
             self.warehouses
                 .update(cx, |warehouses, cx| warehouses.set_servers(&saved, cx));
+            self.transfer
+                .update(cx, |transfer, cx| transfer.set_servers(&saved, window, cx));
             self.exports.update(cx, |exports, cx| {
                 exports.set_servers(saved, selected.as_deref(), window, cx)
             });
@@ -386,6 +400,11 @@ impl Shell {
                     .update(cx, |omop, cx| omop.use_export(out, window, cx));
                 self.go(Place::Omop, window, cx);
             }
+            export_page::Ask::Transfer(out) => {
+                self.transfer
+                    .update(cx, |transfer, cx| transfer.use_export(out, window, cx));
+                self.go(Place::Transfer, window, cx);
+            }
         }
     }
 
@@ -402,6 +421,7 @@ impl Shell {
         match place {
             Place::Views => self.views.update(cx, |views, cx| views.shown(window, cx)),
             Place::Queries => self.queries.update(cx, |queries, cx| queries.shown(cx)),
+            Place::Transfer => self.transfer.update(cx, |t, cx| t.look(cx)),
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             Place::Warehouses => self.warehouses.update(cx, |w, cx| w.look(cx)),
             Place::Omop => self.omop.update(cx, |omop, cx| omop.shown(cx)),
@@ -420,6 +440,7 @@ impl Shell {
             Place::Servers => self.servers.clone().into_any_element(),
             Place::Exports => self.exports.clone().into_any_element(),
             Place::Jobs => self.jobs.clone().into_any_element(),
+            Place::Transfer => self.transfer.clone().into_any_element(),
             Place::Views => self.views.clone().into_any_element(),
             Place::Queries => self.queries.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),

@@ -13,13 +13,14 @@ program itself is `fhir-pipes-studio`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes Studio.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
-A sidebar lists its places: Start, Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP,
+A sidebar lists its places: Start, Servers, Exports, Jobs, Copy to a server, Views,
+Queries, Tables, Warehouses, OMOP,
 External sources and Settings. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is, unless Settings says otherwise (`appearance.json` in
 the settings folder).
 
 The menu bar has the usual Mac items. Quitting, or closing the window, asks first while an
-export, import, table or refresh is going on, and then stops it. In a folder field, `~` is the
+export, copy, import, table or refresh is going on, and then stops it. In a folder field, `~` is the
 home folder, and a folder with no place to start from is in the home folder.
 
 ## Start
@@ -92,6 +93,20 @@ Jobs are in `jobs.json` and past exports in `history.json`, next to
 `servers.json`. They hold no secrets and no resources, but a job for some patients
 has their ids. The history has only how many patients there were. A job is run only when its
 button is clicked; there is no schedule.
+
+## Copy to a server
+
+Sends an export to a second FHIR server with [`fhir-pipes sync`](../../docs/sync.md).
+
+- "Preview" runs it with `--dry-run`. The button that sends appears only after a preview,
+  and only while the choices are the ones that were previewed. If the export's files changed
+  since, the app asks for another preview.
+- No server is chosen at first. The server the export came from is refused.
+- Types are sent parents first: Organization and Location, then Patient and Encounter, then
+  the rest.
+- Deletions are off at first (`--delete`). The app does not offer `--force-delete`.
+- What was sent is recorded in the export's folder, in `.sync-state.json` and `.sync/`.
+  After "Stop", what was sent stays on the server, and the next copy sends the rest.
 
 ## Views
 
@@ -254,8 +269,9 @@ place.
 A warehouse is a folder of Parquet tables that is kept up to date from a saved server,
 or from NDJSON and Bundle files. "Refresh" runs `fhir-pipes refresh`: it gets what
 changed since the last one and updates the tables. "Download all again" starts over.
-The tables can also be loaded into PostgreSQL; each refresh then replaces the tables
-of the same names in the schema.
+The tables can also be loaded into PostgreSQL, all or only some of them. Each refresh then
+replaces the tables of the same names in the schema, or writes only what changed (`mode` in
+[refresh.md](../../docs/refresh.md)).
 
 - The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
   each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
