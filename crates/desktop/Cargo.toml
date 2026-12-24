@@ -22,6 +22,9 @@ jiff = { version = "1", features = ["serde"] }
 csv = "1"
 tempfile = "3"
 toml = "1"
+# The Claude and Gemini APIs. platform-verifier: macOS decides which certificates
+# to trust, so an organisation's own are.
+ureq = { version = "3", features = ["platform-verifier"] }
 
 [features]
 # Lets a script click, type and take screenshots in a debug build's window

@@ -11,8 +11,8 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
-A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
-External sources. Views lists the ViewDefinitions that tables are made from.
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses,
+External sources and Settings. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is.
 
 ## Saved servers
@@ -90,9 +90,33 @@ fields the view's paths name, and warns that what is left can still identify a p
 They are saved in `tests` beside the view, in a file of the same name, in the format
 [`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
-The fields come from `fhir-pipes views fields`. `src/fields.rs` makes them a tree and
-`src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking and running, on private temporary files that are
-deleted afterwards.
+### Drafting with AI
+
+"Draft with AI" beside a view takes a request in plain words, such as "a row for each
+phone number, with the patient". Claude or Gemini writes the view or changes the one that
+is open. `fhir-pipes` checks each draft, and one with errors goes back with what is wrong,
+at most twice. The draft is then an edit in the editor: it can be undone, runs on the
+sample like any other, and is saved only with Save.
+
+- Settings has the service, the model and the API key. The key is the person's own, from
+  the [Claude Console](https://platform.claude.com/settings/keys) or
+  [Google AI Studio](https://aistudio.google.com/apikey), and they pay for its use.
+- The key is in the macOS Keychain, under `fhir-pipes-desktop://ai/claude` or
+  `fhir-pipes-desktop://ai/gemini`. `ai.json`, next to `servers.json`, has the choices and
+  which services have a key.
+- The service gets the request, the view, what the check found, and the names and JSON
+  types of the fields in the first 200 resources of each type in the export. It does not
+  get values or rows. "Show what is sent" shows the text. The request is sent as written.
+- With a Gemini key whose Google project has no billing, Google may use what is sent to
+  improve its products, and people may read it.
+- The instructions to the model are in `src/draft_task.md`, the requests in `src/ai.rs`,
+  and the drafting and checking in `src/draft.rs`.
+- A debug build sends the requests to `$FHIR_PIPES_DESKTOP_AI_URL` when that is set, with
+  a made-up key.
+
+The fields in the builder come from `fhir-pipes views fields`. `src/fields.rs` makes them
+a tree and `src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking
+and running, on private temporary files that are deleted afterwards.
 
 ## Queries
 
