@@ -222,6 +222,8 @@ pub struct Progress {
     item: Option<String>,
     /// Whether text lines are printed too.
     text: bool,
+    /// Whether a total can be known.
+    countable: bool,
     count: Mutex<Count>,
 }
 
@@ -246,6 +248,14 @@ impl Progress {
         p
     }
 
+    /// A download in several parts, whose own counts say nothing of the
+    /// whole: `expect` changes nothing.
+    pub fn without_total(resource_type: &str) -> Self {
+        let mut p = Self::new(resource_type, None);
+        p.countable = false;
+        p
+    }
+
     /// Progress that prints no text lines.
     pub fn events_only(task: Task, item: Option<&str>, total: Option<u64>) -> Self {
         let now = Instant::now();
@@ -253,6 +263,7 @@ impl Progress {
             task,
             item: item.map(str::to_string),
             text: false,
+            countable: true,
             count: Mutex::new(Count {
                 done: 0,
                 total,
@@ -273,7 +284,7 @@ impl Progress {
     /// The count to expect, once it is known. The first one given is kept.
     pub fn expect(&self, total: Option<u64>) {
         let mut count = self.lock();
-        if count.total.is_none() && total.is_some() {
+        if self.countable && count.total.is_none() && total.is_some() {
             count.total = total;
             count.told = false;
         }

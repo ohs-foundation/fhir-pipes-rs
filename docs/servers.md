@@ -1,7 +1,7 @@
 # Servers
 
 fhir-pipes reads any FHIR R4 server through its API: paged searches with
-`_lastUpdated` and `Bundle.link`, and the system-level Bulk Data `$export` with
+`_lastUpdated` and `Bundle.link`, and the Bulk Data `$export` with
 `--bulk` (in HAPI, `hapi.fhir.bulk_export_enabled=true`). Tested: HAPI FHIR, Medplum,
 Aidbox and the Google Cloud Healthcare API.
 
@@ -59,6 +59,10 @@ count for says `no count`. `--json` writes the list as JSON, one object per
 line: first the server and all its types, then each type with its count
 (`null` for none) as it arrives.
 
+With `--hapi-db` in place of `--server`, `check` tests the database that
+`export --hapi-db` reads: that it can be reached, has the tables, and lets
+this user read them. `--list-types` then counts the resources in it.
+
 `--server-kind` (in `refresh` also `FHIR_PIPES_SERVER_KIND` or `server.kind`)
 adds the search parameters some servers need:
 
@@ -77,6 +81,12 @@ are mode 0600 on Unix, since they can hold patient data.
 Use `generic` or `hapi`. HAPI does not list deletions in a bulk export, so a
 type whose count differs after an incremental export is exported again in full.
 `--hapi-db` reads HAPI's database directly (HAPI only).
+
+With `--bulk --group`, HAPI (8.12) finds a type's resources by one of its
+compartment parameters only. An Observation that a member of the group
+performed on someone else is left out, which `--group` without `--bulk`
+includes.
+
 ## Google Cloud Healthcare API
 
 Use `generic` and `--google-auth`. `--server` is the store URL or the store
@@ -105,6 +115,9 @@ self-hosted. Use `--server-kind medplum`.
   client credentials with `--token-url <server>/oauth2/token`.
 - Medplum estimates counts from 1,000,000 resources, so the count check after an
   incremental search is skipped with a warning.
+- `$export` of a Group works, but not of single patients: `--bulk --patient` is
+  refused. Medplum does not support `_until`, and the run fails if it was
+  ignored. Search does both.
 
 ## Aidbox
 

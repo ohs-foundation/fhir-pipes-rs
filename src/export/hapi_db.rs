@@ -517,12 +517,45 @@ fn tls_warning(url: &str) -> Option<String> {
     })
 }
 
-async fn export_all(
-    url: &str,
-    args: &ExportArgs,
-    types: &[&str],
-    report: &mut Report,
-) -> Result<()> {
+/// See `super::check_hapi_db`.
+pub fn check(url: &str, count: bool) -> Result<(String, Vec<(String, u64)>)> {
+    crate::runtime::block_on(check_all(url, count))
+        .map_err(|e| PipesError::Environment(format!("starting the database runtime: {e}")))?
+}
+
+async fn check_all(url: &str, count: bool) -> Result<(String, Vec<(String, u64)>)> {
+    let (mut conn, layout, schema) = open(url).await?;
+    let lo = large_objects(&mut conn, &layout).await?;
+    let what = "reading the HAPI database";
+    // The export's own query, for no rows: it needs every privilege but the
+    // one on large objects.
+    let select = layout.select(lo, false);
+    sqlx_core::query::query(AssertSqlSafe(format!("{select} LIMIT 0")))
+        .bind("Patient")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(db_error(what))?;
+    let mut counts = Vec::new();
+    if count {
+        let rows = sqlx_core::query::query(
+            "SELECT res_type::text, count(*) FROM hfj_resource \
+             WHERE res_deleted_at IS NULL GROUP BY res_type ORDER BY 1",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .map_err(db_error(what))?;
+        for r in rows {
+            let n: i64 = r.try_get(1).map_err(db_error(what))?;
+            counts.push((r.try_get(0).map_err(db_error(what))?, n as u64));
+        }
+    }
+    let about = format!("HAPI database: schema {schema}, {}", layout.describe());
+    Ok((about, counts))
+}
+
+/// Connects to the database, whose layout must be one `export` can read;
+/// also the schema HAPI's tables are in.
+async fn open(url: &str) -> Result<(PgConnection, Layout, String)> {
     // TLS (sslmode=require and up) uses rustls with the same provider as the
     // FHIR client.
     crate::http::ensure_crypto_provider();
@@ -534,8 +567,18 @@ async fn export_all(
         .map_err(db_error("connecting to the HAPI database"))?;
     let layout =
         Layout::detect(&found_tables(&mut conn).await?).map_err(PipesError::Environment)?;
-    let lo = large_objects(&mut conn, &layout).await?;
     let schema = schema_of(&mut conn, "hfj_resource").await?;
+    Ok((conn, layout, schema))
+}
+
+async fn export_all(
+    url: &str,
+    args: &ExportArgs,
+    types: &[&str],
+    report: &mut Report,
+) -> Result<()> {
+    let (mut conn, layout, schema) = open(url).await?;
+    let lo = large_objects(&mut conn, &layout).await?;
     println!("HAPI database: schema {schema}, {}", layout.describe());
     let server = identity(url, &schema);
     let mut state = ExportState::read(&args.out);

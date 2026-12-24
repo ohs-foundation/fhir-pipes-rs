@@ -500,7 +500,7 @@ mod tests {
                 .respond_with(status_code(429).append_header("Retry-After", "5")),
         );
         let got = client(3)
-            .get_async(&server.url_str("/fhir/$export"), None)
+            .start_async(&server.url_str("/fhir/$export"), None, None)
             .unwrap();
         assert_eq!(got.status, 429);
         assert_eq!(got.retry_after(), Some(Duration::from_secs(5)));

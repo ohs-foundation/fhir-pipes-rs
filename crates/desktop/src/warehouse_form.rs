@@ -14,7 +14,7 @@ use gpui_kit::{
     Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
 
-use crate::servers::{Server, new_id};
+use crate::servers::{Server, is_postgres_url, new_id};
 use crate::ui::{Message, body, choose_path, header, labelled, muted, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
@@ -169,10 +169,7 @@ impl WarehouseForm {
             }
             return Err("Enter the database's connection string.".into());
         }
-        if !["postgres://", "postgresql://"]
-            .iter()
-            .any(|scheme| connection.starts_with(scheme))
-        {
+        if !is_postgres_url(&connection) {
             return Err("The connection string must start with postgres://.".into());
         }
         Ok((warehouse, Some(connection)))

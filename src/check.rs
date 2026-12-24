@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::cli::CheckArgs;
 use crate::error::{PipesError, Result};
-use crate::extract::page::count_resources;
+use crate::extract::page::count_matching;
 use crate::fhir::valid_type;
 use crate::http::{FetchError, FhirClient};
 
@@ -23,6 +23,9 @@ pub fn run_check(args: &CheckArgs) -> anyhow::Result<()> {
             "--type {t}: not a FHIR resource type name (e.g. Patient)"
         ))
         .into());
+    }
+    if args.hapi_db {
+        return Ok(check_hapi_db(args)?);
     }
     let client = FhirClient::new(
         args.auth.auth()?,
@@ -38,6 +41,24 @@ pub fn run_check(args: &CheckArgs) -> anyhow::Result<()> {
     for t in &args.types {
         can_read(&client, args, t, signed_in)?;
         println!("{t}: can be read");
+    }
+    Ok(())
+}
+
+/// `--hapi-db`: the types are the ones the database has resources of.
+fn check_hapi_db(args: &CheckArgs) -> Result<()> {
+    let (server, counts) = crate::export::check_hapi_db(args.list_types)?;
+    if !args.json {
+        println!("{server}");
+        for (t, n) in counts {
+            println!("{t}: {n}");
+        }
+        return Ok(());
+    }
+    let types: Vec<&str> = counts.iter().map(|(t, _)| t.as_str()).collect();
+    println!("{}", json!({"server": server, "types": types}));
+    for (t, n) in &counts {
+        println!("{}", json!({"type": t, "count": n}));
     }
     Ok(())
 }
@@ -155,7 +176,7 @@ fn list_types(client: &FhirClient, args: &CheckArgs, signed_in: bool) -> Result<
         crate::work::run(
             COUNTS_AT_ONCE,
             crate::work::indices(0, types.len()),
-            |i| (i, count_resources(client, &args.server, &types[i])),
+            |i| (i, count_matching(client, &args.server, &types[i], &[])),
             |(i, count)| {
                 let t = &types[i];
                 printed = print(match count {

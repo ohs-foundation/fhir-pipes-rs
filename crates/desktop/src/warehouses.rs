@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::process::Call;
-use crate::servers::{Server, SignIn};
+use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
 use crate::views::View;
 
@@ -150,12 +150,18 @@ impl Warehouse {
             Source::Files(files) => config.source = Some(SourceSection { files }),
             Source::Server(_) => {
                 let server = server.ok_or("Its server was removed. Choose another.")?;
+                if self.locations && server.kind == Kind::HapiDatabase {
+                    return Err("The Location table cannot be made from a HAPI database. \
+                                Choose the server itself, or leave that table out."
+                        .into());
+                }
                 // The rest of its sign-in is not a config setting.
                 variables.extend(server.env(None).into_iter().map(|(name, _)| name).filter(
                     |name| {
                         matches!(
                             *name,
                             "FHIR_PIPES_TOKEN"
+                                | "FHIR_PIPES_HAPI_DATABASE_URL"
                                 | "FHIR_PIPES_PASSWORD"
                                 | "FHIR_PIPES_CLIENT_ID"
                                 | "FHIR_PIPES_CLIENT_SECRET"
@@ -293,11 +299,14 @@ struct DatabaseSection<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 struct ServerSection<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
     base: &'a str,
     /// The folder in raw/ of its downloads. Not the server's own name, which
     /// can be changed: everything would be downloaded again.
     name: &'a str,
     kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fetch: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,6 +330,7 @@ impl<'a> ServerSection<'a> {
             base: &server.url,
             name: "server",
             kind: server.kind.flag(),
+            fetch: (server.kind == Kind::HapiDatabase).then_some("hapi-db"),
             username: signs(SignIn::Password).then_some(&server.account),
             token_url: (signs(SignIn::ClientSecret) || signs(SignIn::ClientKey))
                 .then(|| server.token_endpoint()),
@@ -395,7 +405,6 @@ mod tests {
     use super::*;
     use crate::process::Outcome;
     use crate::process::tests::{collect, script};
-    use crate::servers::Kind;
     use crate::views::Library;
 
     fn warehouse(folder: &Path) -> Warehouse {
@@ -439,6 +448,17 @@ mod tests {
         // A view no longer chosen is removed, and the config replaced.
         w.prepare(Some(&server()), &[]).unwrap();
         assert!(!w.folder.join("view-definitions/Patients.json").exists());
+        let database = Server {
+            kind: Kind::HapiDatabase,
+            sign_in: SignIn::ConnectionString,
+            ..Server::default()
+        };
+        w.prepare(Some(&database), &[]).unwrap();
+        let text = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
+        assert!(
+            text.contains("fetch = \"hapi-db\"") && !text.contains("base ="),
+            "{text}"
+        );
         assert!(w.prepare(None, &[]).unwrap_err().contains("removed"));
     }
 

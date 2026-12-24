@@ -8,6 +8,9 @@ It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
+[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
+inside; [macos/README.md](macos/README.md) says how, and how to sign it.
+
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
 External sources. Views lists the ViewDefinitions that tables are made from.
 External sources only says what the command line can do for now. The app is light or
@@ -18,11 +21,12 @@ dark as macOS is.
 | Type | Sign-in |
 |---|---|
 | Any FHIR R4 server, HAPI FHIR | None, token, username and password, client ID and secret, or client ID and private key (SMART Backend Services) |
+| HAPI FHIR database | A PostgreSQL connection string. Resources are read from the server's database in place of its API |
 | Medplum | Client ID and secret; the token URL is `/oauth2/token` on the same server |
 | Aidbox | Client ID and secret, sent as HTTP Basic |
 | Google Cloud Healthcare | A key file, or gcloud's application default credentials |
 
-- The token, password or client secret is in the macOS Keychain, under
+- The token, password, client secret or connection string is in the macOS Keychain, under
   `fhir-pipes-desktop://<id>`. A rebuilt app is another program to the
   Keychain, so macOS asks once more whether it may read the item.
 - The rest is in `~/Library/Application Support/FHIR Pipes/servers.json`, or
@@ -30,7 +34,9 @@ dark as macOS is.
   path is saved.
 - An export gets the credentials in its environment, not in its arguments. The
   `FHIR_PIPES_*` credentials the app was started with are not passed on.
-- "Test connection" runs `fhir-pipes check`.
+- "Test connection" runs `fhir-pipes check`, with `--hapi-db` for a HAPI FHIR database.
+- A warehouse from a HAPI FHIR database cannot have the table of locations with
+  boundaries.
 
 ## Resource types
 

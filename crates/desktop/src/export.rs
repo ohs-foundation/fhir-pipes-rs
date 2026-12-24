@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::process::Call;
-use crate::servers::Server;
+use crate::servers::{Kind, Server};
 
 /// What the window asks to have downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +93,9 @@ pub fn split_types(text: &str) -> Vec<String> {
 struct State {
     #[serde(default)]
     types: BTreeMap<String, TypeState>,
+    /// The ones read from a HAPI server's database.
+    #[serde(default)]
+    hapi_db: BTreeMap<String, TypeState>,
 }
 
 #[derive(Deserialize)]
@@ -109,7 +112,7 @@ pub fn counts(out: &Path, started: Timestamp) -> BTreeMap<String, u64> {
         .and_then(|bytes| serde_json::from_slice::<State>(&bytes).ok());
     state
         .into_iter()
-        .flat_map(|s| s.types)
+        .flat_map(|s| s.types.into_iter().chain(s.hapi_db))
         // It is recorded in whole seconds.
         .filter(|(_, t)| t.completed_at.as_second() >= started.as_second())
         .map(|(name, t)| (name, t.count))
@@ -117,6 +120,9 @@ pub fn counts(out: &Path, started: Timestamp) -> BTreeMap<String, u64> {
 }
 
 fn server_args(command: &str, server: &Server) -> Vec<OsString> {
+    if server.kind == Kind::HapiDatabase {
+        return vec![command.into(), "--hapi-db".into()];
+    }
     [
         command,
         "--server",
@@ -179,6 +185,12 @@ mod tests {
             arguments(&list_types(&server(), None)),
             "check --server https://example.org/fhir --server-kind generic --list-types --json"
         );
+        let database = Server {
+            kind: Kind::HapiDatabase,
+            sign_in: SignIn::ConnectionString,
+            ..Server::default()
+        };
+        assert_eq!(arguments(&check(&database, None)), "check --hapi-db");
     }
 
     #[test]
@@ -193,6 +205,13 @@ mod tests {
         assert_eq!(
             counts(dir.path(), started),
             BTreeMap::from([("Patient".to_string(), 2)])
+        );
+        let state = r#"{"server": "hapi-db:db/hapi/public", "hapi_db": {
+            "Task": {"count": 3, "completed_at": "2026-12-24T10:00:02Z", "fhir_pipes_version": "0.8.0"}}}"#;
+        std::fs::write(dir.path().join(".export-state.json"), state).unwrap();
+        assert_eq!(
+            counts(dir.path(), started),
+            BTreeMap::from([("Task".to_string(), 3)])
         );
     }
 }
