@@ -176,7 +176,8 @@ pub fn local_time(at: Timestamp) -> String {
 
 pub fn duration(seconds: u64) -> String {
     match seconds {
-        0..60 => format!("{seconds} s"),
+        0 => "less than a second".into(),
+        1..60 => format!("{seconds} s"),
         60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
         _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
     }

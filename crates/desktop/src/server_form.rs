@@ -14,7 +14,9 @@ use gpui_kit::{
 use crate::export;
 use crate::process::{self, Event, Outcome, Run};
 use crate::servers::{Kind, Server, SignIn, Store, new_id};
-use crate::ui::{Message, body, choose_path, follow, header, labelled, muted, output_lines, page};
+use crate::ui::{
+    Message, body, choose_path, follow, header, labelled, muted, on_enter, output_lines, page,
+};
 
 type Choice = SelectState<Vec<&'static str>>;
 
@@ -96,7 +98,11 @@ impl ServerForm {
             methods.iter().map(|m| m.title()).collect(),
             position(methods, server.sign_in),
         );
-        let subscriptions = vec![
+        let texts = [
+            &name, &url, &account, &secret, &token_url, &scope, &key_file, &key_id,
+        ];
+        let mut subscriptions = on_enter(&texts, window, cx, |this, _, cx| this.save(cx));
+        subscriptions.extend([
             cx.subscribe_in(
                 &kind,
                 window,
@@ -110,7 +116,7 @@ impl ServerForm {
             cx.subscribe(&sign_in, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
                 cx.notify()
             }),
-        ];
+        ]);
         ServerForm {
             store,
             id: saved.as_ref().map_or_else(new_id, |s| s.id.clone()),
@@ -203,11 +209,16 @@ impl ServerForm {
 
     fn problem(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.busy = false;
+        // What an earlier run wrote is not about this problem.
+        self.lines.clear();
         self.message = Message::Problem(why.into());
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let (server, secret) = match self.entered(cx) {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),

@@ -15,7 +15,7 @@ use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::Server;
 use crate::ui::{
-    Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
+    self, Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
 };
 use crate::views::{Library, View};
 use crate::warehouse_form::{Done, WarehouseForm};
@@ -231,7 +231,7 @@ impl WarehousesPage {
         {
             run.stop();
             refresh.progress.stop();
-            refresh.message = Message::Info("Stopping…".into());
+            refresh.message = Message::Info(ui::STOPPING.into());
             cx.notify();
         }
     }
