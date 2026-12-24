@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, TestSupportExt as _, Window, div};
 
-use crate::queries::{Saved, own_folder, saved_in};
+use crate::queries::{From, Saved, own_folder, saved_in};
 use crate::query_editor::{Close, QueryEditor};
 use crate::query_tables::QueryTables;
 use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
@@ -61,6 +61,31 @@ impl QueriesPage {
         });
         self.editor = Some((editor, closed));
         cx.notify();
+    }
+
+    /// Opens a saved query on the tables of `from` and runs it, once no edit
+    /// of another would be lost by it.
+    pub fn show_saved(
+        &mut self,
+        saved: Saved,
+        from: From,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.weak_entity();
+        self.leave(
+            move |window, cx| {
+                let _ = page.update(cx, |this, cx| {
+                    this.tables.update(cx, |tables, cx| tables.choose(from, cx));
+                    this.open(Some(saved), window, cx);
+                    if let Some((editor, _)) = &this.editor {
+                        editor.update(cx, |editor, cx| editor.run_when_ready(cx));
+                    }
+                });
+            },
+            window,
+            cx,
+        );
     }
 
     /// Whether a query has edits that are not saved.

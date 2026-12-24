@@ -57,6 +57,8 @@ pub struct QueryEditor {
     running: Option<Running>,
     /// The folder of tables that the last run read.
     ran_on: Option<PathBuf>,
+    /// It is run once the tables from here are made.
+    run_on: Option<queries::From>,
     /// The text of the last query that gave rows, and what it gave.
     shown: Option<(String, Answer)>,
     /// Why the last run gave nothing.
@@ -103,6 +105,7 @@ impl QueryEditor {
             }),
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
+                    this.run_on = None;
                     this.message = Message::None;
                     this.wrong = None;
                     this.mark(cx);
@@ -122,6 +125,7 @@ impl QueryEditor {
             tables,
             running: None,
             ran_on: None,
+            run_on: None,
             shown: None,
             wrong: None,
             table: cx.new(|cx| grid_state(window, cx)),
@@ -151,7 +155,29 @@ impl QueryEditor {
             self.wrong = None;
             self.mark(cx);
         }
+        self.run_if_ready(cx);
         cx.notify();
+    }
+
+    /// Runs the query now, or once its tables are made, unless it or where
+    /// they are from is changed before.
+    pub fn run_when_ready(&mut self, cx: &mut Context<Self>) {
+        self.run_on = self.tables.read(cx).from().cloned();
+        self.run_if_ready(cx);
+    }
+
+    fn run_if_ready(&mut self, cx: &mut Context<Self>) {
+        let tables = self.tables.read(cx);
+        if self.run_on.is_none() || (tables.making() && tables.from() == self.run_on.as_ref()) {
+            return;
+        }
+        // Not when others were chosen. Why there are none is shown in their
+        // place.
+        let ready = tables.folder().is_some() && tables.from() == self.run_on.as_ref();
+        self.run_on = None;
+        if ready {
+            self.run(cx);
+        }
     }
 
     /// Puts a name at the cursor. A table's makes the first query.

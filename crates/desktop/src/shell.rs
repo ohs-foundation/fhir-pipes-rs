@@ -1,7 +1,7 @@
 // ABOUTME: The app's window: a sidebar that lists its places, and the page of the one that is open.
 // ABOUTME: It keeps the pages, and passes to one what another asks for.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
@@ -10,10 +10,14 @@ use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, di
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::omop_page::OmopPage;
+use crate::queries::From;
 use crate::queries_page::QueriesPage;
+use crate::sample;
+use crate::servers::Server;
 use crate::servers_page::{ServersChanged, ServersPage};
 use crate::settings_page::{OpenSettings, SettingsPage};
 use crate::sources_page::{MakeTables, SourcesPage};
+use crate::start_page::{self, StartPage, is_new};
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
 use crate::views_page::{self, ViewsPage};
@@ -31,6 +35,7 @@ const VERSION: &str = concat!(
 /// group, and its entity in [`Shell::page`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
+    Start,
     Servers,
     Exports,
     Jobs,
@@ -63,6 +68,7 @@ impl Place {
 
     fn title(self) -> &'static str {
         match self {
+            Place::Start => "Start",
             Place::Servers => "Servers",
             Place::Exports => "Exports",
             Place::Jobs => "Jobs",
@@ -79,6 +85,7 @@ impl Place {
 
 pub struct Shell {
     place: Place,
+    start: Entity<StartPage>,
     servers: Entity<ServersPage>,
     exports: Entity<ExportPage>,
     jobs: Entity<JobsPage>,
@@ -89,6 +96,8 @@ pub struct Shell {
     omop: Entity<OmopPage>,
     sources: Entity<SourcesPage>,
     settings: Entity<SettingsPage>,
+    /// The folder the app keeps its files in.
+    settings_folder: PathBuf,
     /// The export page asked for the server form, and is shown again when
     /// it closes.
     back_to_exports: bool,
@@ -109,7 +118,9 @@ impl Shell {
             warehouses.set_servers(&saved, cx);
             warehouses
         });
-        let place = if saved.is_empty() {
+        let place = if is_new(settings) {
+            Place::Start
+        } else if saved.is_empty() {
             Place::Servers
         } else {
             Place::Exports
@@ -162,8 +173,12 @@ impl Shell {
             this.make_tables(out, window, cx)
         })
         .detach();
+        let start = cx.new(|_| StartPage::new(settings));
+        cx.subscribe_in(&start, window, Self::start_asks).detach();
         Shell {
             place,
+            start,
+            settings_folder: settings.to_path_buf(),
             servers,
             exports,
             jobs,
@@ -232,6 +247,37 @@ impl Shell {
         }
     }
 
+    fn start_asks(
+        &mut self,
+        _: &Entity<StartPage>,
+        ask: &start_page::Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ask {
+            start_page::Ask::AddServer => self.server_form(None, window, cx),
+            start_page::Ask::Tables(folder) => self.make_tables(folder, window, cx),
+            start_page::Ask::SampleQuery => {
+                self.go(Place::Queries, window, cx);
+                if let Some(query) = sample::query(&self.settings_folder) {
+                    let from = From::Export(sample::folder(&self.settings_folder));
+                    self.queries.update(cx, |queries, cx| {
+                        queries.show_saved(query, from, window, cx)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Opens the form for a server, or a new one, and exports after it.
+    fn server_form(&mut self, server: Option<Server>, window: &mut Window, cx: &mut Context<Self>) {
+        self.back_to_exports = true;
+        self.servers
+            .update(cx, |servers, cx| servers.open_form(server, window, cx));
+        self.place = Place::Servers;
+        cx.notify();
+    }
+
     fn export_asks(
         &mut self,
         _: &Entity<ExportPage>,
@@ -240,14 +286,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match ask {
-            export_page::Ask::Server(server) => {
-                self.back_to_exports = true;
-                self.servers.update(cx, |servers, cx| {
-                    servers.open_form(server.clone(), window, cx)
-                });
-                self.place = Place::Servers;
-                cx.notify();
-            }
+            export_page::Ask::Server(server) => self.server_form(server.clone(), window, cx),
             export_page::Ask::Tables(out) => self.make_tables(out, window, cx),
             export_page::Ask::Omop(out) => {
                 self.omop
@@ -278,6 +317,7 @@ impl Shell {
 
     fn page(&self) -> AnyElement {
         match self.place {
+            Place::Start => self.start.clone().into_any_element(),
             Place::Servers => self.servers.clone().into_any_element(),
             Place::Exports => self.exports.clone().into_any_element(),
             Place::Jobs => self.jobs.clone().into_any_element(),
@@ -313,6 +353,12 @@ impl Shell {
                     .text_size(px(15.))
                     .font_semibold()
                     .child("FHIR Pipes"),
+            )
+            .child(
+                div()
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .child(self.entry(Place::Start, cx)),
             )
             .children(Place::GROUPS.map(|(title, places)| {
                 div()
