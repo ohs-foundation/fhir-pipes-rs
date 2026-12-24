@@ -6,14 +6,10 @@ use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _};
+use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window, div, px,
-};
+use gpui_kit::{Context, Entity, EventEmitter, SharedString, Window, div, px};
 use jiff::Timestamp;
 
 use crate::export_page::{note_problem, why_failed};
@@ -25,7 +21,8 @@ use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
 use crate::sources::{Import, LastImport, Source};
 use crate::ui::{
-    self, Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
+    self, Message, Output, Tone, badge, body, choose_path, follow, header_under, labelled, muted,
+    page,
 };
 
 /// What the page asks for.
@@ -69,11 +66,7 @@ pub struct SourcePage {
     message: Message,
     /// The folder of the import that finished last while the page was open.
     imported: Option<PathBuf>,
-    lines: Vec<SharedString>,
-    log_scroll: ScrollHandle,
-    /// Focused by a click in the output, so that Cmd-C reaches the window's
-    /// copy of the selected text.
-    log_focus: FocusHandle,
+    output: Output,
 }
 
 impl EventEmitter<Ask> for SourcePage {}
@@ -102,9 +95,7 @@ impl SourcePage {
             started: None,
             message: Message::None,
             imported: None,
-            lines: Vec::new(),
-            log_scroll: ScrollHandle::new(),
-            log_focus: cx.focus_handle(),
+            output: Output::new(cx),
         }
     }
 
@@ -144,7 +135,7 @@ impl SourcePage {
     fn problem(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.step = None;
         // What an earlier run wrote is not about this problem.
-        self.lines.clear();
+        self.output.clear();
         self.message = Message::Problem(why.into());
         cx.notify();
     }
@@ -176,14 +167,14 @@ impl SourcePage {
         self.step = Some(Step::SigningIn);
         self.message = Message::Info("Reading the Keychain…".into());
         self.imported = None;
-        self.lines.clear();
+        self.output.clear();
         cx.notify();
         let secret = source_secret(&self.source, cx);
         cx.spawn(async move |this, cx| {
             let secret = secret.await;
             let _ = this.update(cx, |this, cx| match secret {
                 Ok(secret) => {
-                    let call = this.source.extract(&work.records(), &secret);
+                    let call = work.keep(this.source.extract(&work.records(), &secret));
                     this.started = Some(Started {
                         work,
                         clock: Instant::now(),
@@ -225,19 +216,18 @@ impl SourcePage {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Out(line) => self.lines.push(line.into()),
+            Event::Out(line) => self.output.push(line),
             Event::Err(line) => {
                 if let Some(started) = &mut self.started {
                     note_problem(&mut started.problem, &line);
                 }
-                self.lines.push(line.into());
+                self.output.push(line);
             }
             Event::Ended(outcome) => {
                 self.run = None;
                 self.step_ended(outcome, cx);
             }
         }
-        self.log_scroll.scroll_to_bottom();
     }
 
     fn step_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
@@ -279,18 +269,6 @@ impl SourcePage {
                 Message::Problem(format!("Failed after {took}: {why}").into())
             }
         };
-    }
-
-    /// Copies every line of the output; part of it can be selected instead.
-    fn copy_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.weak_entity();
-        Clipboard::new("copy")
-            .label("Copy output")
-            .value_fn(move |_, cx| {
-                this.upgrade()
-                    .map(|this| this.read(cx).lines.join("\n").into())
-                    .unwrap_or_default()
-            })
     }
 
     /// Names that were chosen, and the button to choose others.
@@ -443,32 +421,13 @@ impl Render for SourcePage {
                     .label("Make tables…")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Tables(out.clone()))))
             }))
-            .children((!self.lines.is_empty()).then(|| self.copy_button(cx)));
-        let output = div()
-            .id("import-output")
-            .flex_1()
-            .min_h(px(120.))
-            .overflow_y_scroll()
-            .track_scroll(&self.log_scroll)
-            .track_focus(&self.log_focus)
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().muted)
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_size(cx.theme().mono_font_size)
-            .children(
-                self.lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, line)| Label::new(line.clone()).id(("line", i)).selectable(true)),
-            );
+            .children(self.output.copy_button());
         page().child(header).child(
-            body()
-                .child(self.fields(cx))
-                .child(ending)
-                .when(!self.lines.is_empty(), |this| this.child(output)),
+            body().child(self.fields(cx)).child(ending).children(
+                self.output
+                    .show("import-output", cx)
+                    .map(|output| output.min_h(px(120.))),
+            ),
         )
     }
 }

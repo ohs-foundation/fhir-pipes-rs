@@ -378,25 +378,27 @@ impl Store {
             .any(|s| s.id != server.id && s.name.eq_ignore_ascii_case(&server.name))
     }
 
-    /// The store with `server` added, or in place of the one with its id.
-    pub fn with(&self, server: Server) -> Store {
-        let mut store = self.clone();
-        match store.servers.iter_mut().find(|s| s.id == server.id) {
-            Some(saved) => *saved = server,
-            None => store.servers.push(server),
-        }
-        store
+    /// Adds `server`, or puts it in place of the one with its id. When the
+    /// file cannot be written nothing changes.
+    pub fn save(&mut self, server: Server) -> Result<(), String> {
+        self.change(|servers| {
+            let id = server.id.clone();
+            settings::put(servers, server, |saved| saved.id == id);
+        })
     }
 
-    pub fn without(&self, id: &str) -> Store {
-        let mut store = self.clone();
-        store.servers.retain(|s| s.id != id);
-        store
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.change(|servers| servers.retain(|saved| saved.id != id))
     }
 
-    pub fn write(&self) -> Result<(), String> {
-        let servers = self.servers.clone();
-        settings::write(&self.path, &File { servers })
+    /// Changes the list as the file has it now, which others may have changed.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Server>)) -> Result<(), String> {
+        let file = settings::update(&self.path, |file: &mut File| {
+            change(&mut file.servers);
+            Ok(())
+        })?;
+        self.servers = file.servers;
+        Ok(())
     }
 }
 
@@ -521,7 +523,9 @@ mod tests {
     fn servers_are_kept_in_a_private_file() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().join("new");
-        let store = Store::read(&dir).unwrap();
+        let mut store = Store::read(&dir).unwrap();
+        // Another copy of the app.
+        let mut other = store.clone();
         assert!(store.servers.is_empty());
         let a = server(Kind::Hapi, SignIn::Token, "https://a.example.org/fhir");
         let b = Server {
@@ -529,8 +533,9 @@ mod tests {
             name: "Other".into(),
             ..a.clone()
         };
-        store.with(a.clone()).with(b.clone()).write().unwrap();
-        let store = Store::read(&dir).unwrap();
+        store.save(a.clone()).unwrap();
+        other.save(b.clone()).unwrap();
+        let mut store = Store::read(&dir).unwrap();
         assert_eq!(store.servers, [a.clone(), b.clone()]);
         let mode = std::fs::metadata(dir.join("servers.json"))
             .unwrap()
@@ -543,7 +548,7 @@ mod tests {
             name: "other".into(),
             ..a
         }));
-        store.without("1").write().unwrap();
+        store.remove("1").unwrap();
         assert_eq!(Store::read(&dir).unwrap().servers, [b]);
     }
 

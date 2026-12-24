@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ pub struct Tables {
     pub failed: Vec<(String, String)>,
     pub took: Duration,
     /// Deletes what was made for the queries when dropped.
-    _made: Option<TempDir>,
+    _made: Option<Arc<TempDir>>,
 }
 
 /// The name of a view's table, as `fhir-pipes refresh` names it, so that a
@@ -85,14 +86,15 @@ pub async fn make(
         return Err("The folder has no resources of the types that the views read.".to_string());
     }
     let dir = TempDir::new().map_err(|e| format!("Could not make a temporary folder: {e}"))?;
+    let dir = Arc::new(dir);
     let mut rows = BTreeMap::new();
     let mut failed = Vec::new();
     // One view that fails ends the run of all, so then each has its own.
-    if let Ok(made) = make_some(&program, &export, &views, dir.path(), &mut progress).await {
+    if let Ok(made) = make_some(&program, &export, &views, &dir, &mut progress).await {
         rows = made;
     } else {
         for view in views {
-            match make_some(&program, &export, &[view], dir.path(), &mut progress).await {
+            match make_some(&program, &export, &[view], &dir, &mut progress).await {
                 Ok(made) => rows.extend(made),
                 Err(why) => failed.push((view.name.clone(), why)),
             }
@@ -109,17 +111,18 @@ pub async fn make(
     Ok(tables)
 }
 
-/// Makes the tables of `views` in `out`. Gives the rows of each.
+/// Makes the tables of `views` in `dir`. Gives the rows of each.
 async fn make_some(
     program: &Path,
     export: &Path,
     views: &[&View],
-    out: &Path,
+    dir: &Arc<TempDir>,
     progress: impl FnMut(&str) -> bool,
 ) -> Result<BTreeMap<String, u64>, String> {
+    let out = dir.path();
     let unmade = |e: std::io::Error| format!("Could not make the tables: {e}");
     let work = Work::new(export, out, views, Format::Parquet).map_err(unmade)?;
-    let ended = end_with(start(program, work.call())?, progress).await;
+    let ended = end_with(start(program, work.call().keeping(dir))?, progress).await;
     if ended.outcome != Outcome::Succeeded {
         return Err(ended.why());
     }

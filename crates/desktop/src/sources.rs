@@ -405,23 +405,26 @@ impl Sources {
     /// Adds `source`, or puts it in place of the one with its id. When the
     /// file cannot be written nothing changes.
     pub fn save(&mut self, source: Source) -> Result<(), String> {
-        let mut sources = self.sources.clone();
-        match sources.iter_mut().find(|s| s.id == source.id) {
-            Some(saved) => *saved = source,
-            None => sources.push(source),
-        }
-        self.replace(sources)
+        self.change(|sources| {
+            let id = source.id.clone();
+            settings::put(sources, source, |saved| saved.id == id);
+            Ok(())
+        })
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        let mut sources = self.sources.clone();
-        sources.retain(|s| s.id != id);
-        self.replace(sources)
+        self.change(|sources| {
+            sources.retain(|saved| saved.id != id);
+            Ok(())
+        })
     }
 
-    fn replace(&mut self, sources: Vec<Source>) -> Result<(), String> {
-        let file = File { sources };
-        settings::write(&self.path, &file)?;
+    /// Changes the list as the file has it now, which others may have changed.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Source>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let file = settings::update(&self.path, |file: &mut File| change(&mut file.sources))?;
         self.sources = file.sources;
         Ok(())
     }

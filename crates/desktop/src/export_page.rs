@@ -6,16 +6,11 @@ use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
-    Window, div, px,
-};
+use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, SharedString, Window, div, px};
 use jiff::Timestamp;
 
 use crate::export::{self, Export, Filter};
@@ -26,7 +21,7 @@ use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{self, body, choose_path, follow, header, labelled, muted, page};
+use crate::ui::{self, Output, body, choose_path, follow, header, labelled, muted, page};
 
 /// What the page asks the window for.
 pub enum Ask {
@@ -145,11 +140,7 @@ pub struct ExportPage {
     /// The last export that ended, and when it began.
     last: Option<(Export, Timestamp)>,
     status: Status,
-    lines: Vec<SharedString>,
-    log_scroll: ScrollHandle,
-    /// Focused by a click in the output, so that Cmd-C reaches the window's
-    /// copy of the selected text.
-    log_focus: FocusHandle,
+    output: Output,
 }
 
 impl EventEmitter<Ask> for ExportPage {}
@@ -187,9 +178,7 @@ impl ExportPage {
             started: None,
             last: None,
             status: Status::Idle,
-            lines: Vec::new(),
-            log_scroll: ScrollHandle::new(),
-            log_focus: cx.focus_handle(),
+            output: Output::new(cx),
         }
     }
 
@@ -244,7 +233,7 @@ impl ExportPage {
         self.job = Some(job.id.clone());
         self.job_name = None;
         self.status = Status::Idle;
-        self.lines.clear();
+        self.output.clear();
         self.picker = None;
         cx.notify();
     }
@@ -435,12 +424,12 @@ impl ExportPage {
             problem: None,
         });
         self.status = Status::Running;
-        self.lines.clear();
+        self.output.clear();
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Out(line) => self.lines.push(line.into()),
+            Event::Out(line) => self.output.push(line),
             Event::Err(line) => {
                 if let Some(started) = &mut self.started {
                     if started.progress.take(&line) {
@@ -448,14 +437,13 @@ impl ExportPage {
                     }
                     note_problem(&mut started.problem, &line);
                 }
-                self.lines.push(line.into());
+                self.output.push(line);
             }
             Event::Ended(outcome) => {
                 self.run = None;
                 self.ended(outcome, cx);
             }
         }
-        self.log_scroll.scroll_to_bottom();
     }
 
     /// Records the export that was running and shows how it ended.
@@ -499,22 +487,10 @@ impl ExportPage {
             jobs.record(record, cx)
         });
         if let Err(why) = recorded {
-            self.lines
-                .push(format!("This export is not in the history. {why}").into());
+            self.output
+                .push(format!("This export is not in the history. {why}"));
         }
         self.status = Status::Ended(outcome, seconds, out);
-    }
-
-    /// Copies every line of the output; part of it can be selected instead.
-    fn copy_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.weak_entity();
-        Clipboard::new("copy")
-            .label("Copy output")
-            .value_fn(move |_, cx| {
-                this.upgrade()
-                    .map(|this| this.read(cx).lines.join("\n").into())
-                    .unwrap_or_default()
-            })
     }
 
     fn status_line(&self, cx: &Context<Self>) -> AnyElement {
@@ -788,37 +764,17 @@ impl Render for ExportPage {
                     .label("Make tables…")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Tables(out.clone()))))
             }))
-            .children((!self.lines.is_empty()).then(|| self.copy_button(cx)));
+            .children(self.output.copy_button());
         let bars = self
             .started
             .as_ref()
             .and_then(|s| s.progress.bars("export-progress", cx));
-        let output = div()
-            .id("output")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.log_scroll)
-            .track_focus(&self.log_focus)
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().muted)
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_size(cx.theme().mono_font_size)
-            .children(
-                self.lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, line)| Label::new(line.clone()).id(("line", i)).selectable(true)),
-            );
         page().child(header).child(
-            body()
-                .child(fields)
-                .child(ending)
-                .children(bars)
-                .when(!self.lines.is_empty(), |this| this.child(output)),
+            body().child(fields).child(ending).children(bars).children(
+                self.output
+                    .show("output", cx)
+                    .map(|output| output.min_h(px(0.))),
+            ),
         )
     }
 }
@@ -953,7 +909,8 @@ mod tests {
             let view = cx.new(|cx| {
                 let jobs = cx.new(|_| JobsPage::new(Path::new("/nonexistent")));
                 let mut view = ExportPage::new(Vec::new(), jobs, window, cx);
-                view.lines = vec!["Patient: 825 resources".into(), "No issues found.".into()];
+                view.output.push("Patient: 825 resources".into());
+                view.output.push("No issues found.".into());
                 view
             });
             Root::new(view, window, cx)

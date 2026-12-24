@@ -1,16 +1,21 @@
 // ABOUTME: What the app's pages are built from: header, body, badges, cards, list tables, labelled fields, messages.
 // ABOUTME: Also the folder dialog, and how a page follows the events of a running fhir-pipes.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use async_channel::Receiver;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Hsla, MouseButton, PathPromptOptions, Pixels,
-    SharedString, Stateful, Subscription, Window, div, px, relative,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, PathPromptOptions,
+    Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, div, px, relative,
 };
 
+use crate::jobs::thousands;
 use crate::process::Event;
 
 /// The space at the sides of a page.
@@ -301,20 +306,112 @@ impl Message {
     }
 }
 
-/// Lines of output that can be selected and copied.
-pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+/// The most lines of output that are drawn. Every one is laid out again each
+/// time the page is, and a run can write a line for each resource.
+const LINES: usize = 1_000;
+
+/// A line of output that can be selected and copied.
+fn output_line(id: &'static str, i: usize, line: &SharedString) -> AnyElement {
+    Label::new(line.clone())
+        .id((id, i))
+        .selectable(true)
+        .into_any_element()
+}
+
+/// The last lines of a run's output, under how many are left out.
+pub fn last_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Vec<AnyElement> {
+    let left_out = lines.len().saturating_sub(LINES);
+    let note = (left_out > 0).then(|| {
+        let count = thousands(left_out as u64);
+        muted(format!("{count} earlier lines are not shown"), cx).into_any_element()
+    });
+    let shown = lines.iter().enumerate().skip(left_out);
+    note.into_iter()
+        .chain(shown.map(|(i, line)| output_line(id, i, line)))
+        .collect()
+}
+
+fn output_box(cx: &App) -> Div {
     div()
         .p_3()
         .rounded(cx.theme().radius_lg)
         .bg(cx.theme().muted)
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(12.))
-        .children(
-            lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| Label::new(line.clone()).id((id, i)).selectable(true)),
-        )
+}
+
+/// A box with the last lines of a run's output.
+pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+    output_box(cx).children(last_lines(id, lines, cx))
+}
+
+/// A box with every line of a text.
+pub fn all_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+    let lines = lines.iter().enumerate();
+    output_box(cx).children(lines.map(|(i, line)| output_line(id, i, line)))
+}
+
+/// The output of a page's runs, in a box that scrolls to the newest line.
+pub struct Output {
+    /// Shared with the copy button, which reads them when it is pressed.
+    lines: Rc<RefCell<Vec<SharedString>>>,
+    scroll: ScrollHandle,
+    /// Focused by a click in the output, so that Cmd-C reaches the window's
+    /// copy of the selected text.
+    focus: FocusHandle,
+}
+
+impl Output {
+    pub fn new(cx: &App) -> Output {
+        Output {
+            lines: Rc::default(),
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn push(&mut self, line: String) {
+        self.lines.borrow_mut().push(line.into());
+        self.scroll.scroll_to_bottom();
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.borrow_mut().clear();
+    }
+
+    /// Copies every line of the output; part of it can be selected instead.
+    pub fn copy_button(&self) -> Option<Clipboard> {
+        if self.lines.borrow().is_empty() {
+            return None;
+        }
+        let lines = self.lines.clone();
+        let button = Clipboard::new("copy").label("Copy output");
+        Some(button.value_fn(move |_, _| lines.borrow().join("\n").into()))
+    }
+
+    /// The box, when there is output.
+    pub fn show(&self, id: &'static str, cx: &App) -> Option<Stateful<Div>> {
+        let lines = self.lines.borrow();
+        if lines.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let output = div()
+            .id(id)
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .track_focus(&self.focus)
+            .p_3()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius_lg)
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(theme.mono_font_size)
+            .children(last_lines("line", &lines, cx));
+        Some(output)
+    }
 }
 
 /// Asks for a file or folder and puts its path in `field`.
@@ -371,4 +468,21 @@ pub fn follow<T: 'static>(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_long_output_is_cut_and_says_so(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let drawn = |n| last_lines("line", &vec!["a".into(); n], cx).len();
+            assert_eq!([drawn(0), drawn(LINES)], [0, LINES]);
+            // The note is one more.
+            assert_eq!(drawn(LINES * 3), LINES + 1);
+        });
+    }
 }

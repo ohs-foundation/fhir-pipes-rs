@@ -196,14 +196,24 @@ impl ServerForm {
         if self.keeps_secret(&server) {
             return Ok((server, None));
         }
-        Err(format!("Enter the {}.", label.to_lowercase()))
+        let label = label.to_lowercase();
+        Err(match &self.saved {
+            Some(s) if s.sign_in == server.sign_in && !same_place(s, &server) => {
+                format!("The address changed. Enter the {label} again.")
+            }
+            _ => format!("Enter the {label}."),
+        })
     }
 
     /// The saved secret still belongs to the server: it is the same account
-    /// signing in the same way.
+    /// signing in the same way at the same address. Another address never
+    /// gets it unasked.
     fn keeps_secret(&self, server: &Server) -> bool {
         self.saved.as_ref().is_some_and(|s| {
-            s.sign_in == server.sign_in && s.kind == server.kind && s.account == server.account
+            s.sign_in == server.sign_in
+                && s.kind == server.kind
+                && s.account == server.account
+                && same_place(s, server)
         })
     }
 
@@ -223,7 +233,7 @@ impl ServerForm {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),
         };
-        let store = self.store.with(server.clone());
+        let mut store = self.store.clone();
         let url = server.keychain_url();
         let had_secret = self.saved.as_ref().is_some_and(|s| s.sign_in.has_secret());
         // The secret first: a server in the list always has one.
@@ -241,9 +251,10 @@ impl ServerForm {
                 Some(task) => task.await.map_err(|e| e.to_string()),
                 None => Ok(()),
             };
-            let saved = kept.and_then(|()| store.write());
+            let id = server.id.clone();
+            let saved = kept.and_then(|()| store.save(server));
             let _ = this.update(cx, |this, cx| match saved {
-                Ok(()) => cx.emit(Done::Saved(store, server.id)),
+                Ok(()) => cx.emit(Done::Saved(store, id)),
                 Err(why) => this.problem(why, cx),
             });
         })
@@ -256,8 +267,8 @@ impl ServerForm {
             return cx.notify();
         }
         let Some(saved) = &self.saved else { return };
-        let store = self.store.without(&saved.id);
-        if let Err(why) = store.write() {
+        let mut store = self.store.clone();
+        if let Err(why) = store.remove(&saved.id) {
             return self.problem(why, cx);
         }
         if saved.sign_in.has_secret() {
@@ -395,6 +406,11 @@ pub fn position<T: PartialEq>(all: &[T], one: T) -> usize {
     all.iter().position(|x| *x == one).unwrap_or(0)
 }
 
+/// Whether a secret of one is sent where the other's is.
+fn same_place(a: &Server, b: &Server) -> bool {
+    a.url == b.url && a.token_endpoint() == b.token_endpoint()
+}
+
 impl Render for ServerForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let server = self.server(cx);
@@ -521,5 +537,46 @@ impl Render for ServerForm {
                 })
                 .child(fields),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_saved_secret_does_not_go_to_another_address(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Server {
+            id: "1".into(),
+            name: "Clinic".into(),
+            url: "https://clinic.example.org/fhir".into(),
+            sign_in: SignIn::ClientSecret,
+            account: "app".into(),
+            token_url: "https://login.example.org/token".into(),
+            ..Server::default()
+        };
+        let store = Store::read(dir.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| ServerForm::new(store, Some(saved.clone()), window, cx));
+        window
+            .update(cx, |form, window, cx| {
+                assert_eq!(form.entered(cx).unwrap(), (saved.clone(), None));
+                for field in [form.url.clone(), form.token_url.clone()] {
+                    let before = field.read(cx).value();
+                    field.update(cx, |field, cx| {
+                        field.set_value("https://other.example.org", window, cx)
+                    });
+                    let why = form.entered(cx).unwrap_err();
+                    assert!(why.contains("Enter the client secret again"), "{why}");
+                    field.update(cx, |field, cx| field.set_value(before, window, cx));
+                }
+                form.secret
+                    .update(cx, |field, cx| field.set_value("new", window, cx));
+                assert_eq!(form.entered(cx).unwrap().1.as_deref(), Some("new"));
+            })
+            .unwrap();
     }
 }

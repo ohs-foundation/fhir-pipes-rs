@@ -54,10 +54,15 @@ mod warehouse_form;
 mod warehouses;
 mod warehouses_page;
 
+use std::time::Duration;
+
 use gpui_kit::{
     App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px,
     size,
 };
+
+/// The longest that quitting waits for programs that were told to stop.
+const QUIT_WAIT: Duration = Duration::from_secs(5);
 
 fn main() {
     gpui_kit::application()
@@ -67,6 +72,10 @@ fn main() {
             style::install(cx);
             menus::install(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
+            // By the time this is polled the pages are gone and have told what
+            // they run to stop. An app that ended now would leave its files.
+            cx.on_app_quit(|_| async { process::wait_for_all(QUIT_WAIT) })
+                .detach();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

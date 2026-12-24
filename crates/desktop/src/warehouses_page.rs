@@ -1,6 +1,7 @@
 // ABOUTME: The page that lists the saved warehouses, refreshes them, and shows their tables.
 // ABOUTME: Its form, in warehouse_form.rs, adds and changes one.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -8,6 +9,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Task, Window, div, px};
+
+use jiff::Timestamp;
 
 use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
@@ -31,6 +34,7 @@ struct Refresh {
     run: Option<Run>,
     busy: bool,
     started: Instant,
+    at: Timestamp,
     progress: Progress,
     lines: Vec<SharedString>,
     message: Message,
@@ -46,6 +50,10 @@ pub struct WarehousesPage {
     /// The warehouse whose Remove was clicked once.
     removing: Option<String>,
     message: Message,
+    /// What each folder has, by the warehouse's id. It can be on a disk that
+    /// does not answer, so it is not read while the page is drawn.
+    contents: HashMap<String, Contents>,
+    looking: Option<Task<()>>,
 }
 
 impl WarehousesPage {
@@ -58,7 +66,27 @@ impl WarehousesPage {
             refresh: None,
             removing: None,
             message: Message::None,
+            contents: HashMap::new(),
+            looking: None,
         }
+    }
+
+    /// Reads what the folders have now.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        let all = self.warehouses.iter().flat_map(|w| &w.warehouses);
+        let folders: Vec<(String, PathBuf)> =
+            all.map(|w| (w.id.clone(), w.folder.clone())).collect();
+        let reading = cx.background_executor().spawn(async move {
+            let read = |(id, folder): (_, PathBuf)| Some((id, Contents::read(&folder)?));
+            folders.into_iter().filter_map(read).collect()
+        });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let contents = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                this.contents = contents;
+                cx.notify();
+            });
+        }));
     }
 
     pub fn set_servers(&mut self, servers: &[Server], cx: &mut Context<Self>) {
@@ -88,6 +116,7 @@ impl WarehousesPage {
         let done = cx.subscribe(&form, |this, _, done: &Done, cx| {
             if let Done::Saved(warehouses) = done {
                 this.warehouses = Ok(warehouses.clone());
+                this.look(cx);
             }
             this.form = None;
             cx.notify();
@@ -139,6 +168,7 @@ impl WarehousesPage {
             run: None,
             busy: ready,
             started: Instant::now(),
+            at: Timestamp::now(),
             progress: Progress::default(),
             lines: Vec::new(),
             message: match prepared {
@@ -168,7 +198,7 @@ impl WarehousesPage {
                 match started {
                     Ok((run, events)) => {
                         refresh.run = Some(run);
-                        follow(events, cx, |this, event, _| this.on_event(event));
+                        follow(events, cx, |this, event, cx| this.on_event(event, cx));
                     }
                     Err(why) => {
                         refresh.busy = false;
@@ -198,7 +228,7 @@ impl WarehousesPage {
         warehouse.prepare(server, &views)
     }
 
-    fn on_event(&mut self, event: Event) {
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         let Some(refresh) = &mut self.refresh else {
             return;
         };
@@ -218,10 +248,13 @@ impl WarehousesPage {
                             .as_ref()
                             .ok()
                             .and_then(|w| w.get(&refresh.of));
-                        let why = warehouse.and_then(|w| w.last_error()).unwrap_or(why);
+                        let why = warehouse
+                            .and_then(|w| w.last_error(refresh.at))
+                            .unwrap_or(why);
                         Message::Problem(format!("Failed after {took}: {why}").into())
                     }
                 };
+                self.look(cx);
             }
         }
     }
@@ -251,7 +284,7 @@ impl WarehousesPage {
             }),
         };
         let usable = from.is_some();
-        let contents = warehouse.contents();
+        let contents = self.contents.get(&warehouse.id);
         let folder = warehouse.folder.clone();
         let (again, full) = (warehouse.clone(), warehouse.clone());
         let (edited, removed) = (warehouse.clone(), warehouse.id.clone());
@@ -337,7 +370,7 @@ impl WarehousesPage {
                     .h_flex()
                     .gap_3()
                     .child(muted(
-                        match &contents {
+                        match contents {
                             Some(c) => format!("Refreshed {}", local_time(c.refreshed_at)),
                             None => "No tables yet".into(),
                         },
@@ -367,7 +400,7 @@ impl WarehousesPage {
         card(cx)
             .flex_none()
             .child(about)
-            .children(contents.map(|contents| tables(&contents, cx)))
+            .children(contents.map(|contents| tables(contents, cx)))
     }
 }
 
