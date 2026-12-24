@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::progress::Progress;
-use crate::server_form::saved_secret;
+use crate::server_form::{forget_secret, saved_secret};
 use crate::servers::Server;
 use crate::ui::{
     self, Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
@@ -137,7 +137,7 @@ impl WarehousesPage {
             self.message = match warehouses.remove(id) {
                 Ok(()) => {
                     if let Some(url) = keychain {
-                        cx.delete_credentials(&url).detach();
+                        forget_secret(url, cx);
                     }
                     Message::Info("Removed from the list. Its folder is still there.".into())
                 }

@@ -205,12 +205,15 @@ impl SourcePicker {
 
     fn row(&self, list: List, entry: &Entry, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (label, unit) = match (&self.choice, list) {
-            (Choice::Levels(_), _) => (format!("{}. {}", entry.level, entry.name), "org units"),
-            (_, List::IndicatorGroups) => (entry.name.clone(), "indicators"),
-            (_, List::DataElementGroups | List::DataSets) => (entry.name.clone(), "data elements"),
+            (Choice::Levels(_), _) => (format!("{}. {}", entry.level, entry.name), "org unit"),
+            (_, List::IndicatorGroups) => (entry.name.clone(), "indicator"),
+            (_, List::DataElementGroups | List::DataSets) => (entry.name.clone(), "data element"),
             _ => (entry.name.clone(), ""),
         };
-        let count = entry.count.map(|n| format!("{} {unit}", thousands(n)));
+        let count = entry.count.map(|n| match n {
+            1 => format!("1 {unit}"),
+            n => format!("{} {unit}s", thousands(n)),
+        });
         let toggled = entry.clone();
         div()
             .h_flex()

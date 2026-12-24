@@ -399,8 +399,9 @@ impl Render for SourcePage {
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
         let back = Button::new("back-to-sources")
-            .ghost()
+            .link()
             .label("External sources")
+            .accessibility_label("Back to external sources")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Back)));
         let header =
             header_under(back, self.source.name.clone(), self.source.url.clone(), cx).child(button);

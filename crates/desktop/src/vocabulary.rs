@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
-use crate::settings;
+use crate::settings::{self, Lock};
 
 /// The files that are kept, with the columns that a conversion reads.
 const FILES: [(&str, &[&str]); 3] = [
@@ -140,16 +140,28 @@ fn earlier(settings: &Path) -> PathBuf {
     settings.join("omop-vocabulary.old")
 }
 
+fn lock_file(settings: &Path) -> PathBuf {
+    settings.join("omop-vocabulary.lock")
+}
+
 /// Held while a vocabulary is loaded or removed, so that another copy of the
 /// app does not touch the same folders. `None` when another one has it.
-fn lock(settings: &Path) -> std::io::Result<Option<File>> {
-    settings::try_lock(&settings.join("omop-vocabulary.lock"))
+fn lock(settings: &Path) -> std::io::Result<Option<Lock>> {
+    settings::try_lock(&lock_file(settings), false)
 }
 
 /// As `lock`, for a person who asked for something that needs it.
-fn lock_or_say(settings: &Path) -> Result<File, String> {
+fn lock_or_say(settings: &Path) -> Result<Lock, String> {
     lock(settings)
         .map_err(|e| could_not_save(&e))?
+        .ok_or_else(|| "Another copy of the app is loading a vocabulary, or converting.".into())
+}
+
+/// Held by a conversion, so that no copy of the app removes or replaces the
+/// vocabulary that it reads.
+pub fn read_lock(settings: &Path) -> Result<Lock, String> {
+    settings::try_lock(&lock_file(settings), true)
+        .map_err(|e| format!("Could not read the vocabulary: {e}"))?
         .ok_or_else(|| "Another copy of the app is loading a vocabulary.".into())
 }
 
@@ -725,9 +737,14 @@ mod tests {
             let zip = dir.path().join("vocabulary_download_v5.zip");
             assert!(why(&zip, &settings).contains("Another copy"));
             assert!(remove(&settings).unwrap_err().contains("Another copy"));
+            assert!(read_lock(&settings).is_err());
             true
         });
         assert!(loaded.is_ok(), "{loaded:?}");
+
+        let conversions = [read_lock(&settings).unwrap(), read_lock(&settings).unwrap()];
+        assert!(remove(&settings).unwrap_err().contains("converting"));
+        drop(conversions);
         remove(&settings).unwrap();
     }
 

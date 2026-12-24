@@ -365,6 +365,7 @@ impl Shell {
             Place::Queries => self.queries.update(cx, |queries, cx| queries.shown(cx)),
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             Place::Warehouses => self.warehouses.update(cx, |w, cx| w.look(cx)),
+            Place::Omop => self.omop.update(cx, |omop, cx| omop.shown(cx)),
             _ => {}
         }
         cx.notify();

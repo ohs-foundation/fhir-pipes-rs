@@ -8,7 +8,8 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, px,
+    App, Context, Entity, EventEmitter, PromptButton, PromptLevel, SharedString, Subscription,
+    Task, Window, div, px,
 };
 
 use crate::export;
@@ -272,7 +273,7 @@ impl ServerForm {
             return self.problem(why, cx);
         }
         if saved.sign_in.has_secret() {
-            cx.delete_credentials(&saved.keychain_url()).detach();
+            forget_secret(saved.keychain_url(), cx);
         }
         cx.emit(Done::Removed(store));
     }
@@ -364,6 +365,34 @@ impl ServerForm {
         });
         cx.notify();
     }
+}
+
+/// Removes the secret at `url` from the Keychain. macOS can refuse that to
+/// another build of the app than the one that saved it, and the person is told.
+pub fn forget_secret(url: String, cx: &App) {
+    let removed = cx.delete_credentials(&url);
+    cx.spawn(async move |cx| {
+        let Err(why) = removed.await else { return };
+        cx.update(|cx| {
+            let Some(window) = cx.windows().first().copied() else {
+                return;
+            };
+            let detail = format!(
+                "macOS did not let the app remove it: {why}. To remove it yourself, open the \
+                 Keychain Access app, search for {url} and delete what it finds."
+            );
+            let _ = window.update(cx, |_, window, cx| {
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    "The password or token is still in the Keychain",
+                    Some(&detail),
+                    &[PromptButton::ok("OK")],
+                    cx,
+                ));
+            });
+        });
+    })
+    .detach();
 }
 
 /// The secret of `server` in the Keychain, or `None` if it signs in without

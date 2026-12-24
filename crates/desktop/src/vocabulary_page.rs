@@ -45,8 +45,6 @@ struct Loading {
     share: f32,
     stop: Arc<AtomicBool>,
     started: Instant,
-    /// Quitting asks first.
-    _busy: Busy,
 }
 
 impl Drop for Loading {
@@ -63,6 +61,9 @@ pub struct VocabularyPage {
     /// Remove was clicked once.
     removing: bool,
     message: Message,
+    /// The message is about what is loaded, and is shown there. Otherwise it is
+    /// under the zip's field, which can be out of sight.
+    message_on_top: bool,
 }
 
 impl EventEmitter<Ask> for VocabularyPage {}
@@ -82,6 +83,15 @@ impl VocabularyPage {
             loading: None,
             removing: false,
             message: Message::None,
+            message_on_top: false,
+        }
+    }
+
+    /// Reads what is loaded again: another copy of the app can have changed it.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        if self.loading.is_none() {
+            self.loaded = Loaded::read(&self.settings);
+            cx.notify();
         }
     }
 
@@ -115,11 +125,13 @@ impl VocabularyPage {
             share: 0.,
             stop: stop.clone(),
             started: Instant::now(),
-            _busy: Busy::new(),
         });
         let settings = self.settings.clone();
+        // Quitting asks first, then waits until what was copied is removed.
+        let busy = Busy::new();
         let (tell, shares) = async_channel::unbounded();
         let load = cx.background_spawn(async move {
+            let _busy = busy;
             vocabulary::load(&from, &settings, &|share| {
                 // It is only shown, so it does not matter if nobody hears it.
                 let _ = tell.try_send(share);
@@ -150,6 +162,8 @@ impl VocabularyPage {
         let took = precise_duration(took.unwrap_or_default());
         self.message = match result {
             Ok(loaded) => {
+                // The first one pushes the field down.
+                self.message_on_top = self.loaded.is_none();
                 self.loaded = Some(loaded);
                 Message::Good(
                     format!("Loaded in {took}. The zip or folder is not needed any more.").into(),
@@ -200,7 +214,10 @@ impl VocabularyPage {
                 "Remove"
             })
             .disabled(self.loading.is_some())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Remove)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.message_on_top = true;
+                cx.emit(Ask::Remove)
+            }));
         let rows = COMMON.iter().map(|(id, what_for)| {
             let known = loaded.get(id);
             let cells = [
@@ -231,6 +248,7 @@ impl VocabularyPage {
                     .child(section("Loaded"))
                     .child(remove),
             )
+            .children(self.message_on_top.then(|| self.message.line(cx)).flatten())
             .child(div().child(about(loaded)))
             .child(muted(
                 format!("From {}, {}", loaded.from, local_time(loaded.at)),
@@ -262,7 +280,10 @@ impl VocabularyPage {
             Button::new("load-vocabulary")
                 .primary()
                 .label("Load")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Load)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.message_on_top = false;
+                    cx.emit(Ask::Load)
+                }))
         };
         let field = div()
             .h_flex()
@@ -294,7 +315,11 @@ impl VocabularyPage {
                     .child(div().flex_1().min_w_0().child(bar))
                     .child(muted(format!("Loading… {:.0}%", loading.share * 100.), cx))
             }))
-            .children(self.message.line(cx))
+            .children(
+                (!self.message_on_top || self.loaded.is_none())
+                    .then(|| self.message.line(cx))
+                    .flatten(),
+            )
     }
 }
 

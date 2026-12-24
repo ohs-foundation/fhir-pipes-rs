@@ -93,26 +93,43 @@ pub fn update<T: Serialize + DeserializeOwned + Default>(
     Ok(settings)
 }
 
+/// A locked file. It is unlocked, not only closed, when this is dropped: a
+/// program that the app starts at that moment has a copy of the open file for
+/// an instant, and would keep the lock.
+pub struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Waits until no other copy of the app is changing the settings in `dir`.
 /// They can change again when what it gives is dropped.
-fn lock(dir: &Path) -> std::io::Result<File> {
+fn lock(dir: &Path) -> std::io::Result<Lock> {
     make_private_dir(dir)?;
     let file = lock_file(&dir.join(".lock"))?;
     match file.lock() {
         // Some network disks have no locks.
         Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
-        _ => Ok(file),
+        _ => Ok(Lock(file)),
     }
 }
 
 /// Locks the file at `path` until what it gives is dropped. `None` when
-/// another copy of the app has locked it.
-pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
+/// another copy of the app has locked it. Any number can have a `shared` lock,
+/// while nobody has another one.
+pub fn try_lock(path: &Path, shared: bool) -> std::io::Result<Option<Lock>> {
     let file = lock_file(path)?;
-    match file.try_lock() {
+    let locked = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match locked {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
-        _ => Ok(Some(file)),
+        _ => Ok(Some(Lock(file))),
     }
 }
 

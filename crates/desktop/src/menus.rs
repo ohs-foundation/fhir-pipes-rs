@@ -137,7 +137,7 @@ pub fn close(window: &mut Window, cx: &mut App) {
     let answer = window.prompt(
         PromptLevel::Warning,
         "Stop what is running and quit?",
-        Some("An export, import, table or refresh is not finished. Files from earlier runs are kept."),
+        Some("An export, a conversion or other work is not finished. Files from earlier runs are kept."),
         &[PromptButton::ok("Stop and quit"), PromptButton::cancel("Cancel")],
         cx,
     );
