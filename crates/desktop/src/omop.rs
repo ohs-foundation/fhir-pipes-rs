@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use crate::process::{self, Call};
 use crate::progress;
-use crate::settings::{self, typed_folder};
+use crate::settings::{self, Lock, typed_folder};
 use crate::tables::{Rows, read_rows, types_in};
 use crate::warehouses::{Contents, last_error};
 
@@ -274,9 +274,16 @@ pub struct Work {
     partial: Arc<TempDir>,
     suffix: &'static str,
     out: PathBuf,
+    /// Keeps the vocabulary as it is until the conversion has ended.
+    _vocabulary: Option<Lock>,
 }
 
 impl Work {
+    pub fn holding(mut self, vocabulary: Option<Lock>) -> Work {
+        self._vocabulary = vocabulary;
+        self
+    }
+
     pub fn new(conversion: &Conversion, duckdb: &Path) -> std::io::Result<Work> {
         settings::make_private_dir(&conversion.out)?;
         let work = Work {
@@ -288,6 +295,7 @@ impl Work {
             ),
             suffix: conversion.suffix,
             out: conversion.out.clone(),
+            _vocabulary: None,
         };
         let folder = |name: &str| {
             let dir = work.at(name);

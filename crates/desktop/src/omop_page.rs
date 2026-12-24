@@ -124,6 +124,11 @@ impl OmopPage {
         }
     }
 
+    /// The page is shown.
+    pub fn shown(&self, cx: &mut Context<Self>) {
+        self.vocabulary.update(cx, |page, cx| page.look(cx));
+    }
+
     /// Whether a conversion is running or a vocabulary is loading.
     pub fn busy(&self, cx: &App) -> bool {
         self.running.is_some() || self.vocabulary.read(cx).loading().is_some()
@@ -219,12 +224,19 @@ impl OmopPage {
         cx.notify();
     }
 
-    fn prepare(&mut self, cx: &Context<Self>) -> Result<(Work, PathBuf), String> {
-        let typed = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
-        let vocabulary = self.vocabulary.read(cx);
-        if vocabulary.loading().is_some() {
+    fn prepare(&mut self, cx: &mut Context<Self>) -> Result<(Work, PathBuf), String> {
+        if self.vocabulary.read(cx).loading().is_some() {
             return Err("The vocabulary is still being loaded.".into());
         }
+        // Locked first, so that what is read now is still there later.
+        let lock = vocabulary::read_lock(&self.settings);
+        self.vocabulary.update(cx, |page, cx| page.look(cx));
+        let typed = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
+        let vocabulary = self.vocabulary.read(cx);
+        let lock = match vocabulary.loaded() {
+            Some(_) => Some(lock?),
+            None => None,
+        };
         if vocabulary.loaded().is_some() {
             self.vocabulary_folder.clear();
         }
@@ -244,7 +256,7 @@ impl OmopPage {
         folders.write(&self.settings)?;
         let work = Work::new(&conversion, &duckdb)
             .map_err(|e| format!("Could not prepare the conversion: {e}"))?;
-        Ok((work, duckdb))
+        Ok((work.holding(lock), duckdb))
     }
 
     /// Starts one of the commands; `on_event` starts the next.
@@ -390,6 +402,7 @@ impl OmopPage {
                             .accessibility_label("Show the vocabulary")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.vocabulary_open = true;
+                                this.shown(cx);
                                 cx.notify();
                             })),
                     ),
@@ -643,6 +656,33 @@ mod tests {
                 page.start(cx);
                 assert!(page.message.problem().contains("Could not read the folder"));
                 assert!(page.running.is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_vocabulary_that_another_copy_of_the_app_loads_is_seen(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| OmopPage::new(dir.path(), window, cx));
+        let loaded = vocabulary::Loaded {
+            release: "example 1".into(),
+            from: "vocabulary.zip".into(),
+            at: jiff::Timestamp::now(),
+            vocabularies: Vec::new(),
+            cpt4_unfinished: false,
+        };
+        let list = vocabulary::folder(dir.path()).join("loaded.json");
+        crate::settings::write(&list, &loaded).unwrap();
+        window
+            .update(cx, |page, _, cx| {
+                let seen = |page: &OmopPage, cx: &App| page.vocabulary.read(cx).loaded().is_some();
+                assert!(!seen(page, cx));
+                page.start(cx);
+                assert!(seen(page, cx));
+                std::fs::remove_file(&list).unwrap();
+                page.shown(cx);
+                assert!(!seen(page, cx));
             })
             .unwrap();
     }
