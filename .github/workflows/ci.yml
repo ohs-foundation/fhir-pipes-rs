@@ -42,33 +42,42 @@ jobs:
               - 'crates/*/Cargo.toml'
               - '.cargo/config.toml'
               - '.github/workflows/**'
+  # Linux also lints, and does so for each feature set in a job of its own:
+  # postgres is on by default; fhir-packages is off in releases, and a build
+  # without postgres must still work.
   test:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        features: ['']
+        include:
+          - os: ubuntu-latest
+            features: --all-features
+          - os: ubuntu-latest
+            features: --no-default-features
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # Only main saves caches, which pull requests then read. GitHub keeps
+      # 10 GB for the repository and deletes the oldest beyond that, so a
+      # copy for each pull request pushes out the ones the others need.
       - uses: Swatinem/rust-cache@v2
-      - if: matrix.os == 'ubuntu-latest'
+        with:
+          key: ${{ matrix.features }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: matrix.os == 'ubuntu-latest' && matrix.features == ''
         run: cargo fmt --all --check
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      # postgres is on by default; fhir-packages is off in releases, and a
-      # build without postgres must still work.
-      - if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
       # A PostgreSQL with TLS for the database step's tests (tests/refresh_database.rs,
       # module database), which run only with this URL: every load goes over
       # an encrypted connection (sslmode=require), with the image's
       # self-signed certificate. The SQL-on-FHIR conformance suite for
       # `views run --db` (crates/sof/tests/conformance.rs) uses it too.
-      - if: matrix.os == 'ubuntu-latest'
+      - if: matrix.os == 'ubuntu-latest' && matrix.features != '--no-default-features'
         run: |
           docker run -d --name pg -e POSTGRES_PASSWORD=test -p 5432:5432 postgres:17 \
             -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
@@ -86,20 +95,11 @@ jobs:
           unzip -o "$RUNNER_TEMP/duckdb.zip" -d "$RUNNER_TEMP/duckdb"
           echo "$RUNNER_TEMP/duckdb" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/duckdb/duckdb" --version
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked ${{ matrix.features }}
         env:
           DUCKDB_AGENT_MODE: '0'
-          FHIR_PIPES_TEST_DATABASE_URL: ${{ matrix.os == 'ubuntu-latest' && 'postgres://postgres:test@localhost:5432/postgres?sslmode=require' || '' }}
-          SOF_CONFORMANCE_DB: ${{ matrix.os == 'ubuntu-latest' && 'postgres://postgres:test@localhost:5432/postgres?sslmode=require' || '' }}
-      - if: matrix.os == 'ubuntu-latest'
-        run: cargo test --workspace --locked --all-features
-        env:
-          DUCKDB_AGENT_MODE: '0'
-          FHIR_PIPES_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=require
-      - if: matrix.os == 'ubuntu-latest'
-        run: cargo test --workspace --locked --no-default-features
-        env:
-          DUCKDB_AGENT_MODE: '0'
+          FHIR_PIPES_TEST_DATABASE_URL: ${{ matrix.os == 'ubuntu-latest' && matrix.features != '--no-default-features' && 'postgres://postgres:test@localhost:5432/postgres?sslmode=require' || '' }}
+          SOF_CONFORMANCE_DB: ${{ matrix.os == 'ubuntu-latest' && matrix.features != '--no-default-features' && 'postgres://postgres:test@localhost:5432/postgres?sslmode=require' || '' }}
   # Known advisories against Cargo.lock. .cargo/audit.toml sets what fails
   # (a vulnerability, an unmaintained or an unsound crate) and which are
   # ignored and why. The weekly run catches advisories published after a merge.
@@ -108,7 +108,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install --locked cargo-audit
+      # The released program; compiling it takes two minutes.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - run: cargo audit
   release-build:
     needs: [changes, test]
@@ -139,6 +142,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       # aarch64 musl cross-compiles C code (zstd, lz4, and aws-lc when a
