@@ -18,8 +18,28 @@ pub fn dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DIR_ENV).filter(|d| !d.is_empty()) {
         return dir.into();
     }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    Path::new(&home).join("Library/Application Support/FHIR Pipes")
+    home().join("Library/Application Support/FHIR Pipes")
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").unwrap_or_default().into()
+}
+
+/// The folder a person typed. One that begins with `~`, or that names no
+/// place to start from, is in their home folder: an app opened from the
+/// Finder starts in `/`.
+pub fn typed_folder(text: &str) -> PathBuf {
+    in_home(text.trim(), &home())
+}
+
+fn in_home(text: &str, home: &Path) -> PathBuf {
+    match text.strip_prefix('~') {
+        _ if text.is_empty() => PathBuf::new(),
+        Some("") => home.into(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        // `join` leaves an absolute path as it is.
+        _ => home.join(text),
+    }
 }
 
 /// The settings in the file at `path`, or empty ones when there is no file.
@@ -63,4 +83,24 @@ pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_folder_is_found_from_home() {
+        let home = Path::new("/Users/ada");
+        for (text, folder) in [
+            ("/data/out", "/data/out"),
+            ("~", "/Users/ada"),
+            ("~/out", "/Users/ada/out"),
+            ("out/one", "/Users/ada/out/one"),
+            ("~old/out", "/Users/ada/~old/out"),
+            ("", ""),
+        ] {
+            assert_eq!(in_home(text, home), Path::new(folder), "{text}");
+        }
+    }
 }
