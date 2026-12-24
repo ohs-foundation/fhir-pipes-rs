@@ -2,21 +2,28 @@
 // ABOUTME: Started directly, or as `fhir-pipes desktop` when installed next to fhir-pipes.
 
 mod export;
+mod export_page;
 mod jobs;
 mod jobs_page;
 mod process;
 mod server_form;
 mod servers;
+mod servers_page;
 mod settings;
+mod shell;
+mod sources_page;
+mod style;
 mod tables;
 mod tables_page;
 mod type_picker;
 mod ui;
 mod views;
-mod window;
+mod views_page;
+mod warehouses_page;
 
 use gpui_kit::{
-    App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px,
+    size,
 };
 
 fn main() {
@@ -24,21 +31,27 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            style::install(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(900.), px(780.)),
+                    size(px(1360.), px(880.)),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("FHIR Pipes".into()),
-                    ..Default::default()
+                    // The sidebar and the page headers reach the top.
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(14.))),
                 }),
+                app_owns_titlebar_drag: true,
+                window_min_size: Some(size(px(860.), px(560.))),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| window::ExportWindow::new(&settings::dir(), window, cx))
+                style::follow_system(window, cx);
+                cx.new(|cx| shell::Shell::new(&settings::dir(), window, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

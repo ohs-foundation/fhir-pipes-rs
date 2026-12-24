@@ -1,0 +1,380 @@
+// ABOUTME: The app's window: a sidebar that lists its places, and the page of the one that is open.
+// ABOUTME: It keeps the pages, and passes to one what another asks for.
+
+use std::path::Path;
+
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Context, Entity, TestSupportExt as _, Window, div, px};
+
+use crate::export_page::{self, ExportPage};
+use crate::jobs_page::{self, JobsPage};
+use crate::servers_page::{ServersChanged, ServersPage};
+use crate::sources_page::SourcesPage;
+use crate::tables_page::TablesPage;
+use crate::ui::{drag_area, muted};
+use crate::views_page::ViewsPage;
+use crate::warehouses_page::WarehousesPage;
+
+/// The app's version as the sidebar shows it, such as 0.1.
+const VERSION: &str = concat!(
+    "Version ",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+
+/// An entry of the sidebar. To add a page: a place here, its title, its
+/// group, and its entity in [`Shell::page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Servers,
+    Exports,
+    Jobs,
+    Views,
+    Tables,
+    Warehouses,
+    Sources,
+}
+
+impl Place {
+    /// The sidebar's groups, in order.
+    const GROUPS: [(&'static str, &'static [Place]); 3] = [
+        ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
+        (
+            "Analysis",
+            &[Place::Views, Place::Tables, Place::Warehouses],
+        ),
+        ("Other systems", &[Place::Sources]),
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Place::Servers => "Servers",
+            Place::Exports => "Exports",
+            Place::Jobs => "Jobs",
+            Place::Views => "Views",
+            Place::Tables => "Tables",
+            Place::Warehouses => "Warehouses",
+            Place::Sources => "External sources",
+        }
+    }
+}
+
+pub struct Shell {
+    place: Place,
+    servers: Entity<ServersPage>,
+    exports: Entity<ExportPage>,
+    jobs: Entity<JobsPage>,
+    views: Entity<ViewsPage>,
+    tables: Entity<TablesPage>,
+    warehouses: Entity<WarehousesPage>,
+    sources: Entity<SourcesPage>,
+    /// The export page asked for the server form, and is shown again when
+    /// it closes.
+    back_to_exports: bool,
+}
+
+impl Shell {
+    /// With what is saved in `settings`.
+    pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let servers = cx.new(|_| ServersPage::new(settings));
+        let saved = servers.read(cx).servers().to_vec();
+        let jobs = cx.new(|_| {
+            let mut jobs = JobsPage::new(settings);
+            jobs.set_servers(&saved);
+            jobs
+        });
+        let place = if saved.is_empty() {
+            Place::Servers
+        } else {
+            Place::Exports
+        };
+        let exports = cx.new(|cx| ExportPage::new(saved, jobs.clone(), window, cx));
+        cx.subscribe_in(&servers, window, Self::servers_changed)
+            .detach();
+        cx.subscribe_in(
+            &jobs,
+            window,
+            |this, _, ask: &jobs_page::Ask, window, cx| {
+                this.exports.update(cx, |exports, cx| match ask {
+                    jobs_page::Ask::Run(job) => exports.run_job(job, window, cx),
+                    jobs_page::Ask::Open(job) => exports.open_job(job, window, cx),
+                });
+                this.go(Place::Exports, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(&exports, window, Self::export_asks)
+            .detach();
+        Shell {
+            place,
+            servers,
+            exports,
+            jobs,
+            views: cx.new(|_| ViewsPage::new(settings)),
+            tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
+            warehouses: cx.new(|_| WarehousesPage),
+            sources: cx.new(|_| SourcesPage),
+            back_to_exports: false,
+        }
+    }
+
+    fn servers_changed(
+        &mut self,
+        servers: &Entity<ServersPage>,
+        changed: &ServersChanged,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let ServersChanged::Saved { selected } = changed {
+            let saved = servers.read(cx).servers().to_vec();
+            self.jobs.update(cx, |jobs, cx| {
+                jobs.set_servers(&saved);
+                cx.notify();
+            });
+            self.exports.update(cx, |exports, cx| {
+                exports.set_servers(saved, selected.as_deref(), window, cx)
+            });
+        }
+        if std::mem::take(&mut self.back_to_exports) {
+            self.go(Place::Exports, window, cx);
+        }
+    }
+
+    fn export_asks(
+        &mut self,
+        _: &Entity<ExportPage>,
+        ask: &export_page::Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ask {
+            export_page::Ask::Server(server) => {
+                self.back_to_exports = true;
+                self.servers.update(cx, |servers, cx| {
+                    servers.open_form(server.clone(), window, cx)
+                });
+                self.place = Place::Servers;
+                cx.notify();
+            }
+            export_page::Ask::Tables(out) => {
+                self.tables
+                    .update(cx, |tables, cx| tables.use_export(out, window, cx));
+                self.go(Place::Tables, window, cx);
+            }
+        }
+    }
+
+    fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.place = place;
+        self.back_to_exports = false;
+        match place {
+            Place::Views => self.views.update(cx, |views, cx| views.shown(cx)),
+            Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn page(&self) -> AnyElement {
+        match self.place {
+            Place::Servers => self.servers.clone().into_any_element(),
+            Place::Exports => self.exports.clone().into_any_element(),
+            Place::Jobs => self.jobs.clone().into_any_element(),
+            Place::Views => self.views.clone().into_any_element(),
+            Place::Tables => self.tables.clone().into_any_element(),
+            Place::Warehouses => self.warehouses.clone().into_any_element(),
+            Place::Sources => self.sources.clone().into_any_element(),
+        }
+    }
+
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        div()
+            .v_flex()
+            .flex_none()
+            .w(px(176.))
+            .h_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                // The window's own buttons are drawn over this.
+                drag_area("sidebar-drag").flex_none().h(px(38.)),
+            )
+            .child(
+                div()
+                    .px(px(20.))
+                    .pb(px(6.))
+                    .text_size(px(15.))
+                    .font_semibold()
+                    .child("FHIR Pipes"),
+            )
+            .children(Place::GROUPS.map(|(title, places)| {
+                div()
+                    .v_flex()
+                    .gap(px(2.))
+                    .px(px(10.))
+                    .pt(px(12.))
+                    .child(
+                        muted(title, cx)
+                            .px(px(10.))
+                            .pb(px(2.))
+                            .text_size(px(11.))
+                            .font_medium(),
+                    )
+                    .children(places.iter().map(|place| self.entry(*place, cx)))
+            }))
+            .child(div().flex_1())
+            .child(muted(VERSION, cx).px(px(20.)).pb(px(16.)))
+    }
+
+    fn entry(&self, place: Place, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let open = place == self.place;
+        div()
+            .id(place.title())
+            .role(gpui_kit::Role::Tab)
+            .aria_label(place.title())
+            .aria_selected(open)
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(theme.radius)
+            .tab_index(0)
+            .focus_visible(|this| this.bg(theme.sidebar_accent))
+            .when(open, |this| {
+                this.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+                    .font_semibold()
+            })
+            .when(!open, |this| {
+                this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
+            })
+            .child(place.title())
+            .on_click(cx.listener(move |this, _, window, cx| this.go(place, window, cx)))
+            .test_support()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .h_flex()
+            .items_start()
+            .size_full()
+            .text_sm()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.sidebar(cx))
+            .child(div().flex_1().min_w_0().h_full().child(self.page()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::servers::Store;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, TestAppContext};
+
+    /// Adds a server through the form, from the export page. The test
+    /// platform has no Keychain, so starting the export then stops at the
+    /// missing secret.
+    #[gpui_kit::test]
+    fn an_added_server_is_saved_without_its_secret_and_selected(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.add_window(|window, cx| {
+            let v = cx.new(|cx| Shell::new(dir.path(), window, cx));
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let shell = view.unwrap();
+        let click = |label: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let button = window.find_by_label(label).bounds().center();
+                window.pointer_down(button, MouseButton::Left, cx);
+                window.pointer_up(button, MouseButton::Left, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // With no servers yet, the app opens where one is added.
+        shell.read_with(cx, |s, _| assert_eq!(s.place, Place::Servers));
+        click("Exports", cx);
+        click("Add server…", cx);
+        shell.read_with(cx, |s, _| assert_eq!(s.place, Place::Servers));
+        let form = shell
+            .read_with(cx, |s, cx| s.servers.read(cx).form())
+            .unwrap();
+        click("Save", cx);
+        form.read_with(cx, |f, _| assert_eq!(f.problem_shown(), "Enter a name."));
+        cx.update_window(window.into(), |_, window, cx| {
+            form.update(cx, |f, cx| {
+                f.fill("Clinic", "https://example.org/fhir", "s3cret", window, cx)
+            });
+        })
+        .unwrap();
+        click("Save", cx);
+
+        let file = std::fs::read_to_string(dir.path().join("servers.json")).unwrap();
+        assert!(
+            file.contains("Clinic") && file.contains("\"token\""),
+            "{file}"
+        );
+        assert!(!file.contains("s3cret"), "{file}");
+        let exports = shell.read_with(cx, |s, cx| {
+            assert!(s.servers.read(cx).form().is_none());
+            assert_eq!(s.place, Place::Exports);
+            s.exports.clone()
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            exports.update(cx, |e, cx| {
+                assert_eq!(e.server_name(cx).as_deref(), Some("Clinic"));
+                e.fill("Patient", "/nonexistent", window, cx);
+            });
+        })
+        .unwrap();
+        click("Start export", cx);
+        exports.read_with(cx, |e, _| {
+            assert!(
+                e.problem_shown().contains("no secret"),
+                "{}",
+                e.problem_shown()
+            );
+        });
+
+        click("Edit…", cx);
+        click("Remove", cx);
+        click("Remove this server and its secret", cx);
+        assert!(Store::read(dir.path()).unwrap().servers.is_empty());
+        exports.update(cx, |e, cx| assert_eq!(e.server_name(cx), None));
+    }
+
+    #[gpui_kit::test]
+    fn every_place_opens(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.add_window(|window, cx| {
+            let v = cx.new(|cx| Shell::new(dir.path(), window, cx));
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let shell = view.unwrap();
+        for place in Place::GROUPS.iter().flat_map(|(_, places)| *places) {
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.go(*place, window, cx));
+                window.render_frame(cx);
+                window.find_by_label(place.title());
+            })
+            .unwrap();
+        }
+    }
+}
