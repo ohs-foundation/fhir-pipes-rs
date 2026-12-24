@@ -375,7 +375,7 @@ impl Shell {
                     .pb(px(6.))
                     .text_size(px(15.))
                     .font_semibold()
-                    .child("FHIR Pipes"),
+                    .child("FHIR Pipes Studio"),
             )
             .child(
                 div()

@@ -1,5 +1,5 @@
-// ABOUTME: fhir-pipes-desktop: a window that runs fhir-pipes exports and makes tables from them.
-// ABOUTME: Started directly, or as `fhir-pipes desktop` when installed next to fhir-pipes.
+// ABOUTME: FHIR Pipes Studio (fhir-pipes-studio): a window that runs fhir-pipes exports and makes tables from them.
+// ABOUTME: Started directly, or as `fhir-pipes studio` when installed next to fhir-pipes.
 
 mod ai;
 mod ai_panel;
@@ -72,7 +72,7 @@ fn main() {
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("FHIR Pipes".into()),
+                    title: Some("FHIR Pipes Studio".into()),
                     // The sidebar and the page headers reach the top.
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(14.))),
