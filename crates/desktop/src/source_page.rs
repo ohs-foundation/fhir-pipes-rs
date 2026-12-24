@@ -14,9 +14,8 @@ use gpui_kit::{Context, Div, Entity, EventEmitter, SharedString, Task, Window, d
 use jiff::Timestamp;
 
 use crate::conversions::{self, About, Which};
-use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{duration, thousands};
-use crate::process::{self, Event, Outcome, Run};
+use crate::process::{self, Event, Outcome, Run, note_problem, why_failed};
 use crate::settings::typed_folder;
 use crate::source_form::source_secret;
 use crate::source_import::{Work, in_the_way};

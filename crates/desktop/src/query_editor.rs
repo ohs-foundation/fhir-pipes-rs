@@ -28,12 +28,14 @@ use lsp_types::{
 use crate::ai_panel::{self, AiPanel, Drafted};
 use crate::draft::Subject;
 use crate::grid::{Grid, grid_state, grid_table};
-use crate::jobs::{precise_duration, thousands};
+use crate::jobs::{counted, precise_duration, thousands};
 use crate::process;
 use crate::queries::{self, Answer, Wrong, check_name, name_of, own_folder, quoted};
-use crate::query_tables::{Kind, QueryTables, Use, tick};
-use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
-use crate::view_editor::{counted, first, is_narrow, strip};
+use crate::query_tables::{Kind, QueryTables, Use};
+use crate::ui::{
+    GUTTER, Message, Tone, badge, first, header_marked, is_narrow, muted, page, section, strip,
+    tick,
+};
 use crate::views::View;
 use crate::warehouses;
 

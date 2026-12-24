@@ -1,8 +1,10 @@
 // ABOUTME: What the app's pages are built from: header, body, badges, cards, list tables, labelled fields, messages.
-// ABOUTME: Also the folder dialog, and how a page follows the events of a running fhir-pipes.
+// ABOUTME: Also the file dialogs, how a page follows a running fhir-pipes, and how paths and names are shown.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use async_channel::Receiver;
 use gpui_kit::component::clipboard::Clipboard;
@@ -11,12 +13,14 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, PathPromptOptions,
-    Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, div, px, relative,
+    AnyElement, App, AsyncApp, Context, Div, Entity, FocusHandle, FontWeight, Hsla, MouseButton,
+    PathPromptOptions, Pixels, ScrollHandle, SharedString, Stateful, StyledText, Subscription,
+    WeakEntity, Window, div, px, relative,
 };
 
 use crate::jobs::thousands;
 use crate::process::Event;
+use crate::servers::Server;
 
 /// The space at the sides of a page.
 pub const GUTTER: Pixels = px(18.);
@@ -462,6 +466,29 @@ fn choose_into(
         .detach();
 }
 
+/// Asks for a folder and gives it to `take`.
+pub fn choose_folder<T: 'static>(
+    prompt: &'static str,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    take: impl FnOnce(&mut T, PathBuf, &mut Window, &mut Context<T>) + 'static,
+) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(prompt.into()),
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        if let Ok(Ok(Some(paths))) = chosen.await
+            && let Some(folder) = paths.into_iter().next()
+        {
+            let _ = this.update_in(cx, |this, window, cx| take(this, folder, window, cx));
+        }
+    })
+    .detach();
+}
+
 /// Gives each event of a run to `handle` until the page is gone.
 pub fn follow<T: 'static>(
     events: Receiver<Event>,
@@ -480,6 +507,74 @@ pub fn follow<T: 'static>(
         }
     })
     .detach();
+}
+
+/// Whether an editor and the panel for drafting do not fit side by side.
+pub fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(1_200.)
+}
+
+/// Whichever of the two ends first; the other is dropped.
+pub async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    std::future::poll_fn(|cx| match a.as_mut().poll(cx) {
+        std::task::Poll::Pending => b.as_mut().poll(cx),
+        ready => ready,
+    })
+    .await
+}
+
+/// Draws the page again while something runs, for the time it shows. Never
+/// ends by itself.
+pub async fn tick<T: 'static, R>(this: WeakEntity<T>, mut cx: AsyncApp) -> R {
+    loop {
+        let pause = Duration::from_millis(100);
+        cx.background_executor().timer(pause).await;
+        if this.update(&mut cx, |_, cx| cx.notify()).is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// The message with the names in it, which are in backticks, in bold.
+pub fn named(message: &str) -> StyledText {
+    let mut text = String::new();
+    let mut names = Vec::new();
+    for (i, part) in message.split('`').enumerate() {
+        let start = text.len();
+        text.push_str(part);
+        if i % 2 == 1 {
+            names.push((start..text.len(), FontWeight::SEMIBOLD.into()));
+        }
+    }
+    StyledText::new(text).with_highlights(names)
+}
+
+/// A bar across the page.
+pub fn strip(cx: &App) -> Div {
+    div()
+        .h_flex()
+        .flex_none()
+        .gap(px(10.))
+        .px(GUTTER)
+        .py(px(9.))
+        .bg(cx.theme().muted)
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+/// A path with `~` for the home folder.
+pub fn short(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The names of the servers, for a list to choose from.
+pub fn server_names(servers: &[Server]) -> Vec<SharedString> {
+    servers.iter().map(|s| s.name.clone().into()).collect()
 }
 
 #[cfg(test)]

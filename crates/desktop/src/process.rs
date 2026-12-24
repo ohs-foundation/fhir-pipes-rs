@@ -262,6 +262,28 @@ pub fn program() -> PathBuf {
         .unwrap_or_else(|| "fhir-pipes".into())
 }
 
+/// How fhir-pipes and its DHIS2 connector begin the message they end with.
+const ENDED_BY: [&str; 2] = ["fhir-pipes: ", "fhir-pipes-dhis2: "];
+
+/// Keeps the line of standard error that best says why a run failed: the
+/// first line of the program's own message, else the last line.
+pub fn note_problem(problem: &mut Option<String>, line: &str) {
+    let ends = |line: &str| ENDED_BY.iter().any(|name| line.starts_with(name));
+    if !line.trim().is_empty() && (!problem.as_deref().is_some_and(ends) || ends(line)) {
+        // A server's answer can follow on the lines below, as JSON.
+        *problem = Some(line.trim_end_matches([' ', ':', '{']).to_string());
+    }
+}
+
+/// Why a run failed: the program's own message, or how it ended without one.
+pub fn why_failed(problem: Option<String>, ended: String) -> String {
+    let Some(problem) = problem else {
+        return ended;
+    };
+    let told = ENDED_BY.iter().find_map(|name| problem.strip_prefix(name));
+    told.map_or(problem.clone(), str::to_string)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -365,5 +387,20 @@ echo ready; while :; do sleep 0.05; done"#,
             Event::Err("no such server".into())
         );
         assert_eq!(collect(&events).1, Outcome::Failed("exit status: 2".into()));
+    }
+
+    #[test]
+    fn a_failed_run_is_explained_by_the_programs_own_message() {
+        let why = |lines: &[&str]| {
+            let mut problem = None;
+            lines
+                .iter()
+                .for_each(|line| note_problem(&mut problem, line));
+            why_failed(problem, "exit code 1".into())
+        };
+        assert_eq!(why(&[]), "exit code 1");
+        assert_eq!(why(&["reading", "last", ""]), "last");
+        let said = ["reading", "fhir-pipes: HTTP 401: {", "  \"issue\": []", "}"];
+        assert_eq!(why(&said), "HTTP 401");
     }
 }

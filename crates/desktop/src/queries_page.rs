@@ -12,8 +12,7 @@ use crate::codes_page::{CodesPage, Finished};
 use crate::queries::{From, Saved, own_folder, saved_in};
 use crate::query_editor::{Close, QueryEditor};
 use crate::query_tables::{ChooseCodes, QueryTables};
-use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
-use crate::view_editor::short;
+use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page, short};
 
 const COLS: [Col; 2] = [Col::new("Name", 0.3), Col::new("SQL", 0.7)];
 

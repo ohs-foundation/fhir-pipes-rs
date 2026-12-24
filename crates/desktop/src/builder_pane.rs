@@ -20,8 +20,7 @@ use crate::builder::{self, Kind, Part};
 use crate::fields::{Filled, Node, Types};
 use crate::process;
 use crate::trial::{self, Problem, Sample};
-use crate::ui::{GUTTER, Tone, badge, card, muted, section};
-use crate::view_editor::named;
+use crate::ui::{GUTTER, Tone, badge, card, muted, named, section};
 
 /// The most resources that are read to say how many have a field.
 const COUNTED: usize = 2_000;

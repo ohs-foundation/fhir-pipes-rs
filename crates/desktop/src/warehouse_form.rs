@@ -23,9 +23,10 @@ use crate::queries::Saved;
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
 use crate::stored::{Needs, Shelf};
-use crate::ui::{Message, body, bulk_note, choose_path, header, labelled, muted, on_enter, page};
+use crate::ui::{
+    Message, body, bulk_note, choose_path, header, labelled, muted, on_enter, page, short,
+};
 use crate::upload_fields::UploadFields;
-use crate::view_editor::short;
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
 
