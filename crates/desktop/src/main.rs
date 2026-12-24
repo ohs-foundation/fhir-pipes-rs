@@ -19,6 +19,7 @@ mod type_picker;
 mod ui;
 mod views;
 mod views_page;
+mod warehouses_page;
 
 use gpui_kit::{
     App, AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px,

@@ -14,6 +14,7 @@ use crate::sources_page::SourcesPage;
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
 use crate::views_page::ViewsPage;
+use crate::warehouses_page::WarehousesPage;
 
 /// The app's version as the sidebar shows it, such as 0.1.
 const VERSION: &str = concat!(
@@ -32,6 +33,7 @@ enum Place {
     Jobs,
     Views,
     Tables,
+    Warehouses,
     Sources,
 }
 
@@ -39,7 +41,10 @@ impl Place {
     /// The sidebar's groups, in order.
     const GROUPS: [(&'static str, &'static [Place]); 3] = [
         ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
-        ("Analysis", &[Place::Views, Place::Tables]),
+        (
+            "Analysis",
+            &[Place::Views, Place::Tables, Place::Warehouses],
+        ),
         ("Other systems", &[Place::Sources]),
     ];
 
@@ -50,6 +55,7 @@ impl Place {
             Place::Jobs => "Jobs",
             Place::Views => "Views",
             Place::Tables => "Tables",
+            Place::Warehouses => "Warehouses",
             Place::Sources => "External sources",
         }
     }
@@ -62,6 +68,7 @@ pub struct Shell {
     jobs: Entity<JobsPage>,
     views: Entity<ViewsPage>,
     tables: Entity<TablesPage>,
+    warehouses: Entity<WarehousesPage>,
     sources: Entity<SourcesPage>,
     /// The export page asked for the server form, and is shown again when
     /// it closes.
@@ -107,6 +114,7 @@ impl Shell {
             jobs,
             views: cx.new(|_| ViewsPage::new(settings)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
+            warehouses: cx.new(|_| WarehousesPage),
             sources: cx.new(|_| SourcesPage),
             back_to_exports: false,
         }
@@ -176,6 +184,7 @@ impl Shell {
             Place::Jobs => self.jobs.clone().into_any_element(),
             Place::Views => self.views.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
+            Place::Warehouses => self.warehouses.clone().into_any_element(),
             Place::Sources => self.sources.clone().into_any_element(),
         }
     }

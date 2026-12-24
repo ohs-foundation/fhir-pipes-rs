@@ -8,9 +8,10 @@ It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
-A sidebar lists its places: Servers, Exports, Jobs, Views, Tables and External
-sources. Views lists the ViewDefinitions that tables are made from. External sources
-only says what the command line can do for now. The app is light or dark as macOS is.
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
+External sources. Views lists the ViewDefinitions that tables are made from.
+Warehouses and External sources only say what the command line can do for now. The
+app is light or dark as macOS is.
 
 ## Saved servers
 
