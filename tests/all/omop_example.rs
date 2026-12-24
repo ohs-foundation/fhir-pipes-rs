@@ -3,7 +3,7 @@
 //! repository. Its concept ids are 2,000,000,000 and up, the range OMOP
 //! leaves to local concepts; the tests drop the first digits.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -4,7 +4,7 @@
 //! runs a query is skipped without duckdb.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::PathBuf;

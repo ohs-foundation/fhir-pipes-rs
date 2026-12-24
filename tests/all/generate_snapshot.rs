@@ -1,5 +1,5 @@
 //! Generates a synthetic snapshot for timing and memory checks. Run with:
-//!   cargo test --release --test generate_snapshot -- --ignored --nocapture
+//!   cargo test --release --test all generate_snapshot:: -- --ignored --nocapture
 //! It writes target/bench/snapshot/locations.ndjson: 1 country, 20 states,
 //! 400 districts (each a 200-vertex polygon), and N facilities (points).
 

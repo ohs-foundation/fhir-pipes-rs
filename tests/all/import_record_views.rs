@@ -2,7 +2,7 @@
 //! package whose `resource` is one of the package's record types, so they
 //! read the record files directly (`[views] records = "allow"`). The
 //! packages are written here. The tests that run a library step need the
-//! duckdb CLI and are skipped without it, as in tests/import_package.rs.
+//! duckdb CLI and are skipped without it, as in tests/all/import_package.rs.
 
 use std::fs;
 use std::io::Write as _;

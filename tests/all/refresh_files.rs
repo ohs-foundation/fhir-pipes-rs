@@ -1,6 +1,6 @@
 //! End-to-end runs of `fhir-pipes refresh` from files instead of a server.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;
