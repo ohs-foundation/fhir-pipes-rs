@@ -18,6 +18,7 @@ libc = "0.2"
 driver = ["gpui-kit/driver"]
 
 [dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }
 tempfile = "3"
 
 # A workspace of its own: GPUI's dependencies stay out of the Cargo.lock that

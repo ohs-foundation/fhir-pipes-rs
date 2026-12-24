@@ -5,11 +5,14 @@ use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, PathPromptOptions, ScrollHandle, SharedString, Window, div, px,
+    AnyElement, Context, Entity, FocusHandle, PathPromptOptions, ScrollHandle, SharedString,
+    Window, div, px,
 };
 
 use crate::export::{self, Event, Export, Outcome, Run};
@@ -18,6 +21,7 @@ enum Status {
     Idle,
     Invalid(SharedString),
     Running,
+    Stopping,
     Ended(Outcome, u64),
 }
 
@@ -30,6 +34,9 @@ pub struct ExportWindow {
     status: Status,
     lines: Vec<SharedString>,
     log_scroll: ScrollHandle,
+    /// Focused by a click in the output, so that Cmd-C reaches the window's
+    /// copy of the selected text.
+    log_focus: FocusHandle,
 }
 
 impl ExportWindow {
@@ -46,6 +53,7 @@ impl ExportWindow {
             status: Status::Idle,
             lines: Vec::new(),
             log_scroll: ScrollHandle::new(),
+            log_focus: cx.focus_handle(),
         }
     }
 
@@ -120,12 +128,25 @@ impl ExportWindow {
         .detach();
     }
 
+    /// Copies every line of the output; part of it can be selected instead.
+    fn copy_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        Clipboard::new("copy")
+            .label("Copy output")
+            .value_fn(move |_, cx| {
+                this.upgrade()
+                    .map(|this| this.read(cx).lines.join("\n").into())
+                    .unwrap_or_default()
+            })
+    }
+
     fn status_line(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (color, text): (_, SharedString) = match &self.status {
             Status::Idle => (theme.muted_foreground, "Ready".into()),
             Status::Invalid(why) => (theme.danger, why.clone()),
             Status::Running => (theme.foreground, "Exporting…".into()),
+            Status::Stopping => (theme.foreground, "Stopping…".into()),
             Status::Ended(Outcome::Succeeded, secs) => {
                 (theme.success, format!("Finished in {secs} s").into())
             }
@@ -155,9 +176,13 @@ impl Render for ExportWindow {
             Button::new("stop")
                 .danger()
                 .label("Stop")
-                .on_click(cx.listener(|this, _, _, _| {
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // fhir-pipes ends the request in progress and removes its
+                    // partial files; a second click makes it exit at once.
                     if let Some(run) = &this.run {
                         run.stop();
+                        this.status = Status::Stopping;
+                        cx.notify();
                     }
                 }))
         } else {
@@ -211,7 +236,9 @@ impl Render for ExportWindow {
                     .h_flex()
                     .gap_3()
                     .child(button)
-                    .child(self.status_line(cx)),
+                    .child(self.status_line(cx))
+                    .child(div().flex_1())
+                    .children((!self.lines.is_empty()).then(|| self.copy_button(cx))),
             )
             .child(
                 div()
@@ -220,6 +247,7 @@ impl Render for ExportWindow {
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .track_scroll(&self.log_scroll)
+                    .track_focus(&self.log_focus)
                     .p_3()
                     .border_1()
                     .border_color(cx.theme().border)
@@ -227,7 +255,51 @@ impl Render for ExportWindow {
                     .bg(cx.theme().muted)
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_sm()
-                    .children(self.lines.iter().map(|l| div().child(l.clone()))),
+                    .children(self.lines.iter().enumerate().map(|(i, line)| {
+                        Label::new(line.clone()).id(("line", i)).selectable(true)
+                    })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, TestAppContext, point};
+
+    #[gpui_kit::test]
+    fn the_output_is_copied_whole_or_as_selected(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = ExportWindow::new(window, cx);
+                view.lines = vec!["Patient: 825 resources".into(), "No issues found.".into()];
+                view
+            });
+            Root::new(view, window, cx)
+        });
+        let copied = |cx: &mut gpui_kit::App| cx.read_from_clipboard().and_then(|c| c.text());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let button = window.find_by_label("Copy output").bounds().center();
+            window.pointer_down(button, MouseButton::Left, cx);
+            window.pointer_up(button, MouseButton::Left, cx);
+            assert_eq!(
+                copied(cx).as_deref(),
+                Some("Patient: 825 resources\nNo issues found.")
+            );
+
+            // Drag over the first line only, then the usual shortcut.
+            let line = window.within("output").find(("line", 0usize)).bounds();
+            let (from, to) = (line.left() + px(1.), line.right() - px(1.));
+            window.pointer_down(point(from, line.center().y), MouseButton::Left, cx);
+            window.pointer_move(point(to, line.center().y), Some(MouseButton::Left), cx);
+            window.pointer_up(point(to, line.center().y), MouseButton::Left, cx);
+            window.press("secondary-c", cx);
+            assert_eq!(copied(cx).as_deref(), Some("Patient: 825 resources"));
+        })
+        .unwrap();
     }
 }
