@@ -20,7 +20,7 @@ use crate::settings::typed_folder;
 use crate::source_form::source_secret;
 use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
-use crate::sources::{Import, Kind, LastImport, Source};
+use crate::sources::{DIGIT_PARTS, Import, Kind, LastImport, Source};
 use crate::ui::{
     self, Message, Output, Tone, badge, body, choose_path, follow, header_under, labelled, muted,
     page,
@@ -145,7 +145,8 @@ impl SourcePage {
     /// Reads which conversions there are.
     pub fn look(&mut self, cx: &mut Context<Self>) {
         let all = conversions::all(&self.settings).unwrap_or_default();
-        let dhis2 = Which::Included(conversions::DHIS2.into()).about().records;
+        let own = self.source.kind.conversion();
+        let own = own.map_or(Vec::new(), |which| which.about().records);
         let with_about = all.into_iter().map(|which| {
             let about = which.about();
             (which, about)
@@ -155,7 +156,7 @@ impl SourcePage {
             .filter(|(_, about)| {
                 self.source.kind == Kind::Records
                     || about.problem.is_some()
-                    || about.records.iter().any(|record| dhis2.contains(record))
+                    || about.records.iter().any(|record| own.contains(record))
             })
             .collect();
         cx.notify();
@@ -231,9 +232,12 @@ impl SourcePage {
         }
         let given = from_files.then_some(records.as_path());
         let work = match Work::new(&conversion, given, &import.out) {
-            Ok(work) => work,
+            Ok(work) => work.given(&conversion, self.source.parameters()),
             Err(why) => return self.problem(why, cx),
         };
+        if self.source.kind == Kind::Digit && import.digit_parts().next().is_none() {
+            return self.problem("Choose something to import.", cx);
+        }
         self.source.import = import;
         self.source.records = records;
         cx.emit(Ask::Save(Box::new(self.source.clone())));
@@ -529,6 +533,30 @@ impl SourcePage {
             ))
     }
 
+    /// What is imported from DIGIT.
+    fn digit_fields(&self, cx: &Context<Self>) -> Div {
+        let left_out = &self.source.import.left_out;
+        let parts = DIGIT_PARTS.map(|(name, title)| {
+            Checkbox::new(name)
+                .label(title)
+                .checked(!left_out.iter().any(|out| out == name))
+                .disabled(self.running())
+                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                    let left_out = &mut this.source.import.left_out;
+                    left_out.retain(|out| out != name);
+                    if !checked {
+                        left_out.push(name.into());
+                    }
+                    cx.notify();
+                }))
+        });
+        div().v_flex().gap(px(8.)).children(parts).child(muted(
+            "Clear what the account may not read. Without the boundaries, facilities and \
+                 targets are not under a place.",
+            cx,
+        ))
+    }
+
     fn fields(&self, cx: &Context<Self>) -> Div {
         let running = self.running();
         div()
@@ -538,6 +566,7 @@ impl SourcePage {
             .max_w(px(720.))
             .map(|this| match self.source.kind {
                 Kind::Dhis2 => this.child(self.dhis2_fields(cx)).child(self.conversion(cx)),
+                Kind::Digit => this.child(self.digit_fields(cx)).child(self.conversion(cx)),
                 Kind::Records | Kind::Places => this
                     .child(self.conversion(cx))
                     .child(self.records_field(cx)),

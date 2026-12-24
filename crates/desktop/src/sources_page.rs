@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, SharedString, Window, div};
@@ -148,6 +149,26 @@ impl SourcesPage {
         cx.notify();
     }
 
+    /// The button that adds a source, with a menu of what there can be.
+    fn add_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        Button::new("add-source")
+            .primary()
+            .label("Add source…")
+            .dropdown_caret(true)
+            .disabled(self.sources.is_err())
+            .dropdown_menu(move |menu, _, _| {
+                Kind::ALL.into_iter().fold(menu, |menu, kind| {
+                    let this = this.clone();
+                    menu.item(
+                        PopupMenuItem::new(kind.adds()).on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.open_form(None, kind, window, cx))
+                        }),
+                    )
+                })
+            })
+    }
+
     fn listen<P: EventEmitter<source_page::Ask>>(&self, page: &Entity<P>, cx: &mut Context<Self>) {
         cx.subscribe(page, |this, _, ask: &source_page::Ask, cx| {
             match ask {
@@ -200,7 +221,7 @@ impl SourcesPage {
                 div()
                     .truncate()
                     .child(match source.kind {
-                        Kind::Dhis2 => source.url.clone(),
+                        Kind::Dhis2 | Kind::Digit => source.url.clone(),
                         Kind::Records => short(&source.records),
                         Kind::Places => short(&source.places.boundaries),
                     })
@@ -256,9 +277,8 @@ impl Render for SourcesPage {
                 .child(why.clone())
                 .into_any_element(),
             Ok(sources) if sources.sources.is_empty() => muted(
-                "None yet. Add a DHIS2 server to turn its org units, indicators and values into \
-                 FHIR resources, another system whose records you have as files, or files of \
-                 boundaries and sites.",
+                "None yet. Add a DHIS2 or DIGIT server to turn its data into FHIR resources, \
+                 another system whose records you have as files, or files of boundaries and sites.",
                 cx,
             )
             .into_any_element(),
@@ -274,31 +294,7 @@ impl Render for SourcesPage {
                     "Systems whose data is turned into FHIR resources",
                     cx,
                 )
-                .child(
-                    Button::new("add-places")
-                        .label("Add boundaries and sites…")
-                        .disabled(self.sources.is_err())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_form(None, Kind::Places, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("add-records")
-                        .label("Add other system…")
-                        .disabled(self.sources.is_err())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_form(None, Kind::Records, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("add-source")
-                        .primary()
-                        .label("Add DHIS2 server…")
-                        .disabled(self.sources.is_err())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_form(None, Kind::Dhis2, window, cx)
-                        })),
-                ),
+                .child(self.add_button(cx)),
             )
             .child(
                 body()

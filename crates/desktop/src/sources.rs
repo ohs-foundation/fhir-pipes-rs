@@ -14,12 +14,28 @@ use crate::process::Call;
 use crate::servers::web_address;
 use crate::settings;
 
-/// The longest short name fhir-pipes-dhis2 takes.
+/// The longest short name fhir-pipes-dhis2 takes. It is in every id, and an id
+/// has 64 characters at most.
 const INSTANCE_MAX: usize = 16;
 
 const USER_ENV: &str = "FHIR_PIPES_DHIS2_USER";
 const PASSWORD_ENV: &str = "FHIR_PIPES_DHIS2_PASSWORD";
 const TOKEN_ENV: &str = "FHIR_PIPES_DHIS2_TOKEN";
+const DIGIT_USER_ENV: &str = "FHIR_PIPES_DIGIT_USER";
+const DIGIT_PASSWORD_ENV: &str = "FHIR_PIPES_DIGIT_PASSWORD";
+
+/// What `digit extract` reads: its name there, and what the page says.
+pub const DIGIT_PARTS: [(&str, &str); 6] = [
+    ("campaigns", "Campaigns"),
+    ("projects", "Projects and their targets"),
+    (
+        "project-types",
+        "Project types, with their rounds and doses",
+    ),
+    ("products", "Products"),
+    ("boundaries", "Boundaries"),
+    ("facilities", "Facilities"),
+];
 
 /// The system a source is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +43,8 @@ const TOKEN_ENV: &str = "FHIR_PIPES_DHIS2_TOKEN";
 pub enum Kind {
     #[default]
     Dhis2,
+    /// The health campaign platform.
+    Digit,
     /// Any system: its records are files that another program wrote.
     Records,
     /// GeoJSON of boundaries, and CSV of sites.
@@ -34,9 +52,37 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Dhis2, Kind::Digit, Kind::Records, Kind::Places];
+
+    /// Whether it is a server, which has an address and an account.
+    pub fn is_server(self) -> bool {
+        matches!(self, Kind::Dhis2 | Kind::Digit)
+    }
+
+    /// The conversion for what is read from it, when it is one system.
+    pub fn conversion(self) -> Option<Which> {
+        let name = match self {
+            Kind::Dhis2 => conversions::DHIS2,
+            Kind::Digit => conversions::DIGIT,
+            Kind::Records | Kind::Places => return None,
+        };
+        Some(Which::Included(name.into()))
+    }
+
+    /// What it is called where one is added.
+    pub fn adds(self) -> &'static str {
+        match self {
+            Kind::Dhis2 => "DHIS2 server",
+            Kind::Digit => "DIGIT server",
+            Kind::Records => "Other system",
+            Kind::Places => "Boundaries and sites",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Kind::Dhis2 => "DHIS2",
+            Kind::Digit => "DIGIT",
             Kind::Records => "Files of records",
             Kind::Places => "Boundaries and sites",
         }
@@ -78,7 +124,10 @@ pub struct Source {
     pub kind: Kind,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
-    /// In the id of every resource made from a DHIS2 source.
+    /// The part of a DIGIT server that is read.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tenant: String,
+    /// In the id of every resource made from a server.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instance: String,
     pub sign_in: SignIn,
@@ -106,8 +155,7 @@ fn path_is_empty(path: &Path) -> bool {
     path.as_os_str().is_empty()
 }
 
-/// What is imported from a source, and where to. All but the folder is
-/// DHIS2's.
+/// What is imported from a source, and where to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Import {
@@ -119,6 +167,9 @@ pub struct Import {
     pub periods: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub country_code: String,
+    /// The names of the parts in `DIGIT_PARTS` that are not read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     pub out: PathBuf,
 }
 
@@ -130,6 +181,7 @@ impl Default for Import {
             levels: Vec::new(),
             periods: "LAST_12_MONTHS".into(),
             country_code: String::new(),
+            left_out: Vec::new(),
             out: PathBuf::new(),
         }
     }
@@ -219,25 +271,35 @@ impl Source {
         for field in [
             &mut self.name,
             &mut self.url,
+            &mut self.tenant,
             &mut self.instance,
             &mut self.user,
         ] {
             *field = field.trim().to_string();
         }
         self.url.truncate(self.url.trim_end_matches('/').len());
+        if self.kind == Kind::Digit {
+            self.sign_in = SignIn::Password;
+        } else {
+            self.tenant.clear();
+        }
         if self.sign_in == SignIn::Token {
             self.user.clear();
         }
         if self.name.is_empty() {
             return Err("Enter a name.".into());
         }
-        if self.kind != Kind::Dhis2 {
+        if !self.kind.is_server() {
             return Ok(self);
         }
         if self.url.is_empty() {
-            return Err("Enter the address of the DHIS2 server.".into());
+            let title = self.kind.title();
+            return Err(format!("Enter the address of the {title} server."));
         }
         web_address(&self.url, "The address")?;
+        if self.kind == Kind::Digit && self.tenant.is_empty() {
+            return Err("Enter the tenant, such as mz.".into());
+        }
         if self.instance.is_empty() {
             self.instance = short_name(&self.name);
         }
@@ -256,15 +318,32 @@ impl Source {
         Ok(self)
     }
 
-    /// The conversion that was chosen, or DHIS2's own.
+    /// The conversion that was chosen, or the one for its kind.
     pub fn conversion(&self) -> Option<Which> {
-        let own = || Which::Included(conversions::DHIS2.into());
-        let chosen = self.conversion.clone();
-        chosen.or_else(|| (self.kind == Kind::Dhis2).then(own))
+        self.conversion.clone().or_else(|| self.kind.conversion())
     }
 
-    /// The variables that sign fhir-pipes-dhis2 in to this source.
+    /// What tells its resources from those of another server, as values for
+    /// the parameters a conversion may have. DHIS2's are in its records.
+    pub fn parameters(&self) -> Vec<(&'static str, String)> {
+        if self.kind != Kind::Digit {
+            return Vec::new();
+        }
+        vec![
+            ("instance", self.instance.clone()),
+            ("instanceTitle", self.name.clone()),
+            ("idPrefix", format!("{}-", self.instance)),
+        ]
+    }
+
+    /// The variables that sign the connector in to this source.
     fn env(&self, secret: &str) -> Vec<(&'static str, String)> {
+        if self.kind == Kind::Digit {
+            return vec![
+                (DIGIT_USER_ENV, self.user.clone()),
+                (DIGIT_PASSWORD_ENV, secret.to_string()),
+            ];
+        }
         match self.sign_in {
             SignIn::Password => vec![
                 (USER_ENV, self.user.clone()),
@@ -275,13 +354,28 @@ impl Source {
     }
 
     fn call(&self, args: Vec<OsString>, secret: &str) -> Call {
-        let mut all: Vec<OsString> = vec!["dhis2".into()];
+        let (connector, address) = match self.kind {
+            Kind::Digit => ("digit", "--digit"),
+            _ => ("dhis2", "--dhis2"),
+        };
+        let mut all: Vec<OsString> = vec![connector.into()];
         all.extend(args);
-        all.push(option("--dhis2", &self.url));
+        all.push(option(address, &self.url));
+        if self.kind == Kind::Digit {
+            all.push(option("--tenant", &self.tenant));
+        }
         Call::new(all, self.env(secret))
     }
 
-    /// Signs in and lists the org unit levels, which every server has.
+    /// Signs in, to see whether that works.
+    pub fn try_it(&self, secret: &str) -> Call {
+        match self.kind {
+            Kind::Digit => self.call(vec!["check".into()], secret),
+            // Every server has levels.
+            _ => self.list_levels(secret),
+        }
+    }
+
     pub fn list_levels(&self, secret: &str) -> Call {
         self.list("org-unit-levels", secret)
     }
@@ -298,6 +392,14 @@ impl Source {
     /// Writes the records of what is imported to the folder `records`.
     pub fn extract(&self, records: &Path, secret: &str) -> Call {
         let import = &self.import;
+        if self.kind == Kind::Digit {
+            let mut args = vec!["extract".into(), path_option("--out", records)];
+            if !import.left_out.is_empty() {
+                let parts = import.digit_parts();
+                args.extend(parts.map(|(name, _)| option("--only", name)));
+            }
+            return self.call(args, secret);
+        }
         let mut args: Vec<OsString> = vec!["extract".into(), "all".into()];
         args.push(option("--instance", &self.instance));
         if !import.country_code.is_empty() {
@@ -342,6 +444,12 @@ impl Source {
 }
 
 impl Import {
+    /// The parts of a DIGIT server that are read.
+    pub fn digit_parts(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let read = |(name, _): &(&str, &str)| !self.left_out.iter().any(|out| out == name);
+        DIGIT_PARTS.into_iter().filter(read)
+    }
+
     /// The settings, or what is missing from them.
     pub fn checked(mut self) -> Result<Import, String> {
         self.country_code = self.country_code.trim().to_string();
@@ -513,7 +621,7 @@ pub mod tests {
     /// The arguments and the credentials the program gets.
     fn given(call: &Call) -> String {
         let dir = tempfile::tempdir().unwrap();
-        let body = r#"echo "$*"; env | grep '^FHIR_PIPES_DHIS2' | sort"#;
+        let body = r#"echo "$*"; env | grep -E '^FHIR_PIPES_(DHIS2|DIGIT)' | sort"#;
         let program = script(dir.path(), body);
         let (_run, events) = call.start(&program).unwrap();
         let (lines, outcome) = collect(&events);
@@ -545,6 +653,40 @@ pub mod tests {
             "dhis2 list indicators --format=json --dhis2=https://dhis2.example.org/demo\n\
              FHIR_PIPES_DHIS2_TOKEN=s3cret"
         );
+    }
+
+    #[test]
+    fn a_digit_server_is_read_by_its_own_connector() {
+        let source = Source {
+            kind: Kind::Digit,
+            tenant: " mz ".into(),
+            sign_in: SignIn::Token,
+            ..demo()
+        };
+        let mut source = source.checked().unwrap();
+        let signs_in = "--digit=https://dhis2.example.org/demo --tenant=mz\n\
+                        FHIR_PIPES_DIGIT_PASSWORD=s3cret\nFHIR_PIPES_DIGIT_USER=admin";
+        assert_eq!(
+            given(&source.try_it("s3cret")),
+            format!("digit check {signs_in}")
+        );
+        let out = Path::new("/tmp/r");
+        assert_eq!(
+            given(&source.extract(out, "s3cret")),
+            format!("digit extract --out=/tmp/r {signs_in}")
+        );
+        let parts = ["campaigns", "projects", "project-types", "boundaries"];
+        source.import.left_out = parts.map(String::from).into();
+        assert_eq!(
+            given(&source.extract(out, "s3cret")),
+            format!("digit extract --out=/tmp/r --only=products --only=facilities {signs_in}")
+        );
+        let has = source.conversion().unwrap().parameters();
+        for (name, _) in source.parameters() {
+            assert!(has.contains(name), "{name}");
+        }
+        source.tenant.clear();
+        assert!(source.checked().unwrap_err().contains("tenant"));
     }
 
     #[test]

@@ -12,9 +12,9 @@ It is built for the Mac it runs on. `--target x86_64-apple-darwin` or
 `--target aarch64-apple-darwin` builds for the other kind, once
 `rustup target add` has installed that target.
 
-The app holds `fhir-pipes`, `fhir-pipes-dhis2`, `duckdb`, `rclone` (uploads
-to a bucket) and `tippecanoe` (map tiles) in `Contents/MacOS`, so nothing else
-has to be installed. Its version is the one
+The app holds `fhir-pipes`, `fhir-pipes-dhis2`, `fhir-pipes-digit`, `duckdb`,
+`rclone` (uploads to a bucket) and `tippecanoe` (map tiles) in `Contents/MacOS`, so
+nothing else has to be installed. Its version is the one
 in `crates/desktop/Cargo.toml`.
 
 `duckdb` is DuckDB's own build, from its GitHub release. `bundle.sh` names the

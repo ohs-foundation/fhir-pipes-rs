@@ -237,7 +237,7 @@ server. It is a DHIS2 server, or another system whose records are already in fil
   ones. A folder with files of the same names that no import wrote is refused.
 - The short name is DHIS2's `--instance`. It begins the id of every resource, so keep it
   the same.
-- "Add other system…" is for files of records. An import only runs `fhir-pipes import run`
+- "Other system" is for files of records. An import only runs `fhir-pipes import run`
   over the folder chosen. It needs no address and no Keychain.
 
 ## Conversions

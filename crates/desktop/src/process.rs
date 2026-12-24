@@ -262,8 +262,8 @@ pub fn program() -> PathBuf {
         .unwrap_or_else(|| "fhir-pipes".into())
 }
 
-/// How fhir-pipes and its DHIS2 connector begin the message they end with.
-const ENDED_BY: [&str; 2] = ["fhir-pipes: ", "fhir-pipes-dhis2: "];
+/// How fhir-pipes and its connectors begin the message they end with.
+const ENDED_BY: [&str; 3] = ["fhir-pipes: ", "fhir-pipes-dhis2: ", "fhir-pipes-digit: "];
 
 /// Keeps the line of standard error that best says why a run failed: the
 /// first line of the program's own message, else the last line.

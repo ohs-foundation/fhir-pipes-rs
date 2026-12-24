@@ -151,16 +151,16 @@ jobs:
       # and the glibc one links glibc-only symbols, so zig compiles and links.
       - if: matrix.target == 'aarch64-unknown-linux-musl'
         run: pip install ziglang cargo-zigbuild
-      # Two programs: fhir-pipes and the DHIS2 connector fhir-pipes-dhis2
-      # (crates/dhis2).
+      # Three programs: fhir-pipes, and the connectors fhir-pipes-dhis2
+      # (crates/dhis2) and fhir-pipes-digit (crates/digit).
       - if: "!contains(matrix.target, 'musl')"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2
+        run: cargo build --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2 -p fhir-pipes-digit
       - if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: cargo build --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2
+        run: cargo build --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2 -p fhir-pipes-digit
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
       - if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: cargo zigbuild --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }} -p fhir-pipes -p fhir-pipes-dhis2 -p fhir-pipes-digit
       - name: Rename binaries for upload
         shell: bash
         run: |
@@ -169,17 +169,18 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             ext=".exe"
           fi
-          for bin in fhir-pipes fhir-pipes-dhis2; do
+          for bin in fhir-pipes fhir-pipes-dhis2 fhir-pipes-digit; do
             mv "target/${{ matrix.target }}/release/${bin}${ext}" "${bin}-${{ matrix.target }}${ext}"
           done
           echo "BIN_EXT=$ext" >> "$GITHUB_ENV"
-      # One artifact per target with both programs; publish merges them.
+      # One artifact per target with the programs; publish merges them.
       - uses: actions/upload-artifact@v4
         with:
           name: fhir-pipes-${{ matrix.target }}
           path: |
             fhir-pipes-${{ matrix.target }}${{ env.BIN_EXT }}
             fhir-pipes-dhis2-${{ matrix.target }}${{ env.BIN_EXT }}
+            fhir-pipes-digit-${{ matrix.target }}${{ env.BIN_EXT }}
           if-no-files-found: error
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -199,8 +200,8 @@ jobs:
             exit 1
           fi
       # The artifacts are named fhir-pipes-<target>; each holds
-      # fhir-pipes-<target> and fhir-pipes-dhis2-<target> (.exe on Windows),
-      # which the fhir-pipes-* below selects for SHA256SUMS.
+      # fhir-pipes-<target>, fhir-pipes-dhis2-<target> and
+      # fhir-pipes-digit-<target> (.exe on Windows), which the fhir-pipes-* below selects for SHA256SUMS.
       - uses: actions/download-artifact@v4
         with:
           path: dist
