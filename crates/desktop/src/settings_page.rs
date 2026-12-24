@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Task, Window, div, px};
+use gpui_kit::{App, Context, Entity, Global, Subscription, Task, Window, div, px};
 
 use crate::ai::{Choices, Provider, Service, stand_in_address};
 use crate::ui::{Message, body, header, labelled, muted, page, section};
@@ -247,16 +247,6 @@ pub fn saved_key(provider: Provider, cx: &App) -> Task<Result<String, String>> {
     })
 }
 
-/// What goes to the service, in a sentence or two.
-pub fn what_is_sent(provider: Provider) -> SharedString {
-    format!(
-        "{} gets your request, the view, what is wrong with it, and the names of the \
-         fields in your export. It does not get their values or any rows.",
-        provider.maker()
-    )
-    .into()
-}
-
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let provider = self.provider(cx);
@@ -293,10 +283,10 @@ impl Render for SettingsPage {
                 .overflow_y_scroll()
                 .max_w(px(620.))
                 .children(self.message.line(cx))
-                .child(section("AI help with views"))
+                .child(section("AI help with views and queries"))
                 .child(muted(
-                    "Describe a table in plain words, and Claude or Gemini drafts the view that \
-                     makes it. You pay the service for what you use, through your own API key.",
+                    "Say what you want in plain words, and Claude or Gemini drafts the view or the \
+                     query. You pay the service for what you use, through your own API key.",
                     cx,
                 ))
                 .child(labelled(
@@ -310,9 +300,18 @@ impl Render for SettingsPage {
                 .child(labelled("API key", Input::new(&self.key).disabled(busy)))
                 .child(div().h_flex().child(get_key))
                 .child(section("What is sent"))
-                .child(muted(what_is_sent(provider), cx))
                 .child(muted(
-                    "Your request is sent as you write it, so leave patients' details out of it.",
+                    format!(
+                        "{} gets your request, the view or the query, what is wrong with it, and \
+                         the names of the fields in your export or the columns of your tables. It \
+                         does not get any rows.",
+                        provider.maker()
+                    ),
+                    cx,
+                ))
+                .child(muted(
+                    "Your request and the query are sent as they are written, so leave patients' \
+                     details out of them.",
                     cx,
                 ))
                 .when(provider == Provider::Gemini, |this| {
