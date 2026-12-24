@@ -1,6 +1,7 @@
 // ABOUTME: fhir-pipes-desktop: a window that runs fhir-pipes exports and makes tables from them.
 // ABOUTME: Started directly, or as `fhir-pipes desktop` when installed next to fhir-pipes.
 
+mod cases;
 mod export;
 mod export_page;
 mod files_form;
@@ -17,6 +18,7 @@ mod sources_page;
 mod style;
 mod tables;
 mod tables_page;
+mod tests_pane;
 mod trial;
 mod type_picker;
 mod ui;

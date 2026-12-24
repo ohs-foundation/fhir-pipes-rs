@@ -141,7 +141,7 @@
         "sidebar.border": "#313137",
         "sidebar.accent.background": "#2d2d33",
         "sidebar.accent.foreground": "#f4f4f5",
-        "tab_bar.segmented.background": "#131315",
+        "tab_bar.segmented.background": "#36363d",
         "tab.active.background": "#36363d",
         "tab.active.foreground": "#f4f4f5",
         "tab.foreground": "#f4f4f5",
