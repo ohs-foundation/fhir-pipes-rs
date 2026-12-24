@@ -149,7 +149,9 @@ impl Upload {
         }
     }
 
-    pub fn section(&self) -> PushSection<'_> {
+    /// `locations` says whether the Location files are made: without them, a
+    /// view's table can have their name.
+    pub fn section(&self, locations: bool) -> PushSection<'_> {
         // Portolan, a catalog of Location files, keeps its own files between
         // them in the bucket. What is excluded is not deleted there.
         let mut exclude = vec![".DS_Store", ".portolan/**"];
@@ -162,7 +164,8 @@ impl Upload {
             ]
             .as_slice(),
             What::Locations => &["*.json", "*.md", "/items.parquet", "/styles/**"],
-            What::Tables => &["/locations/**", "/location_hierarchy/**"],
+            What::Tables if locations => &["/locations/**", "/location_hierarchy/**"],
+            What::Tables => &[],
         });
         let (dirs, files): (&[_], &[_]) = match self.what {
             What::Everything => (&["parquet", "tiles", "views"], &["manifest.json"]),

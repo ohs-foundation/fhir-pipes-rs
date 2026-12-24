@@ -15,8 +15,11 @@ use jiff::Timestamp;
 use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::progress::Progress;
+use crate::queries::{own_folder, saved_in};
 use crate::server_form::{forget_secret, saved_secret};
 use crate::servers::Server;
+use crate::stored;
+use crate::trial;
 use crate::ui::{
     self, Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
 };
@@ -117,7 +120,15 @@ impl WarehousesPage {
         };
         let servers = self.servers.clone();
         let views = Library::of(&self.settings).views;
-        let form = cx.new(|cx| WarehouseForm::new(warehouses, saved, servers, views, window, cx));
+        let queries = match saved_in(&own_folder(&self.settings)) {
+            Ok(queries) => queries,
+            Err(why) => {
+                self.message = Message::Problem(why.into());
+                Vec::new()
+            }
+        };
+        let form =
+            cx.new(|cx| WarehouseForm::new(warehouses, saved, servers, views, queries, window, cx));
         let done = cx.subscribe(&form, |this, _, done: &Done, cx| {
             if let Done::Saved(warehouses) = done {
                 this.warehouses = Ok(warehouses.clone());
@@ -214,6 +225,12 @@ impl WarehousesPage {
         cx.spawn(async move |this, cx| {
             let secrets = async {
                 let secrets = (secret.await?, database.await?, bucket_key.await?);
+                if let Some(build) = warehouse.build().filter(|_| refreshes) {
+                    let built = trial::end(trial::start(&process::program(), build)?).await;
+                    if built.outcome != Outcome::Succeeded {
+                        return Err(format!("The queries cannot be used: {}", built.why()));
+                    }
+                }
                 Ok::<_, String>(secrets)
             }
             .await;
@@ -259,7 +276,16 @@ impl WarehousesPage {
                     .ok_or_else(|| format!("There is no view {name} any more. Edit the warehouse."))
             })
             .collect::<Result<_, _>>()?;
-        warehouse.prepare(server, &views)
+        let queries = saved_in(&own_folder(&self.settings))?;
+        let set = |names: &[String]| names.iter().cloned().collect();
+        stored::check(
+            &set(&warehouse.queries),
+            &set(&warehouse.views),
+            warehouse.locations,
+            &library.views,
+            &queries,
+        )?;
+        warehouse.prepare(server, &views, &queries)
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -655,6 +681,7 @@ mod tests {
             folder: dir.path().join("w"),
             bulk: false,
             views: vec!["Patients".into()],
+            queries: Vec::new(),
             locations: false,
             schema: None,
             not_loaded: vec![],

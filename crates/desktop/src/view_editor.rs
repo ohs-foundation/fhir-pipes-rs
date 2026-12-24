@@ -32,6 +32,7 @@ use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process::{self, Outcome};
 use crate::sample;
 use crate::settings::make_private_dir;
+use crate::sql_pane::SqlPane;
 use crate::tests_pane::{TestsPane, ask_to_leave};
 use crate::trial::{self, Data, Made, Problem, Sample, Trial};
 use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
@@ -82,6 +83,7 @@ impl Origin {
 enum Mode {
     Builder,
     Json,
+    Sql,
     Tests,
 }
 
@@ -126,6 +128,7 @@ pub struct ViewEditor {
     mode: Mode,
     builder: Entity<BuilderPane>,
     tests: Entity<TestsPane>,
+    sql: Entity<SqlPane>,
     ai: Entity<AiPanel>,
     /// The panel for drafting with AI is open.
     ai_open: bool,
@@ -157,6 +160,7 @@ impl ViewEditor {
         let table = cx.new(|cx| grid_state(window, cx));
         let file = origin.file().map(Path::to_path_buf);
         let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
+        let sql = cx.new(|cx| SqlPane::new(text.clone(), window, cx));
         let subject = Subject::View {
             json: text.clone(),
             data: None,
@@ -218,6 +222,7 @@ impl ViewEditor {
             mode: Mode::Builder,
             builder,
             tests,
+            sql,
             ai,
             _subscriptions: subscriptions,
         };
@@ -692,16 +697,24 @@ impl ViewEditor {
             .selected_index(match self.mode {
                 Mode::Builder => 0,
                 Mode::Json => 1,
-                Mode::Tests => 2,
+                Mode::Sql => 2,
+                Mode::Tests => 3,
             })
             .child(Tab::new().label("Builder"))
             .child(Tab::new().label("JSON"))
+            .child(Tab::new().label("SQL"))
             .child(Tab::new().label(tests))
-            .on_click(move |at, _, cx| {
+            .on_click(move |at, window, cx| {
                 this.update(cx, |this, cx| {
                     this.mode = match at {
                         0 => Mode::Builder,
                         1 => Mode::Json,
+                        2 => {
+                            // The text can only change in the other modes.
+                            let text = this.text(cx);
+                            this.sql.update(cx, |sql, cx| sql.show(text, window, cx));
+                            Mode::Sql
+                        }
                         _ => Mode::Tests,
                     };
                     cx.notify();
@@ -1072,10 +1085,15 @@ impl Render for ViewEditor {
                 .children(ai.map(|ai| ai.border_l_1()))
         };
         let page = page().child(self.header(cx));
-        if self.mode == Mode::Tests {
+        let pane = match self.mode {
+            Mode::Builder | Mode::Json => None,
+            Mode::Sql => Some(self.sql.clone().into_any_element()),
+            Mode::Tests => Some(self.tests.clone().into_any_element()),
+        };
+        if let Some(pane) = pane {
             return page
                 .children(self.message.line(cx).map(|line| strip(cx).child(line)))
-                .child(div().flex_1().min_h(px(0.)).child(self.tests.clone()));
+                .child(div().flex_1().min_h(px(0.)).child(pane));
         }
         // In a small window the view needs its share of the height too.
         let rows = px(330.).min(window.viewport_size().height * 0.35);

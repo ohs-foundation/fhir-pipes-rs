@@ -130,6 +130,8 @@ list of the view that holds the field if there is one. The right side has the re
 type, the conditions, and the columns with their problems. "Add a list, one row per item…"
 adds a `forEach`. Each change is made to the view's JSON, which is under JSON. "Undo"
 takes back the last one. Parts of a view that the builder does not know are kept.
+Under SQL is what `fhir-pipes views sql` writes for it, for DuckDB or PostgreSQL
+(`src/sql_pane.rs`).
 
 After each edit it is checked again and run on the first
 500 resources of an export's folder, with the time the run took. Mistakes are marked in
@@ -279,12 +281,34 @@ The tables can also be loaded into PostgreSQL, all or only some of them. Each re
 replaces the tables of the same names in the schema, or writes only what changed (`mode` in
 [refresh.md](../../docs/refresh.md)).
 
+A warehouse can also keep the results of saved queries as tables, which later queries can
+read (`src/stored.rs`). Before a refresh the app writes the queries into `queries` in the
+warehouse's folder, as the source of SQLQuery Libraries, and `fhir-pipes libraries build`
+makes `query-libraries` of them, which the refresh runs
+([libraries.md](../../docs/libraries.md)). A query's `.toml` says which tables it reads. A
+view without a `url` is given one in the warehouse's copy, since a Library names its
+inputs by url. With PostgreSQL, results are always loaded and replaced: `tables` and
+`mode` are only for the tables of views.
+
 - The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
   each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
 - The list is in `warehouses.json`, next to `servers.json`. The PostgreSQL connection
   string is in the Keychain. Removing a warehouse leaves its folder and its database
   tables.
 - A refresh runs only when its button is clicked; there is no schedule.
+
+### Upload to a bucket
+
+The upload is the `push` step of `fhir-pipes refresh`, which runs `rclone`.
+
+- The app writes `[push]` in the warehouse's config, and gives rclone the bucket's address and
+  key in `RCLONE_CONFIG_FHIRPIPES_…` variables. The person's own rclone settings are not used.
+- rclone is looked for next to `fhir-pipes`, on the `PATH`, and where Homebrew puts it.
+- The preview is `--only push --dry-run`. Until the first upload, a refresh runs without
+  `--push`.
+- `exclude` keeps rclone from deleting Portolan's files in `parquet/locations/`.
+- Two warehouses cannot use the same folder of a bucket: each would delete what the other
+  uploaded.
 
 ## OMOP
 
