@@ -137,7 +137,7 @@ impl SourceForm {
         if let Some(why) = self.sources.taken(&source) {
             return Err(why);
         }
-        if self.kind == Kind::Records {
+        if self.kind != Kind::Dhis2 {
             return Ok((source, None));
         }
         let secret = text(&self.secret).trim().to_string();
@@ -279,7 +279,14 @@ impl Render for SourceForm {
             .gap(px(14.))
             .child(labelled("Name", Input::new(&self.name).disabled(busy)));
         let dhis2 = self.kind == Kind::Dhis2;
-        let fields = if !dhis2 {
+        let fields = if self.kind == Kind::Places {
+            fields.child(muted(
+                "For a country's administrative boundaries in a GeoJSON file, and its facilities, \
+                 settlements or schools in a CSV file. They become Locations. You choose the files \
+                 next.",
+                cx,
+            ))
+        } else if !dhis2 {
             fields.child(muted(
                 "For a system whose records are already in files, one NDJSON file for each type \
                  of record. You choose the files and the conversion next.",
@@ -324,6 +331,7 @@ impl Render for SourceForm {
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
             None if dhis2 => "Add DHIS2 server".into(),
+            None if self.kind == Kind::Places => "Add boundaries and sites".into(),
             None => "Add other system".into(),
         };
         let header = header(title, "", cx)

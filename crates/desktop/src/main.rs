@@ -26,6 +26,8 @@ mod menus;
 mod omop;
 mod omop_page;
 mod package;
+mod places;
+mod places_page;
 mod process;
 mod progress;
 mod queries;

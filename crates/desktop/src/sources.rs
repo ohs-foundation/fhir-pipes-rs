@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::conversions::{self, Which};
+use crate::places::Places;
 use crate::process::Call;
 use crate::servers::web_address;
 use crate::settings;
@@ -28,6 +29,8 @@ pub enum Kind {
     Dhis2,
     /// Any system: its records are files that another program wrote.
     Records,
+    /// GeoJSON of boundaries, and CSV of sites.
+    Places,
 }
 
 impl Kind {
@@ -35,6 +38,7 @@ impl Kind {
         match self {
             Kind::Dhis2 => "DHIS2",
             Kind::Records => "Files of records",
+            Kind::Places => "Boundaries and sites",
         }
     }
 }
@@ -86,9 +90,16 @@ pub struct Source {
     /// What makes FHIR resources of its records, if one was chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversion: Option<Which>,
+    /// The files of boundaries and sites, when it has those.
+    #[serde(skip_serializing_if = "no_places")]
+    pub places: Places,
     pub import: Import,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<LastImport>,
+}
+
+fn no_places(places: &Places) -> bool {
+    *places == Places::default()
 }
 
 fn path_is_empty(path: &Path) -> bool {
@@ -220,7 +231,7 @@ impl Source {
         if self.name.is_empty() {
             return Err("Enter a name.".into());
         }
-        if self.kind == Kind::Records {
+        if self.kind != Kind::Dhis2 {
             return Ok(self);
         }
         if self.url.is_empty() {
