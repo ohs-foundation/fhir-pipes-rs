@@ -1,0 +1,43 @@
+name: desktop-linux
+# The desktop app is for macOS only, and desktop.yml tests it there. GitHub
+# often has no macOS machine for hours, and two pull requests that each pass
+# can break main together. The app's code has nothing of macOS's own, so this
+# compiles it and runs its tests on Linux, where there is always a machine.
+# desktop.yml lints: the C types of the two systems differ, and lints with them.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'crates/desktop/**'
+      - 'examples/**'
+      - 'src/export/filter.rs'
+      - '.github/workflows/desktop-linux.yml'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Each merge to main is tested, also when another follows it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # What GPUI's Linux window code links to.
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libfontconfig-dev libwayland-dev libx11-xcb-dev
+          libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo fmt --check
+        working-directory: crates/desktop
+      - run: cargo test --locked
+        working-directory: crates/desktop
