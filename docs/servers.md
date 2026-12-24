@@ -71,6 +71,12 @@ are mode 0600 on Unix, since they can hold patient data.
 Use `generic` or `hapi`. HAPI does not list deletions in a bulk export, so a
 type whose count differs after an incremental export is exported again in full.
 `--hapi-db` reads HAPI's database directly (HAPI only).
+
+With `--bulk --group`, HAPI (8.12) finds a type's resources by one of its
+compartment parameters only. An Observation that a member of the group
+performed on someone else is left out, which `--group` without `--bulk`
+includes.
+
 ## Google Cloud Healthcare API
 
 Use `generic` and `--google-auth`. `--server` is the store URL or the store
@@ -99,7 +105,6 @@ self-hosted. Use `--server-kind medplum`.
   client credentials with `--token-url <server>/oauth2/token`.
 - Medplum estimates counts from 1,000,000 resources, so the count check after an
   incremental search is skipped with a warning.
-
 - `$export` of a Group works, but not of single patients: `--bulk --patient` is
   refused. Medplum does not support `_until`, and the run fails if it was
   ignored. Search does both.

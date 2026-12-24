@@ -273,10 +273,10 @@ fn kick_off_hint(request: &Request, status: u16, body: &str) -> &'static str {
         ". Aidbox needs a storage provider for bulk export: set \
          BOX_FHIR_BULK_STORAGE_PROVIDER (gcp, aws or azure) and its account settings"
     } else if !request.patients.is_empty() || request.group.is_some() {
-        ". The server may not support $export of a group or of some patients; \
+        ". If the server does not support $export of a group or of some patients, \
          leave out --bulk to search for their resources instead"
     } else if request.until.is_some() {
-        ". The server may not support _until; leave out --bulk to search by date instead"
+        ". If the server does not support _until, leave out --bulk to search by date instead"
     } else {
         ""
     }
