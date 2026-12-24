@@ -10,6 +10,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, di
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::menus;
+use crate::omop_page::OmopPage;
 use crate::process;
 use crate::queries_page::QueriesPage;
 use crate::servers_page::{ServersChanged, ServersPage};
@@ -39,6 +40,7 @@ enum Place {
     Queries,
     Tables,
     Warehouses,
+    Omop,
     Sources,
     Settings,
 }
@@ -54,6 +56,7 @@ impl Place {
                 Place::Queries,
                 Place::Tables,
                 Place::Warehouses,
+                Place::Omop,
             ],
         ),
         ("Other systems", &[Place::Sources]),
@@ -69,6 +72,7 @@ impl Place {
             Place::Queries => "Queries",
             Place::Tables => "Tables",
             Place::Warehouses => "Warehouses",
+            Place::Omop => "OMOP",
             Place::Sources => "External sources",
             Place::Settings => "Settings",
         }
@@ -84,6 +88,7 @@ pub struct Shell {
     queries: Entity<QueriesPage>,
     tables: Entity<TablesPage>,
     warehouses: Entity<WarehousesPage>,
+    omop: Entity<OmopPage>,
     sources: Entity<SourcesPage>,
     settings: Entity<SettingsPage>,
     /// The export page asked for the server form, and is shown again when
@@ -168,6 +173,7 @@ impl Shell {
             queries: cx.new(|cx| QueriesPage::new(settings, cx)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
+            omop: cx.new(|cx| OmopPage::new(settings, window, cx)),
             settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
             back_to_exports: false,
@@ -250,6 +256,11 @@ impl Shell {
                 cx.notify();
             }
             export_page::Ask::Tables(out) => self.make_tables(out, window, cx),
+            export_page::Ask::Omop(out) => {
+                self.omop
+                    .update(cx, |omop, cx| omop.use_export(out, window, cx));
+                self.go(Place::Omop, window, cx);
+            }
         }
     }
 
@@ -281,6 +292,7 @@ impl Shell {
             Place::Queries => self.queries.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Warehouses => self.warehouses.clone().into_any_element(),
+            Place::Omop => self.omop.clone().into_any_element(),
             Place::Sources => self.sources.clone().into_any_element(),
             Place::Settings => self.settings.clone().into_any_element(),
         }

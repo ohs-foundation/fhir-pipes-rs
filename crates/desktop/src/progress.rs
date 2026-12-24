@@ -100,6 +100,8 @@ pub struct Progress {
     counts: Vec<Count>,
     /// The resource types that are downloaded, with how many of each.
     downloaded: Vec<(String, u64)>,
+    /// How many tables were written.
+    tables: usize,
     message: Option<SharedString>,
     stopping: bool,
 }
@@ -165,6 +167,7 @@ impl Progress {
                 self.downloaded.retain(|(known, _)| *known != name);
                 self.downloaded.push((name, count));
             }
+            Line::Output { kind, .. } if kind == "table" => self.tables += 1,
             Line::Output { .. } | Line::Other => {}
         }
         true
@@ -233,12 +236,33 @@ impl Progress {
                         .text_right(),
                 )
         });
+        // A step that counts nothing still shows that it is going on.
+        let going_on = (step.is_some() && self.counts.is_empty()).then(|| {
+            let made = match self.tables {
+                0 => String::new(),
+                1 => "1 table".into(),
+                n => format!("{n} tables"),
+            };
+            div()
+                .h_flex()
+                .gap(px(12.))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Bar::new(SharedString::from(format!("{id}-step")))
+                            .small()
+                            .accessibility_label("Working")
+                            .loading(true),
+                    ),
+                )
+                .child(muted(made, cx).flex_none().w(px(150.)).text_right())
+        });
         Some(
             div()
                 .v_flex()
                 .flex_none()
                 .gap(px(8.))
                 .children(step.map(|step| muted(step, cx)))
+                .children(going_on)
                 .children(self.message.clone().map(|text| muted(text, cx)))
                 .children(bars)
                 .children(downloaded.map(|text| muted(text, cx))),
@@ -300,6 +324,7 @@ mod tests {
         ]);
         assert_eq!(p.step().unwrap(), "Step 2 of 3: manifest");
         assert!(p.counts.is_empty() && p.downloaded.is_empty());
+        assert_eq!(p.tables, 1);
     }
 
     #[test]

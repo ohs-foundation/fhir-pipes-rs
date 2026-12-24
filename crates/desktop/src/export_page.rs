@@ -34,6 +34,8 @@ pub enum Ask {
     Server(Option<Server>),
     /// To make tables from the export in this folder.
     Tables(PathBuf),
+    /// To convert the export in this folder to OMOP tables.
+    Omop(PathBuf),
 }
 
 enum Status {
@@ -690,6 +692,11 @@ impl Render for ExportPage {
             .gap_3()
             .child(self.status_line(cx))
             .child(div().flex_1())
+            .children(exported.clone().map(|out| {
+                Button::new("to-omop")
+                    .label("Convert to OMOP…")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Omop(out.clone()))))
+            }))
             .children(exported.map(|out| {
                 Button::new("make-tables")
                     .label("Make tables…")

@@ -56,6 +56,10 @@ gives them out from its own site, free of charge. Each user downloads their own.
    ls examples/omop/vocabulary   # CONCEPT.csv, CONCEPT_RELATIONSHIP.csv, VOCABULARY.csv, …
    ```
 
+To save space, compress the files with `zstd` or `gzip` and set
+`OMOP_VOCABULARY_SUFFIX` to `.zst` or `.gz` as well: they are then read as
+`CONCEPT.csv.zst` and so on.
+
 Only those three files are read. They are tab-separated, whatever their name
 says: do not open and save them in a spreadsheet. Do not commit them, or
 publish them in any other way, without checking the licences. Download again to

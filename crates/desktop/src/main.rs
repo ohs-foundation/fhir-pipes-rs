@@ -15,6 +15,8 @@ mod grid;
 mod jobs;
 mod jobs_page;
 mod menus;
+mod omop;
+mod omop_page;
 mod process;
 mod progress;
 mod queries;
