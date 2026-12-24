@@ -109,7 +109,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn error(message: String) -> Problem {
+    pub fn error(message: String) -> Problem {
         Problem {
             error: true,
             code: None,

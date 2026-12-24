@@ -202,6 +202,7 @@ impl Render for QueriesPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_panel::Drafted;
     use crate::query_tables::Kind;
     use gpui_kit::component::Root;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
@@ -291,6 +292,26 @@ mod tests {
                 editor.use_name("patients", Kind::Table, window, cx);
                 editor.run(cx);
                 assert!(editor.message.problem().contains("Choose an export"));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_is_an_edit_that_is_not_saved(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = open(dir.path(), cx);
+        update(&page, cx, |this, window, cx| {
+            this.open(None, window, cx);
+            editor(this).update(cx, |editor, cx| {
+                let ai = editor.ai.clone();
+                ai.update(cx, |_, cx| cx.emit(Drafted("SELECT 1".into())));
+            });
+        });
+        cx.run_until_parked();
+        update(&page, cx, |this, _, cx| {
+            assert!(this.changed(cx));
+            editor(this).update(cx, |editor, cx| {
+                assert_eq!(editor.text(cx), "SELECT 1");
             });
         });
     }

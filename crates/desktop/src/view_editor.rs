@@ -19,13 +19,14 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, Pixels,
+    App, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions,
     PromptLevel, SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 use serde_json::Value;
 
-use crate::ai_panel::{AiPanel, Drafted};
+use crate::ai_panel::{self, AiPanel, Drafted};
 use crate::builder_pane::{self, BuilderPane};
+use crate::draft::Subject;
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process;
@@ -68,9 +69,6 @@ impl Origin {
         }
     }
 }
-
-/// How wide the panel for drafting is.
-const AI_WIDTH: Pixels = px(340.);
 
 /// What the page shows of the view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +150,11 @@ impl ViewEditor {
         let table = cx.new(|cx| grid_state(window, cx));
         let file = origin.file().map(Path::to_path_buf);
         let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
-        let ai = cx.new(|cx| AiPanel::new(settings, window, cx));
+        let subject = Subject::View {
+            json: text.clone(),
+            data: None,
+        };
+        let ai = cx.new(|cx| AiPanel::new(settings, subject, window, cx));
         let builder = cx.new(|cx| BuilderPane::new(text.clone(), window, cx));
         builder.update(cx, |builder, _| builder.fixed = origin == Origin::Included);
         let subscriptions = [
@@ -292,9 +294,11 @@ impl ViewEditor {
         if let Some(name) = field(&text, "name").filter(|name| !name.is_empty()) {
             self.name = Some(name);
         }
-        let folder = self.data().cloned();
-        self.ai
-            .update(cx, |ai, cx| ai.set_view(text.clone(), folder, cx));
+        let subject = Subject::View {
+            json: text.clone(),
+            data: self.data().cloned(),
+        };
+        self.ai.update(cx, |ai, cx| ai.set_subject(subject, cx));
         self.builder
             .update(cx, |builder, cx| builder.set_text(text.clone(), cx));
         let data = match self.data() {
@@ -1022,7 +1026,7 @@ impl Render for ViewEditor {
         let ai = self.ai_open.then(|| {
             div()
                 .flex_none()
-                .w(AI_WIDTH)
+                .w(ai_panel::WIDTH)
                 .h_full()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
@@ -1061,7 +1065,7 @@ impl Render for ViewEditor {
 }
 
 /// Whether the view and the panel for drafting do not fit side by side.
-fn is_narrow(window: &Window) -> bool {
+pub fn is_narrow(window: &Window) -> bool {
     window.viewport_size().width < px(1_200.)
 }
 

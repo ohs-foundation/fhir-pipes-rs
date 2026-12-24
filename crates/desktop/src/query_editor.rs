@@ -13,7 +13,9 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Div, Entity, EventEmitter, PromptLevel, SharedString, Subscription, Task,
@@ -23,13 +25,15 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit,
 };
 
+use crate::ai_panel::{self, AiPanel, Drafted};
+use crate::draft::Subject;
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{precise_duration, thousands};
 use crate::process;
 use crate::queries::{self, Answer, Wrong, check_name, name_of, own_folder, quoted};
 use crate::query_tables::{Kind, QueryTables, Use, tick};
 use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
-use crate::view_editor::{counted, first, strip};
+use crate::view_editor::{counted, first, is_narrow, strip};
 
 /// The most rows that are shown.
 const SHOWN: usize = 1_000;
@@ -67,7 +71,10 @@ pub struct QueryEditor {
     /// The name it is going to be saved with.
     naming: Option<Entity<InputState>>,
     pub message: Message,
-    _subscriptions: [Subscription; 3],
+    pub ai: Entity<AiPanel>,
+    /// The panel for drafting with AI is open.
+    ai_open: bool,
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<Close> for QueryEditor {}
@@ -98,7 +105,17 @@ impl QueryEditor {
             editor
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
+        let subject = Subject::Query {
+            sql: text.clone(),
+            folder: tables.read(cx).folder().map(Path::to_path_buf),
+            tables: tables.read(cx).tables().to_vec(),
+        };
+        let ai = cx.new(|cx| AiPanel::new(settings, subject, window, cx));
         let subscriptions = [
+            cx.subscribe_in(&ai, window, |this, _, draft: &Drafted, window, cx| {
+                this.take_draft(draft.0.clone(), window, cx);
+                this.run(cx);
+            }),
             cx.observe(&tables, |this, _, cx| this.tables_changed(cx)),
             cx.subscribe_in(&tables, window, |this, _, Use(name, kind), window, cx| {
                 this.use_name(name, *kind, window, cx)
@@ -109,6 +126,7 @@ impl QueryEditor {
                     this.message = Message::None;
                     this.wrong = None;
                     this.mark(cx);
+                    this.tell_ai(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter {
@@ -117,6 +135,7 @@ impl QueryEditor {
                 _ => {}
             }),
         ];
+        let path_is_new = path.is_none();
         QueryEditor {
             settings: settings.to_path_buf(),
             path,
@@ -130,9 +149,33 @@ impl QueryEditor {
             wrong: None,
             table: cx.new(|cx| grid_state(window, cx)),
             naming: None,
+            // For a new query it is the quickest start, when it can be used.
+            ai_open: path_is_new && !is_narrow(window) && ai.read(cx).ready(),
+            ai,
             message: Message::None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Puts a query that was made elsewhere in the editor, as one edit that
+    /// can be undone and is not saved.
+    pub fn take_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.replace_all(text, window, cx));
+        self.message = Message::None;
+        self.wrong = None;
+        self.mark(cx);
+        self.tell_ai(cx);
+    }
+
+    fn tell_ai(&self, cx: &mut Context<Self>) {
+        let tables = self.tables.read(cx);
+        let subject = Subject::Query {
+            sql: self.text(cx),
+            folder: tables.folder().map(Path::to_path_buf),
+            tables: tables.tables().to_vec(),
+        };
+        self.ai.update(cx, |ai, cx| ai.set_subject(subject, cx));
     }
 
     pub fn text(&self, cx: &Context<Self>) -> String {
@@ -156,6 +199,7 @@ impl QueryEditor {
             self.mark(cx);
         }
         self.run_if_ready(cx);
+        self.tell_ai(cx);
         cx.notify();
     }
 
@@ -491,7 +535,21 @@ impl QueryEditor {
         strip(cx)
             .child(muted("Tables from", cx))
             .child(source)
-            .children(about.map(|about| muted(about, cx).min_w_0().truncate()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children(about.map(|about| muted(about, cx).truncate())),
+            )
+            .child(
+                Button::new("draft-with-ai")
+                    .label("Draft with AI")
+                    .selected(self.ai_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_open = !this.ai_open;
+                        cx.notify();
+                    })),
+            )
     }
 
     fn name_strip(&self, naming: &Entity<InputState>, cx: &Context<Self>) -> Div {
@@ -646,15 +704,18 @@ impl Render for QueryEditor {
                     .items_start()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(262.))
-                            .h_full()
-                            .border_r_1()
-                            .border_color(cx.theme().border)
-                            .child(self.tables.clone()),
-                    )
+                    // In a small window the panel has its place.
+                    .when(!(self.ai_open && is_narrow(window)), |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .w(px(262.))
+                                .h_full()
+                                .border_r_1()
+                                .border_color(cx.theme().border)
+                                .child(self.tables.clone()),
+                        )
+                    })
                     .child(
                         div().flex_1().min_w_0().h_full().child(
                             v_resizable("query-and-rows")
@@ -674,7 +735,18 @@ impl Render for QueryEditor {
                                         .child(self.results(cx)),
                                 ),
                         ),
-                    ),
+                    )
+                    .when(self.ai_open, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .w(ai_panel::WIDTH)
+                                .h_full()
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .child(self.ai.clone()),
+                        )
+                    }),
             )
     }
 }
