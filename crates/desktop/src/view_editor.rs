@@ -30,6 +30,7 @@ use crate::draft::Subject;
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process;
+use crate::sample;
 use crate::settings::make_private_dir;
 use crate::tests_pane::{TestsPane, ask_to_leave};
 use crate::trial::{self, Data, Made, Problem, Sample, Trial};
@@ -1146,7 +1147,7 @@ pub fn short(path: &Path) -> String {
 }
 
 /// The folders of the exports that were run and of the saved jobs, newest
-/// first, with a name for each.
+/// first, and of the sample data, with a name for each.
 pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
     let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
     let jobs = Jobs::read(settings).map(|j| j.jobs).unwrap_or_default();
@@ -1159,6 +1160,9 @@ pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
         if exports.iter().all(|(_, other)| *other != folder) && folder.is_dir() {
             exports.push((format!("{name}, {}", file_name(&folder)), folder));
         }
+    }
+    if sample::is_there(settings) {
+        exports.push((sample::NAME.to_string(), sample::folder(settings)));
     }
     exports
 }

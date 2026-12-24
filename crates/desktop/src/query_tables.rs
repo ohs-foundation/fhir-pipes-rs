@@ -89,6 +89,11 @@ impl QueryTables {
         }
     }
 
+    /// Where the tables are from.
+    pub fn from(&self) -> Option<&From> {
+        self.from.as_ref()
+    }
+
     /// Where queries read, once there are tables.
     pub fn folder(&self) -> Option<&Path> {
         match &self.state {
@@ -110,6 +115,13 @@ impl QueryTables {
 
     /// The page was opened: what the tables are of may have changed.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
+        // Such as the sample data, once it is removed.
+        if matches!(&self.from, Some(From::Export(folder)) if !folder.is_dir()) {
+            self.from = None;
+            self.made = None;
+            self.state = State::Empty;
+            cx.notify();
+        }
         if self.from.is_none() {
             let saved = Workbench::read(&self.settings).ok();
             self.from = saved
@@ -218,7 +230,7 @@ impl QueryTables {
         }
     }
 
-    fn choose(&mut self, from: From, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, from: From, cx: &mut Context<Self>) {
         // Which is chosen is only a convenience, so a file that cannot be
         // written is no problem here.
         if let Ok(mut workbench) = Workbench::read(&self.settings) {

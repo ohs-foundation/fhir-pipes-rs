@@ -2,7 +2,8 @@
 
 A window for `fhir-pipes`. It downloads FHIR resources from a saved server, keeps
 exports as jobs to run again, and makes tables from what was downloaded. It is a
-prototype and is not released.
+prototype and is not released. [docs/desktop.md](../../docs/desktop.md) is the guide for
+the people who use it.
 
 It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
@@ -11,13 +12,25 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
-A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP,
+A sidebar lists its places: Start, Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP,
 External sources and Settings. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is.
 
 The menu bar has the usual Mac items. Quitting, or closing the window, asks first while an
 export, import, table or refresh is going on, and then stops it. In a folder field, `~` is the
 home folder, and a folder with no place to start from is in the home folder.
+
+## Start
+
+The app opens on Start until something is saved or exported: a server, a job, a warehouse
+or an external source. It adds a server, opens files, or adds the sample data.
+
+`src/sample.rs` makes the sample: about 1,100 resources of 60 invented patients, the same
+each time, tagged `HTEST`. They are in `sample-data` in the settings folder, which the
+lists of exports show last. Its query is `queries/SampleBloodPressure.sql`. "Remove"
+deletes the folder, and the query unless it was changed.
+
+The pictures in the guide are of the sample, in a window of 1360 by 880.
 
 ## Saved servers
 
