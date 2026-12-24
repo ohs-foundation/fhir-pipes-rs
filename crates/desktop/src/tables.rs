@@ -13,7 +13,7 @@ use crate::process::Call;
 use crate::views::View;
 
 /// A preview runs the view on this many of the file's first resources.
-pub const PREVIEW_RESOURCES: usize = 100;
+const PREVIEW_RESOURCES: usize = 100;
 /// A view can make several rows of one resource; a preview shows this many.
 const PREVIEW_ROWS: usize = 500;
 
@@ -137,23 +137,29 @@ pub fn table_made(line: &str) -> Option<(&str, u64)> {
 }
 
 /// A run of one view on the first resources of its file.
-pub struct PreviewWork(TempDir);
+pub struct PreviewWork {
+    dir: TempDir,
+    /// How many resources it runs on.
+    pub resources: usize,
+}
 
 impl PreviewWork {
     pub fn new(input: &Path, view: &View) -> std::io::Result<PreviewWork> {
-        let work = PreviewWork(tempfile::tempdir()?);
-        std::fs::write(work.0.path().join("view.json"), &view.json)?;
-        let mut sample = std::fs::File::create(work.0.path().join("in.ndjson"))?;
+        let dir = tempfile::tempdir()?;
+        let mut resources = 0;
+        std::fs::write(dir.path().join("view.json"), &view.json)?;
+        let mut sample = std::fs::File::create(dir.path().join("in.ndjson"))?;
         let file = BufReader::new(std::fs::File::open(file_of(input, view))?);
         for line in file.split(b'\n').take(PREVIEW_RESOURCES) {
             sample.write_all(&line?)?;
             sample.write_all(b"\n")?;
+            resources += 1;
         }
-        Ok(work)
+        Ok(PreviewWork { dir, resources })
     }
 
     pub fn call(&self) -> Call {
-        let at = |name| self.0.path().join(name).into();
+        let at = |name| self.dir.path().join(name).into();
         Call::new(
             vec![
                 "views".into(),
@@ -169,7 +175,7 @@ impl PreviewWork {
     }
 
     pub fn rows(&self) -> Result<Rows, csv::Error> {
-        let mut reader = csv::Reader::from_path(self.0.path().join("out.csv"))?;
+        let mut reader = csv::Reader::from_path(self.dir.path().join("out.csv"))?;
         let columns = reader.headers()?.iter().map(str::to_string).collect();
         let mut rows = Vec::new();
         let mut more = false;
@@ -263,6 +269,7 @@ mod tests {
         let (_run, events) = work.call().start(&program).unwrap();
         assert_eq!(collect(&events).1, Outcome::Succeeded);
         let rows = work.rows().unwrap();
+        assert_eq!(work.resources, PREVIEW_RESOURCES);
         assert_eq!(rows.columns, ["id", "note"]);
         assert_eq!(rows.rows.len(), PREVIEW_RESOURCES + 1);
         assert_eq!(rows.rows.last().unwrap(), &["y", "a\nb"]);

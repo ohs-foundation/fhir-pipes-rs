@@ -18,7 +18,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Subscription, Window, div, px
 use crate::jobs::thousands;
 use crate::process::{self, Event, Outcome, Run};
 use crate::settings::make_private_dir;
-use crate::tables::{Format, PREVIEW_RESOURCES, PreviewWork, Rows, Work, table_made, types_in};
+use crate::tables::{Format, PreviewWork, Rows, Work, table_made, types_in};
 use crate::ui::{Message, choose_path, follow, labelled, output_lines};
 use crate::views::{Library, View};
 
@@ -91,6 +91,9 @@ impl TablesPage {
     pub fn use_export(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
+        }
+        if self.preview.as_ref().is_some_and(|p| p.running.is_none()) {
+            self.preview = None;
         }
         let dir = dir.display().to_string();
         self.input
@@ -271,8 +274,9 @@ impl TablesPage {
                     Ok(rows) => {
                         let shown = rows.rows.len();
                         let first = if rows.more { "First " } else { "" };
+                        let resources = work.resources;
                         let text = format!(
-                            "{first}{shown} rows, from the first {PREVIEW_RESOURCES} resources of the export"
+                            "{first}{shown} rows, from the first {resources} resources in the file"
                         );
                         preview.table.update(cx, |table, cx| {
                             *table.delegate_mut() = rows;
@@ -353,7 +357,7 @@ impl TablesPage {
                     .text_color(cx.theme().muted_foreground)
                     .child(source),
             )
-            .children(made)
+            .children(made.map(|rows| div().text_sm().child(rows)))
             .child(
                 Button::new(SharedString::from(format!("preview-{}", view.name)))
                     .small()

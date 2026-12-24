@@ -253,7 +253,9 @@ impl Render for JobsPage {
             .overflow_y_scroll()
             .gap_3()
             .child(div().text_lg().child("Saved jobs"))
-            .child(self.message.line(cx))
+            .when(!matches!(self.message, Message::None), |this| {
+                this.child(self.message.line(cx))
+            })
             .map(|this| match &self.jobs {
                 Err(why) => this.child(problem(why)),
                 Ok(jobs) if jobs.jobs.is_empty() => this.child(note(

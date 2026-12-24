@@ -246,11 +246,13 @@ impl ExportWindow {
             .and_then(|id| self.jobs.read(cx).job(id))
             .map(|job| job.name.clone())
             .unwrap_or_default();
-        self.job_name = Some(cx.new(|cx| {
+        let field = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Such as Nightly patients")
                 .default_value(name)
-        }));
+        });
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.job_name = Some(field);
         self.status = Status::Idle;
         cx.notify();
     }

@@ -266,7 +266,6 @@ impl Render for TypePicker {
                     .rounded(cx.theme().radius)
                     .children(rows),
             )
-            .child(self.message.line(cx))
             .when(!self.lines.is_empty(), |this| {
                 this.child(output_lines("type-line", &self.lines, cx))
             })
@@ -287,7 +286,8 @@ impl Render for TypePicker {
                         Button::new("cancel-types")
                             .label("Cancel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Cancelled))),
-                    ),
+                    )
+                    .child(self.message.line(cx)),
             )
     }
 }
