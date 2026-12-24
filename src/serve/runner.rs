@@ -821,7 +821,8 @@ mod tests {
         let c = cancel.clone();
         let p = pid.clone();
         std::thread::spawn(move || {
-            while !p.exists() {
+            // The shell creates the file before it writes the pid to it.
+            while !std::fs::read_to_string(&p).is_ok_and(|s| s.ends_with('\n')) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             c.cancel(Duration::from_secs(2));
