@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 use crate::process::{Call, Outcome};
 use crate::settings::make_private_dir;
+use crate::stored;
 use crate::tables::{Format, Work, table_made, types_in};
 use crate::trial::{end, end_with, start};
 use crate::views::{View, file_name, replace_file};
@@ -294,7 +295,7 @@ pub fn write_csv(answer: &Answer, path: &Path) -> Result<(), String> {
 }
 
 /// The names and keywords in `sql`, in their order and in small letters.
-fn names_in(sql: &str) -> Vec<String> {
+pub fn names_in(sql: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = sql;
     let after = |text: &str, end: &str| text.find(end).map_or(text.len(), |i| i + end.len());
@@ -538,8 +539,8 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// reads that have no `url`, which `fhir-pipes refresh` needs to find them.
 ///
 /// `read` has the tables the SQL reads, from [`tables_read`]. Without it they
-/// are those whose name is in the SQL, which can be too many: a name can also
-/// be a column's.
+/// are the views' whose name is in the SQL, which can be too many: a name can
+/// also be a column's. Which other queries it reads then stays as it was.
 pub fn save(
     path: &Path,
     sql: &str,
@@ -553,7 +554,7 @@ pub fn save(
             .map_err(|e| format!("Could not read {}: {}", file_name(&about), e.message()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let name = name_of(path);
-            let url = format!("https://example.org/fhir/Library/{name}");
+            let url = stored::default_url(&name);
             let fields = [
                 ("url", url.as_str()),
                 ("name", &name),
@@ -569,8 +570,20 @@ pub fn save(
         .cloned()
         .unwrap_or_else(|| names_in(sql).into_iter().collect());
     let label = |entry: &toml::Value| Some(entry.get("label")?.as_str()?.to_string());
-    let known: BTreeSet<String> = views.iter().map(|view| table_name(&view.name)).collect();
-    // What was added by hand stays, such as another query that it reads.
+    let mut known: BTreeSet<String> = views.iter().map(|view| table_name(&view.name)).collect();
+    // The tables of a warehouse that no view makes.
+    let mut others: Vec<(String, String)> = Vec::new();
+    if read.is_some() {
+        let beside = path.parent().map(saved_in).transpose()?;
+        let beside = beside.into_iter().flatten().filter(|q| q.path != path);
+        others = beside
+            .map(|query| (table_name(&query.name()), stored::query_url(&query)))
+            .chain([(stored::HIERARCHY.into(), stored::HIERARCHY_URL.into())])
+            .filter(|(table, _)| !known.contains(table))
+            .collect();
+        known.extend(others.iter().map(|(table, _)| table.clone()));
+    }
+    // What was added by hand stays.
     let mut inputs: Vec<toml::Value> = match library.get("depends_on") {
         Some(toml::Value::Array(entries)) => entries
             .iter()
@@ -588,14 +601,13 @@ pub fn save(
         let json: Value = serde_json::from_str(&view.json).unwrap_or_default();
         match json["url"].as_str() {
             None => no_url.push(view.name.clone()),
-            Some(url) => {
-                let mut input = toml::Table::new();
-                input.insert("label".into(), table.into());
-                input.insert("resource".into(), url.into());
-                inputs.push(input.into());
-            }
+            Some(url) => inputs.push(stored::input(table, url.to_string())),
         }
     }
+    let others = others
+        .into_iter()
+        .filter(|(table, _)| names.contains(table));
+    inputs.extend(others.map(|(table, url)| stored::input(table, url)));
     library.remove("depends_on");
     if !inputs.is_empty() {
         library.insert("depends_on".into(), inputs.into());

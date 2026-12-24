@@ -10,14 +10,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::process::Call;
 use crate::progress;
-use crate::queries::table_name;
+use crate::queries::{Saved, table_name};
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
+use crate::stored;
 use crate::views::View;
 
 const CONFIG: &str = "fhir-pipes.toml";
 /// The folder the views are copied to; `views` is the one refresh writes.
 const DEFINITIONS: &str = "view-definitions";
+/// The folder the saved queries are copied to.
+const QUERIES: &str = "queries";
+/// The folder of the Libraries that `libraries build` makes of them.
+const LIBRARIES: &str = "query-libraries";
 /// The first line of a config this app wrote, and may replace.
 const MARKER: &str = "# Written by FHIR Pipes Studio, which replaces this file on each refresh.";
 /// The first line from before the app had that name.
@@ -45,6 +50,9 @@ pub struct Warehouse {
     pub bulk: bool,
     /// The names of the views its tables are made with.
     pub views: Vec<String>,
+    /// The names of the saved queries whose results are tables too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<String>,
     /// Also make the Location table, with its hierarchy.
     #[serde(default)]
     pub locations: bool,
@@ -99,7 +107,9 @@ impl Warehouse {
             }
             let views = &self.views;
             self.not_loaded.retain(|name| views.contains(name));
-            if !views.is_empty() && self.not_loaded.len() == views.len() && !self.locations {
+            // The hierarchy and the results of queries are always loaded.
+            let others = self.locations || !self.queries.is_empty();
+            if !views.is_empty() && self.not_loaded.len() == views.len() && !others {
                 return Err("Choose at least one table to load into PostgreSQL.".into());
             }
         } else {
@@ -110,17 +120,25 @@ impl Warehouse {
     }
 
     /// The steps of `refresh` it runs, with the ones that follow from them.
-    fn steps(&self) -> &'static str {
-        match (self.views.is_empty(), self.locations) {
-            (false, true) => "locations,views",
-            (true, _) => "locations",
-            (false, false) => "views",
-        }
+    fn steps(&self) -> String {
+        let steps = [
+            ("locations", self.locations),
+            ("views", !self.views.is_empty()),
+            ("libraries", !self.queries.is_empty()),
+        ];
+        let steps = steps.into_iter().filter(|(_, runs)| *runs);
+        steps.map(|(step, _)| step).collect::<Vec<_>>().join(",")
     }
 
-    /// Writes the config and the views into the folder. `server` is the one
-    /// `source` names, and `views` are the ones `self.views` names.
-    pub fn prepare(&self, server: Option<&Server>, views: &[&View]) -> Result<(), String> {
+    /// Writes the config, the views and the queries into the folder. `server`
+    /// is the one `source` names, and `views` are the ones `self.views` names.
+    /// `saved` has the ones `self.queries` names.
+    pub fn prepare(
+        &self,
+        server: Option<&Server>,
+        views: &[&View],
+        saved: &[Saved],
+    ) -> Result<(), String> {
         let config = self.folder.join(CONFIG);
         let failed =
             |path: &Path, e: std::io::Error| format!("Could not write {}: {e}", path.display());
@@ -140,19 +158,48 @@ impl Warehouse {
         settings::make_private_dir(&self.folder).map_err(|e| failed(&self.folder, e))?;
         // First, so that the folder is known to be the app's if this stops.
         settings::write_text(&config, &text)?;
-        let definitions = self.folder.join(DEFINITIONS);
-        settings::make_private_dir(&definitions).map_err(|e| failed(&definitions, e))?;
-        let entries = std::fs::read_dir(&definitions).map_err(|e| failed(&definitions, e))?;
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if path.extension().is_some_and(|e| e == "json") {
-                std::fs::remove_file(&path).map_err(|e| failed(&path, e))?;
+        // Without what was written in it earlier.
+        let emptied = |name: &str, kinds: &[&str]| {
+            let folder = self.folder.join(name);
+            settings::make_private_dir(&folder).map_err(|e| failed(&folder, e))?;
+            let entries = std::fs::read_dir(&folder).map_err(|e| failed(&folder, e))?;
+            for path in entries.flatten().map(|entry| entry.path()) {
+                if path
+                    .extension()
+                    .is_some_and(|e| kinds.iter().any(|kind| e == *kind))
+                {
+                    std::fs::remove_file(&path).map_err(|e| failed(&path, e))?;
+                }
             }
-        }
+            Ok::<_, String>(folder)
+        };
+        let definitions = emptied(DEFINITIONS, &["json"])?;
         for view in views {
             let path = definitions.join(format!("{}.json", view.name));
-            settings::write_text(&path, &view.json)?;
+            settings::write_text(&path, &stored::with_url(view))?;
+        }
+        if self.queries.is_empty() && !self.folder.join(QUERIES).exists() {
+            return Ok(());
+        }
+        emptied(LIBRARIES, &["json"])?;
+        let queries = emptied(QUERIES, &["sql", "toml"])?;
+        for query in saved.iter().filter(|q| self.queries.contains(&q.name())) {
+            stored::write(&queries, query, views, saved)?;
         }
         Ok(())
+    }
+
+    /// Makes the Libraries that the refresh runs, once `prepare` has written
+    /// the queries. `None` when there are none.
+    pub fn build(&self) -> Option<Call> {
+        let args: Vec<OsString> = vec![
+            "libraries".into(),
+            "build".into(),
+            self.folder.join(QUERIES).into(),
+            "--out".into(),
+            self.folder.join(LIBRARIES).into(),
+        ];
+        (!self.queries.is_empty()).then(|| Call::new(args, Vec::new()))
     }
 
     fn config(&self, server: Option<&Server>) -> Result<String, String> {
@@ -160,6 +207,11 @@ impl Warehouse {
         let mut config = Config {
             data: ".",
             views: (!self.views.is_empty()).then_some(DEFINITIONS),
+            libraries: if self.queries.is_empty() {
+                &[]
+            } else {
+                &[LIBRARIES]
+            },
             source: None,
             server: None,
             partition: PartitionSection {
@@ -200,6 +252,8 @@ impl Warehouse {
             config.database = Some(DatabaseSection {
                 url_env: DATABASE_ENV,
                 schema,
+                // Only views can be named; the results of queries are always
+                // loaded.
                 tables: (!self.not_loaded.is_empty()).then(|| {
                     let loaded = |name: &&String| !self.not_loaded.contains(name);
                     let views = self.views.iter().filter(loaded);
@@ -208,8 +262,12 @@ impl Warehouse {
                 mode: self.only_changes.then_some("upsert"),
             });
         }
+        let folders = match self.queries.is_empty() {
+            true => format!(" and {DEFINITIONS}/"),
+            false => format!(", {DEFINITIONS}/ and {LIBRARIES}/"),
+        };
         let mut text = format!(
-            "{MARKER}\n# To refresh from a terminal or on a server, copy this file and {DEFINITIONS}/, then run:\n\
+            "{MARKER}\n# To refresh from a terminal or on a server, copy this file{folders}, then run:\n\
              #   fhir-pipes refresh --config {CONFIG} --only {}\n",
             self.steps()
         );
@@ -313,6 +371,8 @@ struct Config<'a> {
     data: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     views: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    libraries: &'a [&'a str],
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<SourceSection<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -475,6 +535,7 @@ mod tests {
             folder: folder.to_path_buf(),
             bulk: false,
             views: vec!["Patients".into()],
+            queries: Vec::new(),
             locations: false,
             schema: Some("fhir".into()),
             not_loaded: vec![],
@@ -498,7 +559,7 @@ mod tests {
         let library = Library::of(&dir.path().join("none"));
         let views: Vec<&View> = library.views.iter().take(1).collect();
         let w = warehouse(&dir.path().join("w"));
-        w.prepare(Some(&server()), &views).unwrap();
+        w.prepare(Some(&server()), &views, &[]).unwrap();
         let text = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
         assert!(text.contains("# It needs these variables: FHIR_PIPES_CLIENT_ID, FHIR_PIPES_CLIENT_SECRET, FHIR_PIPES_DATABASE_URL\n"), "{text}");
         assert!(text.contains("https://api.medplum.com/oauth2/token"));
@@ -527,27 +588,27 @@ mod tests {
         assert_eq!(config["server"]["fetch"].as_str(), Some("bulk"));
 
         // A view no longer chosen is removed, and the config replaced.
-        w.prepare(Some(&server()), &[]).unwrap();
+        w.prepare(Some(&server()), &[], &[]).unwrap();
         assert!(!w.folder.join("view-definitions/Patients.json").exists());
         let database = Server {
             kind: Kind::HapiDatabase,
             sign_in: SignIn::ConnectionString,
             ..Server::default()
         };
-        w.prepare(Some(&database), &[]).unwrap();
+        w.prepare(Some(&database), &[], &[]).unwrap();
         let text = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
         assert!(
             text.contains("fetch = \"hapi-db\"") && !text.contains("base ="),
             "{text}"
         );
-        assert!(w.prepare(None, &[]).unwrap_err().contains("removed"));
+        assert!(w.prepare(None, &[], &[]).unwrap_err().contains("removed"));
     }
 
     #[test]
     fn a_config_from_elsewhere_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(CONFIG), "data = \".\"\n").unwrap();
-        let err = warehouse(dir.path()).prepare(Some(&server()), &[]);
+        let err = warehouse(dir.path()).prepare(Some(&server()), &[], &[]);
         assert!(err.unwrap_err().contains("not written by this app"));
         assert!(!dir.path().join(DEFINITIONS).exists());
     }
@@ -559,7 +620,9 @@ mod tests {
         let earlier =
             "# Written by the FHIR Pipes app, which replaces this file on each refresh.\n";
         std::fs::write(&config, earlier).unwrap();
-        warehouse(dir.path()).prepare(Some(&server()), &[]).unwrap();
+        warehouse(dir.path())
+            .prepare(Some(&server()), &[], &[])
+            .unwrap();
         assert!(std::fs::read_to_string(config).unwrap().starts_with(MARKER));
     }
 
@@ -689,14 +752,36 @@ mod tests {
         std::fs::write(&input, resources).unwrap();
         let library = Library::of(&dir.path().join("none"));
         let views: Vec<&View> = library.views.iter().collect();
+        let queries = dir.path().join("queries");
+        for (name, sql, read) in [
+            ("Everyone", "SELECT id FROM patients", "patients"),
+            ("HowMany", "SELECT count(*) AS n FROM everyone", "everyone"),
+            (
+                "Places",
+                "SELECT * FROM location_hierarchy",
+                "location_hierarchy",
+            ),
+        ] {
+            let read = [read.to_string()].into();
+            let path = queries.join(format!("{name}.sql"));
+            crate::queries::save(&path, sql, &library.views, Some(&read)).unwrap();
+        }
+        let queries = crate::queries::saved_in(&queries).unwrap();
+        let build = |w: &Warehouse| {
+            let (_run, events) = w.build().unwrap().start(Path::new(&program)).unwrap();
+            let (lines, outcome) = collect(&events);
+            assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        };
         let w = Warehouse {
             source: Source::Files(vec![input]),
             views: views.iter().map(|v| v.name.clone()).collect(),
+            queries: queries.iter().map(|q| q.name()).collect(),
             schema: None,
             locations: true,
             ..warehouse(&dir.path().join("w"))
         };
-        w.prepare(None, &views).unwrap();
+        w.prepare(None, &views, &queries).unwrap();
+        build(&w);
         let (_run, events) = w
             .call(None, None, false)
             .start(Path::new(&program))
@@ -705,6 +790,10 @@ mod tests {
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
         let rows = w.contents().unwrap().rows;
         assert_eq!((rows["patients"], rows["locations"]), (1, 1), "{rows:?}");
+        assert_eq!(
+            (rows["everyone"], rows["how_many"], rows["places"]),
+            (1, 1, 1)
+        );
         assert!(w.folder.join("catalog.sql").is_file());
 
         // A failed run says why.
@@ -712,7 +801,8 @@ mod tests {
             source: Source::Files(vec![dir.path().join("gone")]),
             ..w
         };
-        gone.prepare(None, &views).unwrap();
+        gone.prepare(None, &views, &queries).unwrap();
+        build(&gone);
         let started = Timestamp::now();
         let (_run, events) = gone
             .call(None, None, false)
@@ -755,7 +845,7 @@ mod tests {
             only_changes: true,
             ..warehouse(&dir.path().join("w"))
         };
-        w.prepare(None, &views).unwrap();
+        w.prepare(None, &views, &[]).unwrap();
         let call = w.call(None, Some(&url), false);
         let (_run, events) = call.start(Path::new(&program)).unwrap();
         let (lines, outcome) = collect(&events);

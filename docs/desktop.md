@@ -74,6 +74,8 @@ A view says which fields of a resource become the columns of a table. It is a SQ
 
 The rows below the columns are made from the data chosen at "Try on", and change as you edit. Click a row to see the resource it came from.
 
+**SQL** shows the view as one query for DuckDB or PostgreSQL, to copy into another program. It reads tables of FHIR resources as JSON, one for each resource type. [views.md](views.md) has their layout.
+
 ### Views of an implementation guide
 
 A FHIR implementation guide can publish views. On the Views page, choose **Link a guide** and enter the address of the guide's site, such as `https://icr.healthcampaigns.org`. You can also enter the address of its `package.tgz`, a package of the FHIR registry as `name#version`, or choose a package file.
@@ -93,6 +95,10 @@ Queries and OMOP use [DuckDB](https://duckdb.org), which is inside the app.
 ## Warehouses
 
 A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL: all tables or only some, and replacing them each time or writing only what changed. "Use a bulk export" works as on the Exports page.
+
+A warehouse can also keep the results of saved queries. Choose them under "Results of saved queries" when you add or edit it. Each refresh then runs them and stores each result as a table: a query called `ReadingsByGender` becomes the table `readings_by_gender`. Choosing a query also chooses the tables it reads. To use the results in another query, choose the warehouse at "Tables from" on the Queries page.
+
+A table or query that you leave out later is not updated any more, but its files stay in the `parquet` folder of the warehouse until you delete them.
 
 ## OMOP
 

@@ -130,6 +130,8 @@ list of the view that holds the field if there is one. The right side has the re
 type, the conditions, and the columns with their problems. "Add a list, one row per item…"
 adds a `forEach`. Each change is made to the view's JSON, which is under JSON. "Undo"
 takes back the last one. Parts of a view that the builder does not know are kept.
+Under SQL is what `fhir-pipes views sql` writes for it, for DuckDB or PostgreSQL
+(`src/sql_pane.rs`).
 
 After each edit it is checked again and run on the first
 500 resources of an export's folder, with the time the run took. Mistakes are marked in
@@ -283,6 +285,15 @@ changed since the last one and updates the tables. "Download all again" starts o
 The tables can also be loaded into PostgreSQL, all or only some of them. Each refresh then
 replaces the tables of the same names in the schema, or writes only what changed (`mode` in
 [refresh.md](../../docs/refresh.md)).
+
+A warehouse can also keep the results of saved queries as tables, which later queries can
+read (`src/stored.rs`). Before a refresh the app writes the queries into `queries` in the
+warehouse's folder, as the source of SQLQuery Libraries, and `fhir-pipes libraries build`
+makes `query-libraries` of them, which the refresh runs
+([libraries.md](../../docs/libraries.md)). A query's `.toml` says which tables it reads. A
+view without a `url` is given one in the warehouse's copy, since a Library names its
+inputs by url. With PostgreSQL, results are always loaded and replaced: `tables` and
+`mode` are only for the tables of views.
 
 - The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
   each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
