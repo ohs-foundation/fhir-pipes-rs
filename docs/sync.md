@@ -13,6 +13,7 @@ fhir-pipes sync --server $SINK --from raw/ \
 ```
 
 `--from` is the directory `export` wrote, one `<TYPE>.ndjson` per type.
+FHIR Pipes Studio does the same on its [Copy to a server](desktop.md#copy-to-another-server) page.
 `refresh` has no `sync` step yet; run `sync` after it, on `raw/<name>/`.
 
 ## How it works

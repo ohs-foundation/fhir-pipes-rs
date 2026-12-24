@@ -31,6 +31,8 @@ pub enum Ask {
     Tables(PathBuf),
     /// To convert the export in this folder to OMOP tables.
     Omop(PathBuf),
+    /// To copy the export in this folder to another server.
+    Transfer(PathBuf),
 }
 
 enum Status {
@@ -754,6 +756,11 @@ impl Render for ExportPage {
                 Button::new("show-export")
                     .label("Show in Finder")
                     .on_click(move |_, _, cx| cx.open_with_system(&out))
+            }))
+            .children(exported.clone().map(|out| {
+                Button::new("to-server")
+                    .label("Copy to a server…")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Transfer(out.clone()))))
             }))
             .children(exported.clone().map(|out| {
                 Button::new("to-omop")

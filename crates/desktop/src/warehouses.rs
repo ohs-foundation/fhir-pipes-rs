@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::process::Call;
 use crate::progress;
-use crate::queries::Saved;
+use crate::queries::{Saved, table_name};
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
 use crate::stored;
@@ -57,6 +57,14 @@ pub struct Warehouse {
     /// connection string is in the Keychain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
+    /// The views whose tables are not loaded into PostgreSQL. A view that is
+    /// chosen later is loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_loaded: Vec<String>,
+    /// Write only the rows of the resources that changed, instead of
+    /// replacing the PostgreSQL tables.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_changes: bool,
 }
 
 impl Warehouse {
@@ -94,6 +102,16 @@ impl Warehouse {
             if schema.is_empty() {
                 return Err("Enter the database schema, such as public.".into());
             }
+            let views = &self.views;
+            self.not_loaded.retain(|name| views.contains(name));
+            // The hierarchy and the results of queries are always loaded.
+            let others = self.locations || !self.queries.is_empty();
+            if !views.is_empty() && self.not_loaded.len() == views.len() && !others {
+                return Err("Choose at least one table to load into PostgreSQL.".into());
+            }
+        } else {
+            self.not_loaded.clear();
+            self.only_changes = false;
         }
         Ok(self)
     }
@@ -231,14 +249,22 @@ impl Warehouse {
             config.database = Some(DatabaseSection {
                 url_env: DATABASE_ENV,
                 schema,
+                // Only views can be named; the results of queries are always
+                // loaded.
+                tables: (!self.not_loaded.is_empty()).then(|| {
+                    let loaded = |name: &&String| !self.not_loaded.contains(name);
+                    let views = self.views.iter().filter(loaded);
+                    views.map(|name| table_name(name)).collect()
+                }),
+                mode: self.only_changes.then_some("upsert"),
             });
         }
         let folders = match self.queries.is_empty() {
-            true => format!("{DEFINITIONS}/"),
-            false => format!("{DEFINITIONS}/ and {LIBRARIES}/"),
+            true => format!(" and {DEFINITIONS}/"),
+            false => format!(", {DEFINITIONS}/ and {LIBRARIES}/"),
         };
         let mut text = format!(
-            "{MARKER}\n# To refresh from a terminal or on a server, copy this file and {folders}, then run:\n\
+            "{MARKER}\n# To refresh from a terminal or on a server, copy this file{folders}, then run:\n\
              #   fhir-pipes refresh --config {CONFIG} --only {}\n",
             self.steps()
         );
@@ -373,6 +399,10 @@ struct CatalogSection {}
 struct DatabaseSection<'a> {
     url_env: &'a str,
     schema: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tables: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -501,6 +531,8 @@ mod tests {
             queries: Vec::new(),
             locations: false,
             schema: Some("fhir".into()),
+            not_loaded: vec![],
+            only_changes: false,
         }
     }
 
@@ -529,6 +561,22 @@ mod tests {
         assert_eq!(config["server"]["kind"].as_str(), Some("medplum"));
         assert_eq!(config["database"]["schema"].as_str(), Some("fhir"));
         assert!(w.folder.join("view-definitions/Patients.json").is_file());
+
+        // The defaults of refresh are left to it.
+        let database = config["database"].as_table().unwrap();
+        assert_eq!(database.len(), 2, "{database}");
+        let some = Warehouse {
+            views: vec!["Patients".into(), "MedicationRequests".into()],
+            not_loaded: vec!["Patients".into(), "Gone".into()],
+            only_changes: true,
+            ..w.clone()
+        };
+        let some = some.checked().unwrap();
+        assert_eq!(some.not_loaded, ["Patients"]);
+        let config: toml::Table = some.config(Some(&server())).unwrap().parse().unwrap();
+        let database = &config["database"];
+        assert_eq!(database["tables"].to_string(), r#"["medication_requests"]"#);
+        assert_eq!(database["mode"].as_str(), Some("upsert"));
 
         // A view no longer chosen is removed, and the config replaced.
         w.prepare(Some(&server()), &[], &[]).unwrap();
@@ -621,6 +669,13 @@ mod tests {
                 ..w.clone()
             })
             .contains("schema")
+        );
+        assert!(
+            wrong(Warehouse {
+                not_loaded: w.views.clone(),
+                ..w.clone()
+            })
+            .contains("to load into PostgreSQL")
         );
         let files = |f: &str| Source::Files(vec![f.into()]);
         assert!(
@@ -752,5 +807,44 @@ mod tests {
         );
         let later = started + jiff::SignedDuration::from_hours(1);
         assert_eq!(gone.last_error(later), None);
+    }
+
+    /// Runs the real program, when `$FHIR_PIPES_BIN` names one and
+    /// `$FHIR_PIPES_TEST_DATABASE_URL` a database to load into. Its schema stays there.
+    #[test]
+    fn only_the_chosen_tables_are_loaded() {
+        let (Some(program), Ok(url)) = (
+            std::env::var_os("FHIR_PIPES_BIN"),
+            std::env::var("FHIR_PIPES_TEST_DATABASE_URL"),
+        ) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.ndjson");
+        let resources = r#"{"resourceType":"Patient","id":"p1"}
+            {"resourceType":"Encounter","id":"e1","status":"finished","class":{"code":"AMB"}}"#;
+        std::fs::write(&input, resources).unwrap();
+        let library = Library::of(&dir.path().join("none"));
+        let names = ["Patients", "Encounters"];
+        let views = library.views.iter();
+        let views: Vec<&View> = views.filter(|v| names.contains(&&*v.name)).collect();
+        let w = Warehouse {
+            source: Source::Files(vec![input]),
+            views: names.map(String::from).into(),
+            schema: Some(format!("studio_test_{}", std::process::id())),
+            not_loaded: vec!["Patients".into()],
+            only_changes: true,
+            ..warehouse(&dir.path().join("w"))
+        };
+        w.prepare(None, &views, &[]).unwrap();
+        let call = w.call(None, Some(&url), false);
+        let (_run, events) = call.start(Path::new(&program)).unwrap();
+        let (lines, outcome) = collect(&events);
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        let at = lines.iter().position(|l| l.starts_with("== database"));
+        let loaded = lines[at.unwrap()..].join("\n");
+        assert!(loaded.contains("upsert"), "{loaded}");
+        assert!(loaded.contains("encounters"), "{loaded}");
+        assert!(!loaded.contains("patients"), "{loaded}");
     }
 }

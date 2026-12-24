@@ -11,7 +11,8 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
+    Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div,
+    px, relative,
 };
 
 use crate::checks::{self, Checks, count_badge};
@@ -51,6 +52,9 @@ pub struct WarehouseForm {
     locations: bool,
     to_database: bool,
     schema: Entity<InputState>,
+    /// The chosen views whose tables are not loaded into the database.
+    not_loaded: BTreeSet<String>,
+    only_changes: bool,
     connection: Entity<InputState>,
     /// The Keychain is being written.
     busy: bool,
@@ -147,6 +151,8 @@ impl WarehouseForm {
             chosen,
             locations: w.is_some_and(|w| w.locations),
             to_database,
+            not_loaded: w.map_or_else(BTreeSet::new, |w| w.not_loaded.iter().cloned().collect()),
+            only_changes: w.is_some_and(|w| w.only_changes),
             schema,
             connection,
             busy: false,
@@ -189,6 +195,8 @@ impl WarehouseForm {
             },
             locations: self.locations,
             schema: self.to_database.then(|| text(&self.schema)),
+            not_loaded: self.not_loaded.iter().cloned().collect(),
+            only_changes: self.only_changes,
         }
         .checked()?;
         let saved: Vec<Saved> = self
@@ -416,14 +424,95 @@ impl WarehouseForm {
         });
         labelled(
             "Tables",
-            div().v_flex().gap_2().children(views).child(self.check(
-                "locations",
-                "Locations with boundaries, and their hierarchy",
-                self.locations,
-                cx,
-                |this, checked| this.locations = checked,
-            )),
+            div()
+                .v_flex()
+                .gap_2()
+                .child(columns(views))
+                .child(self.check(
+                    "locations",
+                    "Locations with boundaries, and their hierarchy",
+                    self.locations,
+                    cx,
+                    |this, checked| this.locations = checked,
+                )),
         )
+    }
+}
+
+/// The fields in two columns, which are read across.
+fn columns(fields: impl Iterator<Item = Div>) -> Div {
+    let fields = fields.map(|field| field.w(relative(0.48)).min_w_0());
+    div()
+        .h_flex()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
+        .children(fields)
+}
+
+impl WarehouseForm {
+    /// Where in PostgreSQL the tables go, which of them, and how.
+    fn database_fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.views.iter().filter(|v| self.chosen.contains(&v.name));
+        let tables = chosen.map(|view| {
+            let name = view.name.clone();
+            self.check(
+                format!("load-{name}"),
+                view.title.clone(),
+                !self.not_loaded.contains(&name),
+                cx,
+                move |this, checked| {
+                    if checked {
+                        this.not_loaded.remove(&name);
+                    } else {
+                        this.not_loaded.insert(name.clone());
+                    }
+                },
+            )
+        });
+        let how = if self.only_changes {
+            "Each refresh writes only the rows of the resources that changed. Every table needs a \
+             column with the resource's id, as the app's own views have."
+        } else {
+            "Tables with the same names in this schema are replaced on each refresh."
+        };
+        div()
+            .v_flex()
+            .gap(px(14.))
+            .pl(px(24.))
+            .child(labelled(
+                "Connection string",
+                Input::new(&self.connection).disabled(self.busy),
+            ))
+            .child(labelled(
+                "Schema",
+                Input::new(&self.schema).disabled(self.busy),
+            ))
+            .when(!self.chosen.is_empty(), |this| {
+                this.child(labelled(
+                    "Tables to load",
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_x_4()
+                        .gap_y_2()
+                        .children(tables),
+                ))
+            })
+            .when(!self.chosen_queries.is_empty(), |this| {
+                this.child(muted(
+                    "The results of saved queries are always loaded, and replaced on each refresh.",
+                    cx,
+                ))
+            })
+            .child(self.check(
+                "only-changes",
+                "Write only what changed, instead of replacing the tables",
+                self.only_changes,
+                cx,
+                |this, checked| this.only_changes = checked,
+            ))
+            .child(muted(how, cx))
     }
 }
 
@@ -466,18 +555,7 @@ impl Render for WarehouseForm {
                 cx,
                 |this, checked| this.to_database = checked,
             ))
-            .when(self.to_database, |this| {
-                this.child(labelled(
-                    "Connection string",
-                    Input::new(&self.connection).disabled(busy),
-                ))
-                .child(labelled("Schema", Input::new(&self.schema).disabled(busy)))
-                .child(muted(
-                    "Tables with the same names in this schema are replaced on each \
-                             refresh.",
-                    cx,
-                ))
-            });
+            .children(self.to_database.then(|| self.database_fields(cx)));
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
             None => "Add warehouse".into(),

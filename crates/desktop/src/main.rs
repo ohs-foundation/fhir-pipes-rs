@@ -46,6 +46,8 @@ mod style;
 mod tables;
 mod tables_page;
 mod tests_pane;
+mod transfer;
+mod transfer_page;
 mod trial;
 mod type_picker;
 mod ui;

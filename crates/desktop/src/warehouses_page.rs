@@ -526,6 +526,8 @@ mod tests {
             queries: Vec::new(),
             locations: false,
             schema: None,
+            not_loaded: vec![],
+            only_changes: false,
         };
         cx.update(gpui_kit::init);
         let window = cx.add_window(|_, _| WarehousesPage::new(dir.path()));
