@@ -13,12 +13,12 @@ use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
-    div, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString,
+    Window, div, px,
 };
 use jiff::Timestamp;
 
-use crate::export::{self, Export};
+use crate::export::{self, Export, Filter};
 use crate::jobs::{Job, Record, duration};
 use crate::jobs_page::JobsPage;
 use crate::process::{self, Event, Outcome, Run};
@@ -26,7 +26,7 @@ use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{body, choose_path, follow, header, labelled, page};
+use crate::ui::{body, choose_path, follow, header, labelled, muted, page};
 
 /// What the page asks the window for.
 pub enum Ask {
@@ -61,6 +61,65 @@ struct Started {
     problem: Option<String>,
 }
 
+/// The fields that choose some of the resources of each type.
+struct FilterFields {
+    since: Entity<InputState>,
+    until: Entity<InputState>,
+    patients: Entity<InputState>,
+    group: Entity<InputState>,
+}
+
+impl FilterFields {
+    fn read(&self, cx: &App) -> Result<Filter, &'static str> {
+        let typed = |field: &Entity<InputState>| field.read(cx).value();
+        Filter::from_fields(
+            &typed(&self.since),
+            &typed(&self.until),
+            &typed(&self.patients),
+            &typed(&self.group),
+        )
+    }
+
+    fn fill(&self, filter: &Filter, window: &mut Window, cx: &mut App) {
+        let mut set = |field: &Entity<InputState>, text: String| {
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        };
+        set(&self.since, filter.since.clone().unwrap_or_default());
+        set(&self.until, filter.until.clone().unwrap_or_default());
+        set(&self.patients, filter.patients.join(", "));
+        set(&self.group, filter.group.clone().unwrap_or_default());
+    }
+
+    fn view(&self, disabled: bool, cx: &App) -> impl IntoElement + use<> {
+        let field = |label: &'static str, field: &Entity<InputState>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(labelled(label, Input::new(field).disabled(disabled)))
+        };
+        let row = || div().h_flex().items_start().gap_2();
+        div()
+            .v_flex()
+            .gap(px(10.))
+            .pl(px(24.))
+            .child(
+                row()
+                    .child(field("Updated from", &self.since))
+                    .child(field("Updated before", &self.until)),
+            )
+            .child(
+                row()
+                    .child(field("Patients", &self.patients))
+                    .child(field("Or the patients in a Group", &self.group)),
+            )
+            .child(muted(
+                "The dates are when the server last stored a resource, in UTC. \
+                 Use a folder that does not have a complete export.",
+                cx,
+            ))
+    }
+}
+
 pub struct ExportPage {
     servers: Vec<Server>,
     server: Entity<SelectState<Vec<SharedString>>>,
@@ -69,6 +128,9 @@ pub struct ExportPage {
     types: Entity<InputState>,
     out: Entity<InputState>,
     incremental: bool,
+    /// Whether `filter` is shown and used; `incremental` is then off.
+    filtered: bool,
+    filter: FilterFields,
     /// The id of the saved job the fields were filled from.
     job: Option<String>,
     /// Where a name is typed while the fields are saved as a job.
@@ -105,6 +167,13 @@ impl ExportPage {
             types: field("Patient, Encounter, Observation"),
             out: field("Folder for the NDJSON files"),
             incremental: false,
+            filtered: false,
+            filter: FilterFields {
+                since: field("2026-01-01"),
+                until: field("2026-02-01"),
+                patients: field("Ids, such as 123, 456"),
+                group: field("Its id"),
+            },
             job: None,
             job_name: None,
             jobs,
@@ -163,6 +232,8 @@ impl ExportPage {
             .update(cx, |f, cx| f.set_value(types, window, cx));
         self.out.update(cx, |f, cx| f.set_value(out, window, cx));
         self.incremental = job.incremental;
+        self.filtered = !job.filter.is_all();
+        self.filter.fill(&job.filter, window, cx);
         self.job = Some(job.id.clone());
         self.job_name = None;
         self.status = Status::Idle;
@@ -172,11 +243,17 @@ impl ExportPage {
     }
 
     fn fields(&self, cx: &Context<Self>) -> Result<Export, &'static str> {
+        let filter = if self.filtered {
+            self.filter.read(cx)?
+        } else {
+            Filter::default()
+        };
         Export::from_fields(
             self.selected(cx),
             &self.types.read(cx).value(),
             &self.out.read(cx).value(),
             self.incremental,
+            filter,
         )
     }
 
@@ -349,7 +426,11 @@ impl ExportPage {
         };
         let seconds = started.clock.elapsed().as_secs();
         let Export {
-            server, types, out, ..
+            server,
+            types,
+            out,
+            filter,
+            ..
         } = started.export;
         let (job, name) = started.job.unzip();
         let record = Record {
@@ -357,7 +438,13 @@ impl ExportPage {
             name,
             server: server.name,
             types,
-            counts: export::counts(&out, started.at),
+            // fhir-pipes records only complete types in the folder.
+            counts: if filter.is_all() {
+                export::counts(&out, started.at)
+            } else {
+                started.progress.counts()
+            },
+            filter: filter.note(),
             out: out.clone(),
             started: started.at,
             seconds,
@@ -443,6 +530,7 @@ fn job_of(export: &Export, id: String, name: String) -> Job {
         types: export.types.clone(),
         out: export.out.clone(),
         incremental: export.incremental,
+        filter: export.filter.clone(),
     }
 }
 
@@ -558,9 +646,22 @@ impl Render for ExportPage {
                         .disabled(running)
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.incremental = *checked;
+                            this.filtered &= !checked;
                             cx.notify();
                         })),
                 )
+                .child(
+                    Checkbox::new("filtered")
+                        .label("Only some dates, patients or a group")
+                        .checked(self.filtered)
+                        .disabled(running)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.filtered = *checked;
+                            this.incremental &= !checked;
+                            cx.notify();
+                        })),
+                )
+                .children(self.filtered.then(|| self.filter.view(running, cx)))
                 .children(self.job_name.as_ref().map(|name| {
                     labelled(
                         "Job name",
@@ -703,7 +804,12 @@ mod tests {
                 assert!(matches!(&v.status, Status::Invalid(why) if why.contains("already")));
 
                 v.types.update(cx, |f, cx| f.set_value("Other", window, cx));
+                let mut some = job.clone();
+                some.filter = Filter::from_fields("2026-01-01", "", "p1, p2", "").unwrap();
+                v.open_job(&some, window, cx);
+                assert_eq!(v.fields(cx).unwrap().filter, some.filter);
                 v.open_job(&job, window, cx);
+                assert!(v.fields(cx).unwrap().filter.is_all());
                 assert_eq!(v.types.read(cx).value(), "Patient");
                 v.began(v.fields(cx).unwrap(), cx);
                 for line in [
