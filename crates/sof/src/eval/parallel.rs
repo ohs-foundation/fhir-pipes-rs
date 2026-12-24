@@ -158,13 +158,6 @@ impl CompiledView {
         positions: &[i64],
         threads: usize,
     ) -> Result<ViewResult> {
-        if positions.len() != resources.len() {
-            return Err(Error::InvalidViewDefinition(format!(
-                "{} positions for {} resources",
-                positions.len(),
-                resources.len()
-            )));
-        }
         self.run_parallel(resources, Some(positions), threads)
     }
 
@@ -174,81 +167,131 @@ impl CompiledView {
         positions: Option<&[i64]>,
         threads: usize,
     ) -> Result<ViewResult> {
-        let threads = threads.clamp(1, resources.len().max(1));
-        let block = resources
-            .len()
-            .div_ceil(threads * BLOCKS_PER_THREAD)
-            .clamp(1, MAX_BLOCK);
-        // Each block with its positions, or none.
-        let blocks: Vec<(&[Value], Option<&[i64]>)> = resources
-            .chunks(block)
-            .enumerate()
-            .map(|(i, part)| {
-                (
-                    part,
-                    positions.map(|p| &p[i * block..i * block + part.len()]),
-                )
-            })
-            .collect();
-        let blocks = &blocks;
-        let next = &AtomicUsize::new(0);
-        let failed = &AtomicBool::new(false);
-        std::thread::scope(|s| {
-            let workers: Vec<_> = (0..threads.min(blocks.len()))
-                .map(|_| {
-                    s.spawn(move || -> Result<Vec<(usize, Result<Rows>)>> {
-                        block_on(async {
-                            let mut done = Vec::new();
-                            while !failed.load(Ordering::Relaxed) {
-                                let i = next.fetch_add(1, Ordering::Relaxed);
-                                let Some((part, at)) = blocks.get(i) else {
-                                    break;
-                                };
-                                let rows = self.execute_block(part, *at).await;
-                                if rows.is_err() {
-                                    failed.store(true, Ordering::Relaxed);
-                                }
-                                done.push((i, rows));
+        let mut results =
+            execute_views_parallel(&[self], resources, positions, threads).map_err(|(_, e)| e)?;
+        Ok(results.remove(0))
+    }
+}
+
+/// Execute several views over the same resources, as
+/// [`CompiledView::execute_parallel`] does one (or, with `positions`,
+/// [`CompiledView::execute_parallel_at`]), converting each resource for the
+/// engine once rather than once per view. The results are in the order of
+/// `views`, each the same as from running that view alone.
+///
+/// # Errors
+///
+/// The error of the first resource, in input order, that a view fails on, with
+/// that view's index in `views`; also when `positions` and `resources` differ
+/// in length.
+pub fn execute_views_parallel(
+    views: &[&CompiledView],
+    resources: &[Value],
+    positions: Option<&[i64]>,
+    threads: usize,
+) -> std::result::Result<Vec<ViewResult>, (usize, Error)> {
+    if let Some(p) = positions
+        && p.len() != resources.len()
+    {
+        return Err((
+            0,
+            Error::InvalidViewDefinition(format!(
+                "{} positions for {} resources",
+                p.len(),
+                resources.len()
+            )),
+        ));
+    }
+    let threads = threads.clamp(1, resources.len().max(1));
+    let block = resources
+        .len()
+        .div_ceil(threads * BLOCKS_PER_THREAD)
+        .clamp(1, MAX_BLOCK);
+    // Each block with its positions, or none.
+    let blocks: Vec<(&[Value], Option<&[i64]>)> = resources
+        .chunks(block)
+        .enumerate()
+        .map(|(i, part)| {
+            (
+                part,
+                positions.map(|p| &p[i * block..i * block + part.len()]),
+            )
+        })
+        .collect();
+    let blocks = &blocks;
+    let next = &AtomicUsize::new(0);
+    let failed = &AtomicBool::new(false);
+    let mut done = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads.min(blocks.len()))
+            .map(|_| {
+                s.spawn(move || {
+                    block_on(async {
+                        let mut done = Vec::new();
+                        while !failed.load(Ordering::Relaxed) {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some((part, at)) = blocks.get(i) else {
+                                break;
+                            };
+                            let rows = execute_block(views, part, *at).await;
+                            if rows.is_err() {
+                                failed.store(true, Ordering::Relaxed);
                             }
-                            done
-                        })
+                            done.push((i, rows));
+                        }
+                        done
                     })
                 })
-                .collect();
-            let mut done = Vec::with_capacity(blocks.len());
-            for worker in workers {
-                done.extend(worker.join().map_err(|_| thread_panicked())??);
-            }
-            done.sort_unstable_by_key(|(i, _)| *i);
-            let parts = done
-                .into_iter()
-                .map(|(_, rows)| rows)
-                .collect::<Result<Vec<_>>>()?;
-            let mut data = Vec::with_capacity(parts.iter().map(Vec::len).sum());
-            for part in parts {
-                data.extend(part);
-            }
-            Ok(ViewResult {
-                columns: self.columns.clone(),
-                data,
             })
-        })
-    }
-
-    /// The rows of a run of resources, in order, each at its position if
-    /// `positions` are given.
-    async fn execute_block(
-        &self,
-        resources: &[Value],
-        positions: Option<&[i64]>,
-    ) -> Result<Vec<Vec<Value>>> {
-        let mut rows = Vec::new();
-        for (i, resource) in resources.iter().enumerate() {
-            let at = positions.map_or(0, |p| p[i]);
-            rows.extend(self.execute_resource_at(resource, at).await?);
+            .collect();
+        let mut done = Vec::with_capacity(blocks.len());
+        for worker in workers {
+            done.extend(worker.join().map_err(|_| thread_panicked())??);
         }
-        Ok(rows)
+        Ok(done)
+    })
+    .map_err(|e| (0, e))?;
+    done.sort_unstable_by_key(|(i, _)| *i);
+    let parts = done
+        .into_iter()
+        .map(|(_, rows)| rows)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut results: Vec<ViewResult> = views
+        .iter()
+        .enumerate()
+        .map(|(v, view)| ViewResult {
+            columns: view.columns.clone(),
+            data: Vec::with_capacity(parts.iter().map(|p| p[v].len()).sum()),
+        })
+        .collect();
+    for part in parts {
+        for (result, rows) in results.iter_mut().zip(part) {
+            result.data.extend(rows);
+        }
     }
+    Ok(results)
+}
+
+/// Each view's rows of a run of resources, in order, each resource at its
+/// position if `positions` are given; or the first error, with its view's
+/// index.
+async fn execute_block(
+    views: &[&CompiledView],
+    resources: &[Value],
+    positions: Option<&[i64]>,
+) -> std::result::Result<Vec<Rows>, (usize, Error)> {
+    let mut out: Vec<Rows> = views.iter().map(|_| Vec::new()).collect();
+    for (i, resource) in resources.iter().enumerate() {
+        let at = positions.map_or(0, |p| p[i]);
+        let mut root = None;
+        for (v, (view, rows)) in views.iter().zip(&mut out).enumerate() {
+            rows.extend(
+                view.execute_shared(resource, at, &mut root)
+                    .await
+                    .map_err(|e| (v, e))?,
+            );
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -338,6 +381,76 @@ mod tests {
             .constant
             .push(serde_json::from_value(json!({ "name": "line", "valueInteger": 1 })).unwrap());
         assert!(CompiledView::compile_with_position_blocking(&with_constant, "line").is_err());
+    }
+
+    #[test]
+    fn views_run_together_give_what_each_gives_alone() {
+        let resources: Vec<Value> = (0..300)
+            .map(|i| match i % 4 {
+                0 => json!({ "resourceType": "Observation", "id": format!("o{i}") }),
+                _ => patient(i, i % 3),
+            })
+            .collect();
+        let positions: Vec<i64> = (0..300).map(|i| 1000 + i).collect();
+        // Each uses what another could leave behind in a context they share:
+        // a variable of the same name, `%context`, the row index, the position.
+        let column = |path: &str| json!([{ "name": "c", "path": path, "collection": true }]);
+        let views: Vec<CompiledView> = [
+            json!({ "resource": "Patient", "select": [
+                { "column": column("defineVariable('v', id).select(%v)") }] }),
+            json!({ "resource": "Patient",
+                "where": [{ "path": "defineVariable('v', name.count()).select(%v > 0)" }],
+                "select": [{ "forEach": "name", "column": column("%context.family | %rowIndex.toString()") }] }),
+            json!({ "resource": "Observation", "select": [
+                { "column": column("%context.id | %rootResource.id") }] }),
+            json!({ "resource": "Patient", "select": [
+                { "column": column("%line + %rowIndex") }] }),
+            json!({ "resource": "Patient", "select": [
+                { "column": column("%resource.name.family | %context.id") }] }),
+        ]
+        .into_iter()
+        .map(|v| CompiledView::compile_with_position_blocking(&view(v), "line").unwrap())
+        .collect();
+        let alone: Vec<Rows> = views
+            .iter()
+            .map(|v| {
+                let run = v.execute_parallel_at(&resources, &positions, 1);
+                run.unwrap().data
+            })
+            .collect();
+        assert!(alone.iter().all(|rows| !rows.is_empty()));
+        let mut order: Vec<usize> = (0..views.len()).collect();
+        for threads in [1, 4] {
+            for _ in 0..views.len() {
+                order.rotate_left(1);
+                let together: Vec<&CompiledView> = order.iter().map(|&i| &views[i]).collect();
+                let got = execute_views_parallel(&together, &resources, Some(&positions), threads)
+                    .unwrap();
+                for (&i, r) in order.iter().zip(got) {
+                    assert_eq!(r.data, alone[i], "view {i}, order {order:?}");
+                }
+            }
+        }
+        assert!(
+            execute_views_parallel(&[], &resources, None, 2)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_error_names_the_view_that_failed() {
+        let mut resources: Vec<Value> = (0..500).map(|i| patient(i, 1)).collect();
+        resources[300] = patient(300, 2);
+        let views = ["id", "name.family"].map(|path| {
+            let v = json!({ "resource": "Patient",
+                "select": [{ "column": [{ "name": "c", "path": path }] }] });
+            CompiledView::compile_blocking(&view(v)).unwrap()
+        });
+        let (i, err) =
+            execute_views_parallel(&[&views[0], &views[1]], &resources, None, 4).unwrap_err();
+        assert_eq!(i, 1);
+        assert!(err.to_string().contains("multiple values"), "{err}");
     }
 
     #[test]

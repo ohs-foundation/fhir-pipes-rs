@@ -262,16 +262,24 @@ impl Evaluator {
         // The engine binds %resource to the root itself, but not
         // %rootResource.
         ctx.set_variable("rootResource".to_string(), root.clone());
-        if self.uses_context.load(Ordering::Relaxed) {
-            ctx.set_variable(CONTEXT_VAR.to_string(), root.clone());
-        }
         // %rowIndex: the engine resolves `%rowIndex` by stripping `%` and
         // looking up `rowIndex`.
         ctx.set_variable("rowIndex".to_string(), FhirPathValue::integer(0));
+        self.bind(&ctx, root, position);
+        ctx
+    }
+
+    /// Binds the variables that only some views use in a resource's context,
+    /// so that a context made for one view serves this one too. The rest of
+    /// a [`Evaluator::root_context`] is the same for every view, and what a
+    /// path defines stays in the scope it runs in.
+    pub(super) fn bind(&self, ctx: &EvaluationContext, root: &FhirPathValue, position: i64) {
+        if self.uses_context.load(Ordering::Relaxed) {
+            ctx.set_variable(CONTEXT_VAR.to_string(), root.clone());
+        }
         if let Some(name) = &self.position {
             ctx.set_variable(name.clone(), FhirPathValue::integer(position));
         }
-        ctx
     }
 
     /// A context with `focus`, a node within the resource of `root`, as its

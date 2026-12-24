@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use fhir_pipes_sof::{CompiledView, ViewDefinition, ViewResult};
+use fhir_pipes_sof::{CompiledView, ViewDefinition, ViewResult, execute_views_parallel};
 use fhir_pipes_sof_lint::{Severity, validate_structure};
 use serde_json::Value;
 
@@ -191,41 +191,50 @@ impl<'a> ViewRows<'a> {
     /// Run every view on `resources`, the position variable of
     /// `resources[i]` bound to `positions[i]`.
     pub fn add_at(&mut self, resources: &[Value], positions: &[i64], threads: usize) -> Result<()> {
-        for (i, (name, view)) in self.views.iter().enumerate() {
-            let r = compiled(&mut self.compiled[i], view, name, self.position)?
-                .execute_parallel_at(resources, positions, threads)
-                .with_context(|| format!("running view {name}"))?;
-            match &mut self.results[i] {
-                Some(all) => all.data.extend(r.data),
-                slot => *slot = Some(r),
-            }
-        }
-        Ok(())
+        self.run(resources, Some(positions), threads, None)
     }
 
     /// Run every view on `resources` and keep the rows. A view skips the
     /// resources of other types than its own.
     pub fn add(&mut self, resources: &[Value], threads: usize) -> Result<()> {
-        self.run(resources, threads, None)
+        self.run(resources, None, threads, None)
     }
 
     /// Run the views that read `rtype` on `resources`, all of that type.
     pub fn add_typed(&mut self, rtype: &str, resources: &[Value], threads: usize) -> Result<()> {
-        self.run(resources, threads, Some(rtype))
+        self.run(resources, None, threads, Some(rtype))
     }
 
-    fn run(&mut self, resources: &[Value], threads: usize, only: Option<&str>) -> Result<()> {
-        for (i, (name, view)) in self.views.iter().enumerate() {
+    fn run(
+        &mut self,
+        resources: &[Value],
+        positions: Option<&[i64]>,
+        threads: usize,
+        only: Option<&str>,
+    ) -> Result<()> {
+        let mut names = Vec::new();
+        let mut run = Vec::new();
+        let mut slots = Vec::new();
+        for (((name, view), slot), result) in self
+            .views
+            .iter()
+            .zip(&mut self.compiled)
+            .zip(&mut self.results)
+        {
             if only.is_some_and(|t| t != view.resource) {
                 continue;
             }
-            let r = compiled(&mut self.compiled[i], view, name, self.position)?
-                .execute_parallel(resources, threads)
-                .with_context(|| format!("running view {name}"))?;
-            match &mut self.results[i] {
-                Some(all) => {
-                    all.data.extend(r.data);
-                }
+            run.push(compiled(slot, view, name, self.position)?);
+            names.push(*name);
+            slots.push(result);
+        }
+        let results =
+            execute_views_parallel(&run, resources, positions, threads).map_err(|(i, e)| {
+                anyhow::Error::new(e).context(format!("running view {}", names[i]))
+            })?;
+        for (slot, r) in slots.into_iter().zip(results) {
+            match slot {
+                Some(all) => all.data.extend(r.data),
                 slot => *slot = Some(r),
             }
         }

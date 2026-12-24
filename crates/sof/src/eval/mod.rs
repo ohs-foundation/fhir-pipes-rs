@@ -29,12 +29,13 @@ mod functions;
 mod parallel;
 mod rewrite;
 
-pub use parallel::{execute_blocking, execute_parallel};
+pub use parallel::{execute_blocking, execute_parallel, execute_views_parallel};
 pub use rewrite::calls_any;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use octofhir_fhirpath::EvaluationContext;
 use octofhir_fhirpath::core::node::FhirNode;
 use octofhir_fhirpath::evaluator::plan::CompiledPlan;
 use octofhir_fhirpath::{FhirPathEngine, FhirPathValue, ModelProvider, create_function_registry};
@@ -84,6 +85,11 @@ pub struct CompiledView {
     wheres: Vec<Arc<CompiledPlan>>,
     columns: Vec<ColumnInfo>,
 }
+
+/// A resource converted to the engine's tree, and its evaluation context:
+/// every focus in the resource shares the one, and every context is a child
+/// of the other.
+type Root = (FhirPathValue, EvaluationContext);
 
 impl CompiledView {
     /// Compile and validate a ViewDefinition, building the FHIRPath engine.
@@ -208,20 +214,40 @@ impl CompiledView {
         resource: &Value,
         position: i64,
     ) -> Result<Vec<Vec<Value>>> {
+        self.execute_shared(resource, position, &mut None).await
+    }
+
+    /// [`CompiledView::execute_resource_at`] for one of several views run on
+    /// `resource`: the first that reads its type fills `root`, and the
+    /// others use it.
+    async fn execute_shared(
+        &self,
+        resource: &Value,
+        position: i64,
+        root: &mut Option<Root>,
+    ) -> Result<Vec<Vec<Value>>> {
         if resource.get("resourceType").and_then(Value::as_str)
             != Some(self.ev.resource_type.as_str())
         {
             return Ok(Vec::new());
         }
-        // The resource's one conversion to the engine's tree; every focus
-        // below shares it, and every context is a child of its context.
-        let root = FhirPathValue::resource_from_node(FhirNode::from_json(resource));
-        let root_ctx = self.ev.root_context(&root, position);
-        let focus = Focus::with_context(&root, root_ctx.clone());
+        let (root, root_ctx) = match root {
+            Some((value, ctx)) => {
+                self.ev.bind(ctx, value, position);
+                (&*value, &*ctx)
+            }
+            none => {
+                let value = FhirPathValue::resource_from_node(FhirNode::from_json(resource));
+                let ctx = self.ev.root_context(&value, position);
+                let (value, ctx) = none.insert((value, ctx));
+                (&*value, &*ctx)
+            }
+        };
+        let focus = Focus::with_context(root, root_ctx.clone());
         for plan in &self.wheres {
             if !self
                 .ev
-                .eval_where(plan, self.ev.ctx(&root_ctx, &focus))
+                .eval_where(plan, self.ev.ctx(root_ctx, &focus))
                 .await?
             {
                 return Ok(Vec::new());
@@ -230,7 +256,7 @@ impl CompiledView {
 
         let mut rows = vec![Vec::with_capacity(self.columns.len())];
         for select in &self.selects {
-            let srows = self.ev.eval_select(select, &root_ctx, &focus).await?;
+            let srows = self.ev.eval_select(select, root_ctx, &focus).await?;
             rows = cartesian(rows, srows);
         }
         Ok(rows)
