@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::button::Button;
@@ -24,6 +25,19 @@ use crate::ui::muted;
 use crate::view_editor::{counted, export_to_try, exports, first};
 use crate::views::{Library, View, Workbench, file_name};
 use crate::warehouses::Warehouses;
+
+/// The exports and the warehouses, with a name for each.
+fn sources(settings: &Path) -> Vec<(String, From)> {
+    let exports = exports(settings)
+        .into_iter()
+        .map(|(name, folder)| (name, From::Export(folder)));
+    let warehouses = Warehouses::read(settings)
+        .map(|w| w.warehouses)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (format!("{} (warehouse)", w.name), From::Warehouse(w.id)));
+    exports.chain(warehouses).collect()
+}
 
 /// The person clicked this table or column, to have it in the query.
 pub struct Use(pub String, pub Kind);
@@ -63,6 +77,10 @@ enum State {
 pub struct QueryTables {
     settings: PathBuf,
     from: Option<From>,
+    /// The exports and the warehouses, with a name for each. `None` until they
+    /// are found.
+    known: Option<Rc<[(String, From)]>>,
+    finding: Option<Task<()>>,
     made: Option<Made>,
     state: State,
     /// The tables of value sets and concept maps, which are there whatever
@@ -84,6 +102,8 @@ impl QueryTables {
         QueryTables {
             settings: settings.to_path_buf(),
             from: None,
+            known: None,
+            finding: None,
             made: None,
             state: State::Empty,
             codes: codes::tables(settings),
@@ -134,6 +154,7 @@ impl QueryTables {
     /// The page was opened: what the tables are of may have changed.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.look_at_codes(cx);
+        self.find_sources(cx);
         // Such as the sample data, once it is removed.
         if matches!(&self.from, Some(From::Export(folder)) if !folder.is_dir()) {
             self.from = None;
@@ -279,31 +300,34 @@ impl QueryTables {
         .detach();
     }
 
-    /// The exports and the warehouses, with a name for each.
-    fn sources(&self) -> Vec<(String, From)> {
-        let exports = exports(&self.settings)
-            .into_iter()
-            .map(|(name, folder)| (name, From::Export(folder)));
-        let warehouses = Warehouses::read(&self.settings)
-            .map(|w| w.warehouses)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| (format!("{} (warehouse)", w.name), From::Warehouse(w.id)));
-        exports.chain(warehouses).collect()
+    /// Looks for what can be chosen. A folder can be on a disk that is slow
+    /// to answer, so not while the page is drawn.
+    fn find_sources(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let finding = cx.background_spawn(async move { sources(&settings) });
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let known = finding.await;
+            let _ = this.update(cx, |this, cx| {
+                this.known = Some(known.into());
+                cx.notify();
+            });
+        }));
     }
 
     /// The button that chooses where the tables are from.
     pub fn source_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let known = self.sources();
+        let known = self.known.clone();
         let current = self.from.clone();
         let label = match &current {
             None => "Choose an export".to_string(),
             Some(from) => known
                 .iter()
+                .flat_map(|known| known.iter())
                 .find(|(_, other)| other == from)
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| match from {
                     From::Export(folder) => file_name(folder),
+                    From::Warehouse(_) if known.is_none() => "Warehouse".to_string(),
                     From::Warehouse(_) => "A removed warehouse".to_string(),
                 }),
         };
@@ -312,7 +336,8 @@ impl QueryTables {
             .label(label)
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
-                let menu = known.iter().fold(menu, |menu, (name, from)| {
+                let known = known.iter().flat_map(|known| known.iter());
+                let menu = known.fold(menu, |menu, (name, from)| {
                     let (this, chosen) = (this.clone(), from.clone());
                     menu.item(
                         PopupMenuItem::new(name.clone())

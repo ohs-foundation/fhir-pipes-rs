@@ -257,22 +257,30 @@ impl QueryEditor {
             cx.notify();
             return;
         }
-        self.start(SHOWN, cx, move |this, answer, cx| {
-            this.table.update(cx, |table, cx| {
-                *table.delegate_mut() = Grid::of_query(&answer);
-                table.clear_selection(cx);
-                table.refresh(cx);
-            });
-            this.shown = Some((text, answer));
-        });
+        self.start(
+            SHOWN,
+            cx,
+            std::convert::identity,
+            move |this, answer, cx| {
+                this.table.update(cx, |table, cx| {
+                    *table.delegate_mut() = Grid::of_query(&answer);
+                    table.clear_selection(cx);
+                    table.refresh(cx);
+                });
+                this.shown = Some((text, answer));
+            },
+        );
     }
 
-    /// Runs the text and gives what it answers to `then`.
-    fn start(
+    /// Runs the text and gives what it answers to `work`, then what that
+    /// makes of it to `then`. A million rows take a moment to read and write,
+    /// so all but `then` is done in the background.
+    fn start<T: Send + 'static>(
         &mut self,
         limit: usize,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+        work: impl FnOnce(Answer) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         let Some(folder) = self.tables.read(cx).folder().map(Path::to_path_buf) else {
             let wait = match self.tables.read(cx).making() {
@@ -289,9 +297,14 @@ impl QueryEditor {
         let text = self.text(cx);
         let folders = self.tables.read(cx).folders();
         self.ran_on = Some(folder);
-        let task = cx.spawn(async move |this, cx| {
+        let ran = text.clone();
+        let running = cx.background_spawn(async move {
             let program = process::program();
-            let running = queries::run(&program, &folders, &text, limit);
+            queries::run(&program, &folders, &ran, limit)
+                .await
+                .map(work)
+        });
+        let task = cx.spawn(async move |this, cx| {
             let answer = first(running, tick(this.clone(), cx.clone())).await;
             let _ = this.update(cx, |this, cx| {
                 this.running = None;
@@ -361,16 +374,9 @@ impl QueryEditor {
     }
 
     fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.start(EXPORTED, cx, move |this, answer, _| {
-            let rows = counted(answer.rows.len() as u64, "row");
-            this.message = match queries::write_csv(&answer, &path) {
-                Ok(()) if answer.more => Message::Problem(
-                    format!("Saved the first {rows}. The query has more, which were left out.")
-                        .into(),
-                ),
-                Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
-                Err(why) => Message::Problem(why.into()),
-            };
+        let save = move |answer| save_rows(&answer, &path);
+        self.start(EXPORTED, cx, save, |this, message, _| {
+            this.message = message
         });
     }
 
@@ -749,6 +755,18 @@ fn saved(no_url: &[String]) -> Message {
     }
 }
 
+/// Writes the rows to `path` as CSV, and says how that went.
+fn save_rows(answer: &Answer, path: &Path) -> Message {
+    let rows = counted(answer.rows.len() as u64, "row");
+    match queries::write_csv(answer, path) {
+        Ok(()) if answer.more => Message::Problem(
+            format!("Saved the first {rows}. The query has more, which were left out.").into(),
+        ),
+        Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
+        Err(why) => Message::Problem(why.into()),
+    }
+}
+
 impl Render for QueryEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = px(420.).min(window.viewport_size().height * 0.45);
@@ -850,5 +868,31 @@ impl CompletionProvider for Names {
     fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
         let mut typed = new_text.chars();
         matches!((typed.next(), typed.next()), (Some(c), None) if c.is_alphanumeric() || c == '_' || c == '.')
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_rows_says_when_some_were_left_out_or_the_file_was_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.csv");
+        let answer = |more| Answer {
+            columns: vec![("id".into(), "VARCHAR".into())],
+            rows: vec![vec!["p1".into()]],
+            more,
+            took: std::time::Duration::ZERO,
+        };
+        let Message::Good(said) = save_rows(&answer(false), &path) else {
+            panic!("it was saved");
+        };
+        assert!(said.starts_with("Saved 1 row to "));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "id\np1\n");
+        let said = save_rows(&answer(true), &path);
+        assert!(said.problem().contains("The query has more"));
+        let said = save_rows(&answer(false), &dir.path().join("none/rows.csv"));
+        assert!(said.problem().starts_with("Could not save the rows"));
     }
 }
