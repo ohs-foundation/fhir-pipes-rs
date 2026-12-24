@@ -23,6 +23,7 @@ mod inspect;
 mod library;
 mod load;
 pub mod mapping;
+mod outcome;
 mod population;
 mod profile;
 mod progress;

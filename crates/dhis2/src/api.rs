@@ -278,13 +278,13 @@ impl Dhis2 {
     }
 
     pub fn error(&self, path: &str, e: FetchError) -> PipesError {
-        match e {
-            FetchError::Status { status: 401, .. } | FetchError::Status { status: 403, .. } => {
-                PipesError::Usage(format!(
-                    "DHIS2 at {} refused the request ({e}); check --dhis2-token or --dhis2-user/--dhis2-password",
-                    self.base
-                ))
-            }
+        match in_its_words(e) {
+            e @ FetchError::Status {
+                status: 401 | 403, ..
+            } => PipesError::Usage(format!(
+                "DHIS2 at {} refused the request ({e}); check --dhis2-token or --dhis2-user/--dhis2-password",
+                self.base
+            )),
             other => PipesError::Environment(format!("{}/{path}: {other}", self.base)),
         }
     }
@@ -330,6 +330,22 @@ impl Dhis2 {
             }
             page += 1;
         }
+    }
+}
+
+/// `e` with only the `message` of DHIS2's JSON error body, when it has one.
+fn in_its_words(e: FetchError) -> FetchError {
+    match e {
+        FetchError::Status { status, body } => {
+            let message = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_string));
+            FetchError::Status {
+                status,
+                body: message.unwrap_or(body),
+            }
+        }
+        other => other,
     }
 }
 
@@ -458,5 +474,21 @@ mod tests {
             matches!(auth(&conn(None, Some("admin"), Some("district"))), Auth::Header(h) if h == "Basic YWRtaW46ZGlzdHJpY3Q=")
         );
         assert!(matches!(auth(&conn(None, None, None)), Auth::None));
+    }
+
+    #[test]
+    fn an_error_is_in_the_words_of_dhis2() {
+        let error = |body: &str| {
+            in_its_words(FetchError::Status {
+                status: 401,
+                body: body.into(),
+            })
+            .to_string()
+        };
+        assert_eq!(
+            error(r#"{"httpStatusCode":401,"message":"Bad credentials"}"#),
+            "HTTP 401: Bad credentials"
+        );
+        assert_eq!(error("<html>"), "HTTP 401: <html>");
     }
 }
