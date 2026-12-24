@@ -131,7 +131,7 @@ A folder of [Libraries](libraries.md) can also be added by itself, under "Librar
 
 ### Upload to an S3 or R2 bucket
 
-A warehouse can be uploaded to a bucket on Amazon S3, Cloudflare R2 or another S3-compatible service, for example for dashboards that read their data from there. This needs [rclone](https://rclone.org), which `brew install rclone` installs.
+A warehouse can be uploaded to a bucket on Amazon S3, Cloudflare R2 or another S3-compatible service, for example for dashboards that read their data from there. The app uses [rclone](https://rclone.org) for this, which comes with it.
 
 1. In the warehouse's form, turn on "Also upload to an S3 or R2 bucket". Choose what to upload, and enter the bucket, a folder in it if you want one, and an access key. The secret key is kept in the macOS Keychain.
 2. In the list of warehouses, click **Preview upload**. It says how many files would be sent and which ones in the bucket would be deleted, and changes nothing.
