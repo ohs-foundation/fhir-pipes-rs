@@ -322,7 +322,7 @@ pub fn is_postgres_url(text: &str) -> bool {
     text.starts_with("postgres://") || text.starts_with("postgresql://")
 }
 
-fn web_address(url: &str, what: &str) -> Result<(), String> {
+pub fn web_address(url: &str, what: &str) -> Result<(), String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

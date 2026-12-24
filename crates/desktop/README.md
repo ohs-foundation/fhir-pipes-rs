@@ -13,8 +13,7 @@ inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
 External sources. Views lists the ViewDefinitions that tables are made from.
-External sources only says what the command line can do for now. The app is light or
-dark as macOS is.
+The app is light or dark as macOS is.
 
 ## Saved servers
 
@@ -80,7 +79,14 @@ The Views page lists the ViewDefinitions the app comes with and the person's own
 are the JSON files in `views` in the settings folder and in folders they add
 (`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each.
 
-Opening a view shows its JSON. After each edit it is checked again and run on the first
+Opening a view shows the builder. Its left side lists the fields of the resource type and
+how many of the sample's resources have each; clicking one adds a column for it, in the
+list of the view that holds the field if there is one. The right side has the resource
+type, the conditions, and the columns with their problems. "Add a list, one row per item…"
+adds a `forEach`. Each change is made to the view's JSON, which is under JSON. "Undo"
+takes back the last one. Parts of a view that the builder does not know are kept.
+
+After each edit it is checked again and run on the first
 500 resources of an export's folder, with the time the run took. Mistakes are marked in
 the text, and rows from before an error stay until it is fixed. Clicking a row shows the
 resource it came from. The file changes only on Save, which asks first if another
@@ -94,8 +100,29 @@ fields the view's paths name, and warns that what is left can still identify a p
 They are saved in `tests` beside the view, in a file of the same name, in the format
 [`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
-`src/trial.rs` does the checking and running, on private temporary files that are
+The fields come from `fhir-pipes views fields`. `src/fields.rs` makes them a tree and
+`src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.
+
+## External sources
+
+An external source is a system whose data is turned into FHIR resources, and not a FHIR
+server. DHIS2 is the only type so far.
+
+- The address, sign-in and import settings are in `sources.json`, next to `servers.json`.
+  The password or access token is in the Keychain, under
+  `fhir-pipes-desktop://source/<id>`, and reaches the command in its environment.
+- An import runs `fhir-pipes dhis2 extract all`, then `fhir-pipes import run` with the
+  mapping package in [examples/import/icr-dhis2](../../examples/import/icr-dhis2), which is
+  built into the app. The records between the two are in a temporary folder that is deleted
+  afterwards. `fhir-pipes-dhis2` must be next to `fhir-pipes`.
+- Org units become `Location`s, and facilities `Organization`s too. Indicators and their
+  values, for the levels and periods chosen, become `Measure`s and `MeasureReport`s.
+- "Choose…" lists what the server has, with `fhir-pipes dhis2 list`.
+- The files are written when everything is mapped, so a stopped import leaves the earlier
+  ones. A folder with files of the same names that no import wrote is refused.
+- The short name is DHIS2's `--instance`. It begins the id of every resource, so keep it
+  the same.
 
 ## Tables
 
@@ -108,7 +135,7 @@ the earlier ones. "Preview" runs one table on the first 100 resources.
 resources on this Mac, or folders of them, with `fhir-pipes split`. The files are
 copied and not changed.
 
-Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
+Each table is a SQL on FHIR ViewDefinition. The app has 13, in [views](views).
 The person's own
 views, from the Views page, are listed too; one with the name of the app's own takes its
 place.

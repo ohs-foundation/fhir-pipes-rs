@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::cases;
+use crate::fields::Types;
 use crate::process::{Call, Event, Outcome};
 use crate::tables::{Rows, read_rows};
 
@@ -68,6 +69,10 @@ impl Sample {
         })
     }
 
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines.iter().map(String::as_str)
+    }
+
     pub fn len(&self) -> usize {
         self.lines.len()
     }
@@ -99,6 +104,8 @@ pub struct Problem {
     pub span: Option<Span>,
     /// What to put at `span` instead.
     pub replacement: Option<String>,
+    /// The JSON pointer of what it is about.
+    pub pointer: Option<String>,
 }
 
 impl Problem {
@@ -109,6 +116,7 @@ impl Problem {
             message,
             span: None,
             replacement: None,
+            pointer: None,
         }
     }
 }
@@ -126,6 +134,7 @@ struct Finding {
     end_line: Option<u32>,
     end_column: Option<u32>,
     replacement: Option<String>,
+    pointer: Option<String>,
 }
 
 impl From<Finding> for Problem {
@@ -145,6 +154,7 @@ impl From<Finding> for Problem {
             message: f.message,
             span,
             replacement: f.replacement,
+            pointer: f.pointer,
         }
     }
 }
@@ -418,6 +428,18 @@ pub async fn test(
     // It also ends as failed when only a test did.
     let results = serde_json::from_str(&ended.out).map_err(|_| ended.why())?;
     Ok((results, ended.took))
+}
+
+/// The fields of a resource type and of the types they lead to.
+pub async fn fields(program: PathBuf, resource: String) -> Result<Types, String> {
+    let args = vec![
+        "views".into(),
+        "fields".into(),
+        resource.into(),
+        "--json".into(),
+    ];
+    let ended = end(start(&program, args)?).await;
+    serde_json::from_str(&ended.out).map_err(|_| ended.why())
 }
 
 /// Whether it can be a resource type, which is also a file's name here.
