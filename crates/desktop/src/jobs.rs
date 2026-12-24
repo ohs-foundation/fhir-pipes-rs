@@ -161,6 +161,23 @@ impl History {
         Ok(())
     }
 
+    /// Gives the run that began at `started` to `job`, which was saved from it
+    /// afterwards. A run of another job stays that one's.
+    pub fn claim(&mut self, started: Timestamp, job: &Job) -> Result<(), String> {
+        let mut runs = self.runs.clone();
+        let Some(run) = runs
+            .iter_mut()
+            .find(|r| r.started == started && r.job.is_none())
+        else {
+            return Ok(());
+        };
+        (run.job, run.name) = (Some(job.id.clone()), Some(job.name.clone()));
+        let file = HistoryFile { runs };
+        settings::write(&self.path, &file)?;
+        self.runs = file.runs;
+        Ok(())
+    }
+
     /// The newest run of a job.
     pub fn last(&self, job: &str) -> Option<&Record> {
         self.runs.iter().find(|r| r.job.as_deref() == Some(job))

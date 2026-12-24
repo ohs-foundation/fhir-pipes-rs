@@ -108,6 +108,10 @@ impl OmopPage {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Converts the export in `dir` next, unless a conversion is running.
     pub fn use_export(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
@@ -390,7 +394,14 @@ fn results(summary: &Summary, cx: &App) -> Div {
     });
     let left_out = summary.left_out.rows.iter().map(|row| {
         let cell = |i: usize| row.get(i).cloned().unwrap_or_default();
-        vec![cell(0), cell(1), number(&cell(2))]
+        let reason = match cell(1) {
+            // Such as `intent order`, which says little on its own.
+            reason if reason.starts_with("intent ") => {
+                format!("{reason}: only instance-order is converted")
+            }
+            reason => reason,
+        };
+        vec![cell(0), reason, number(&cell(2))]
     });
     let codes = match summary.unmapped_codes {
         1 => "1 code has".to_string(),

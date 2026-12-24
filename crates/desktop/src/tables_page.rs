@@ -111,6 +111,10 @@ impl TablesPage {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Opens the form that makes an export's folder of files on this Mac.
     fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| FilesForm::new("Tables", "Make tables", window, cx));

@@ -171,6 +171,16 @@ impl TypePicker {
             .collect()
     }
 
+    /// Chooses every type that is shown, or none of them if all were chosen.
+    fn choose_shown(&mut self, filter: &str) {
+        let shown: Vec<String> = self.shown(filter).iter().map(|t| t.name.clone()).collect();
+        if shown.iter().all(|name| self.chosen.contains(name)) {
+            self.chosen.retain(|name| !shown.contains(name));
+        } else {
+            self.chosen.extend(shown);
+        }
+    }
+
     fn row(&self, t: &Type, first: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let count = match t.count {
             _ if !t.listed && self.types.iter().any(|t| t.listed) => {
@@ -215,8 +225,17 @@ impl TypePicker {
 impl Render for TypePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self.filter.read(cx).value();
-        let rows: Vec<_> = self
-            .shown(&filter)
+        let shown = self.shown(&filter);
+        let all = !shown.is_empty() && shown.iter().all(|t| self.chosen.contains(&t.name));
+        let choose_all = Button::new("choose-all")
+            .label(if all { "Choose none" } else { "Choose all" })
+            .disabled(shown.is_empty())
+            .on_click(cx.listener(|this, _, _, cx| {
+                let filter = this.filter.read(cx).value();
+                this.choose_shown(&filter);
+                cx.notify();
+            }));
+        let rows: Vec<_> = shown
             .into_iter()
             .enumerate()
             .map(|(i, t)| self.row(t, i == 0, cx))
@@ -250,6 +269,7 @@ impl Render for TypePicker {
             .flex_none()
             .gap_4()
             .child(div().w(px(280.)).child(Input::new(&self.filter)))
+            .child(choose_all)
             .child(
                 Checkbox::new("show-empty")
                     .label(if empty > 0 {
@@ -324,6 +344,14 @@ mod tests {
                 assert_eq!(names(picker, "pat"), "Patient");
                 assert_eq!(picker.types.last().unwrap().count, Count::Known(881));
                 assert!(!picker.types.iter().any(|t| t.name == "Mine" && t.listed));
+                // Choosing all keeps to the filter, and leaves empty types.
+                picker.choose_shown("pat");
+                assert!(picker.chosen.contains("Patient") && !picker.chosen.contains("Encounter"));
+                picker.choose_shown("");
+                assert_eq!(picker.chosen.len(), 4);
+                picker.choose_shown("pat");
+                assert!(!picker.chosen.contains("Patient"));
+                assert_eq!(picker.chosen.len(), 3);
                 picker.show_empty = true;
                 assert_eq!(names(picker, "a"), "Account Basic Patient");
                 picker.on_event(Event::Ended(Outcome::Succeeded));

@@ -14,6 +14,76 @@ use crate::progress;
 use crate::servers::{Kind, Server};
 use crate::settings::typed_folder;
 
+/// The types whose resources can be a patient's, besides Patient: the FHIR R4
+/// Patient compartment, as fhir-pipes has it.
+const OF_PATIENTS: &[&str] = &[
+    "Account",
+    "AdverseEvent",
+    "AllergyIntolerance",
+    "Appointment",
+    "AppointmentResponse",
+    "AuditEvent",
+    "Basic",
+    "BodyStructure",
+    "CarePlan",
+    "CareTeam",
+    "ChargeItem",
+    "Claim",
+    "ClaimResponse",
+    "ClinicalImpression",
+    "Communication",
+    "CommunicationRequest",
+    "Composition",
+    "Condition",
+    "Consent",
+    "Coverage",
+    "CoverageEligibilityRequest",
+    "CoverageEligibilityResponse",
+    "DetectedIssue",
+    "DeviceRequest",
+    "DeviceUseStatement",
+    "DiagnosticReport",
+    "DocumentManifest",
+    "DocumentReference",
+    "Encounter",
+    "EnrollmentRequest",
+    "EpisodeOfCare",
+    "ExplanationOfBenefit",
+    "FamilyMemberHistory",
+    "Flag",
+    "Goal",
+    "Group",
+    "ImagingStudy",
+    "Immunization",
+    "ImmunizationEvaluation",
+    "ImmunizationRecommendation",
+    "Invoice",
+    "List",
+    "MeasureReport",
+    "Media",
+    "MedicationAdministration",
+    "MedicationDispense",
+    "MedicationRequest",
+    "MedicationStatement",
+    "MolecularSequence",
+    "NutritionOrder",
+    "Observation",
+    "Person",
+    "Procedure",
+    "Provenance",
+    "QuestionnaireResponse",
+    "RelatedPerson",
+    "RequestGroup",
+    "ResearchSubject",
+    "RiskAssessment",
+    "Schedule",
+    "ServiceRequest",
+    "Specimen",
+    "SupplyDelivery",
+    "SupplyRequest",
+    "VisionPrescription",
+];
+
 /// Which resources of each type to download. The default is all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +134,16 @@ impl Filter {
 
     pub fn is_all(&self) -> bool {
         *self == Filter::default()
+    }
+
+    /// The types of `types` that cannot be exported with this filter, since
+    /// their resources are not of a patient.
+    pub fn does_not_fit(&self, types: &[String]) -> Vec<String> {
+        if self.patients.is_empty() && self.group.is_none() {
+            return Vec::new();
+        }
+        let fits = |t: &str| t == "Patient" || OF_PATIENTS.contains(&t);
+        types.iter().filter(|t| !fits(t)).cloned().collect()
     }
 
     /// Such as `updated from 2026-01-01, 2 patients`; empty for everything.
@@ -332,6 +412,33 @@ mod tests {
         assert!(wrong("2026-02-30", "", "", "").contains("2026-01-31"));
         assert!(wrong("2026-02-01", "2026-02-01", "", "").contains("earlier"));
         assert!(wrong("", "", "p1", "g1").contains("not both"));
+    }
+
+    #[test]
+    fn a_patient_filter_names_the_types_it_does_not_fit() {
+        let types = split_types("Patient, Organization, Encounter, Location");
+        let misfits = |filter: Filter| filter.does_not_fit(&types).join(" ");
+        let filter = |since, patients, group| Filter::from_fields(since, "", patients, group);
+        assert_eq!(misfits(filter("2026-01-01", "", "").unwrap()), "");
+        for limited in [filter("", "p1", ""), filter("", "", "g1")] {
+            assert_eq!(misfits(limited.unwrap()), "Organization Location");
+        }
+    }
+
+    /// fhir-pipes refuses the types that are not in its own list.
+    #[test]
+    fn the_types_of_patients_are_those_of_fhir_pipes() {
+        let source = include_str!("../../../src/export/filter.rs");
+        let (_, list) = source.split_once("const COMPARTMENT").unwrap();
+        let (list, _) = list.split_once("\n];").unwrap();
+        // Types begin with a capital letter; search parameters do not.
+        let theirs: Vec<&str> = list
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|word| word.starts_with(char::is_uppercase))
+            .collect();
+        assert_eq!(OF_PATIENTS, theirs);
     }
 
     #[test]
