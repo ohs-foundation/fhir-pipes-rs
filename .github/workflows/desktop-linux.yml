@@ -9,6 +9,7 @@ on:
     paths: &paths
       - 'crates/desktop/**'
       - 'examples/**'
+      - 'src/export/filter.rs'
       - '.github/workflows/desktop-linux.yml'
   pull_request:
     paths: *paths
