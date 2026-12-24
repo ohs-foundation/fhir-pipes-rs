@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Lists in only one release** — `fhir_model::repeats_only_in` says which of
+  R4 and R5 an element repeats in when it does so in one only, such as
+  `SupplyDelivery.suppliedItem` (R5), and `Release::of` reads a view's
+  `fhirVersion`. `fhir-pipes-sof-lint` no longer warns (FH04) of such an
+  element unless the view is for the release where it is a list.
 - **Parquet row groups written as they fill** —
   `ParquetWriter::with_row_group_size(rows)` writes row groups of at most
   `rows` rows, each to the output once it is encoded, instead of building the

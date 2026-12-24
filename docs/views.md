@@ -9,7 +9,7 @@ The engine is in [crates/sof](../crates/sof), brought in from [octofhir/sof](htt
 | `views run` | Run one view or a directory of views over `--input` (files) or `--db` (PostgreSQL). Output is CSV (the default), NDJSON, JSON or Parquet (`--output`). |
 | `views sql` | Print the SQL for a view (`--dialect duckdb` or `postgres`), or a `CREATE TABLE` for its columns (`--ddl`). |
 | `views validate` | Check each view's structure. |
-| `views lint` | Check each selector against the FHIR R4 and R5 types. |
+| `views lint` | Check each selector against the FHIR R4 and R5 types. An element that is a list in only one of them, such as `SupplyDelivery.suppliedItem` (R5), is reported as a list only when the view's `fhirVersion` names that version. |
 | `views fields` | List the fields of a FHIR type (`--json` also gives those of every type they lead to), or the resource types. |
 | `views test` | Run SQL-on-FHIR test cases. |
 

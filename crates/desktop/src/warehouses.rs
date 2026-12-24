@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::adopted::{self, Adopted, Libraries, Lookup};
 use crate::process::Call;
 use crate::progress;
-use crate::queries::Saved;
+use crate::queries::{Saved, UNSPLIT};
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
 use crate::stored::{self, Shelf};
@@ -342,7 +342,7 @@ impl Warehouse {
         };
         let (column, lookup) = match &adopted.partition {
             Some((column, rules)) => (column.as_str(), rules.iter().filter(made).collect()),
-            None => ("partition_key", Vec::new()),
+            None => (UNSPLIT, Vec::new()),
         };
         let mut config = Config {
             data: ".",
