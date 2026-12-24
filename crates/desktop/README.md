@@ -25,7 +25,7 @@ home folder, and a folder with no place to start from is in the home folder.
 The app opens on Start until something is saved or exported: a server, a job, a warehouse
 or an external source. It adds a server, opens files, or adds the sample data.
 
-`src/sample.rs` makes the sample: about 900 resources of 60 invented patients, the same
+`src/sample.rs` makes the sample: about 1,100 resources of 60 invented patients, the same
 each time, tagged `HTEST`. They are in `sample-data` in the settings folder, which the
 lists of exports show last. Its query is `queries/SampleBloodPressure.sql`. "Remove"
 deletes the folder, and the query unless it was changed.
