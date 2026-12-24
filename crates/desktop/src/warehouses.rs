@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::adopted::{self, Adopted, Libraries, Lookup};
 use crate::process::Call;
 use crate::progress;
-use crate::queries::{Saved, table_name};
+use crate::queries::Saved;
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
-use crate::stored;
-use crate::views::View;
+use crate::stored::{self, Shelf};
+use crate::views::{View, file_name};
 
 const CONFIG: &str = "fhir-pipes.toml";
 /// The folder the views are copied to; `views` is the one refresh writes.
@@ -23,6 +24,8 @@ const DEFINITIONS: &str = "view-definitions";
 const QUERIES: &str = "queries";
 /// The folder of the Libraries that `libraries build` makes of them.
 const LIBRARIES: &str = "query-libraries";
+/// How the folders begin that the `.sql` files of other folders are built in.
+const ADDED: &str = "libraries";
 /// The first line of a config this app wrote, and may replace.
 const MARKER: &str = "# Written by FHIR Pipes Studio, which replaces this file on each refresh.";
 /// The first line from before the app had that name.
@@ -50,6 +53,13 @@ pub struct Warehouse {
     /// The names of the saved queries whose results are tables too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<String>,
+    /// Folders of SQL on FHIR Libraries, whose queries' results are tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<PathBuf>,
+    /// A `fhir-pipes.toml`, or a profile, that the names of the tables, their
+    /// partition column and the profile are taken from at each refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_file: Option<PathBuf>,
     /// Also make the Location table, with its hierarchy.
     #[serde(default)]
     pub locations: bool,
@@ -105,7 +115,7 @@ impl Warehouse {
             let views = &self.views;
             self.not_loaded.retain(|name| views.contains(name));
             // The hierarchy and the results of queries are always loaded.
-            let others = self.locations || !self.queries.is_empty();
+            let others = self.locations || self.has_libraries();
             if !views.is_empty() && self.not_loaded.len() == views.len() && !others {
                 return Err("Choose at least one table to load into PostgreSQL.".into());
             }
@@ -121,10 +131,84 @@ impl Warehouse {
         let steps = [
             ("locations", self.locations),
             ("views", !self.views.is_empty()),
-            ("libraries", !self.queries.is_empty()),
+            ("libraries", self.has_libraries()),
         ];
         let steps = steps.into_iter().filter(|(_, runs)| *runs);
         steps.map(|(step, _)| step).collect::<Vec<_>>().join(",")
+    }
+
+    fn has_libraries(&self) -> bool {
+        !self.queries.is_empty() || !self.libraries.is_empty()
+    }
+
+    /// What it takes from its settings file.
+    pub fn adopted(&self) -> Result<Adopted, String> {
+        let file = self.settings_file.as_deref();
+        file.map_or_else(|| Ok(Adopted::default()), Adopted::read)
+    }
+
+    /// Checks that its tables, queries and Libraries go together. `views` and
+    /// `queries` are all that there are.
+    pub fn check(&self, views: &[View], queries: &[Saved]) -> Result<(), String> {
+        let adopted = self.adopted()?;
+        let shelf = Shelf {
+            views,
+            queries,
+            strip_prefix: &adopted.strip_prefix,
+        };
+        let set = |names: &[String]| names.iter().cloned().collect();
+        let chosen = set(&self.views);
+        stored::check(&set(&self.queries), &chosen, self.locations, shelf)?;
+        if let Some((column, _)) = &adopted.partition {
+            let taken = views.iter().find(|view| {
+                let json = serde_json::from_str(&view.json).unwrap_or_default();
+                chosen.contains(&view.name) && adopted::columns(&json).contains(column.as_str())
+            });
+            if let Some(view) = taken {
+                return Err(format!(
+                    "{} has a column {column}, which the settings file adds to every table. \
+                     Leave the table out, or rename the column in a copy of the view.",
+                    view.title
+                ));
+            }
+        }
+        for folder in &self.libraries {
+            let libraries = Libraries::read(folder)?;
+            let of = file_name(folder);
+            let (needed, missing) = libraries.views(views);
+            if let Some(url) = missing.first() {
+                return Err(format!(
+                    "The Libraries in {of} read {url}, and no view has that url. Link the \
+                     implementation guide that has it, on the Views page."
+                ));
+            }
+            if let Some(name) = needed.iter().find(|name| !chosen.contains(*name)) {
+                let title = views.iter().find(|v| v.name == *name).map(|v| &v.title);
+                return Err(format!(
+                    "The Libraries in {of} read {}. Choose that table too, or remove the \
+                     Libraries.",
+                    title.unwrap_or(name)
+                ));
+            }
+            if libraries.hierarchy() && !self.locations {
+                return Err(format!(
+                    "The Libraries in {of} read the hierarchy of locations. Choose the \
+                     locations too, or remove the Libraries."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each folder of Libraries, with the folder its `.sql` files are built
+    /// in, if it has such.
+    fn library_folders(&self) -> Result<Vec<(&Path, Option<PathBuf>)>, String> {
+        let folders = self.libraries.iter().enumerate().map(|(i, folder)| {
+            let built = format!("{ADDED}-{}", i + 1);
+            let sources = Libraries::read(folder)?.sources;
+            Ok((folder.as_path(), sources.then(|| built.into())))
+        });
+        folders.collect()
     }
 
     /// Writes the config, the views and the queries into the folder. `server`
@@ -151,7 +235,8 @@ impl Warehouse {
             }
             _ => {}
         }
-        let text = self.config(server)?;
+        let adopted = self.adopted()?;
+        let text = self.config(server, &adopted)?;
         settings::make_private_dir(&self.folder).map_err(|e| failed(&self.folder, e))?;
         // First, so that the folder is known to be the app's if this stops.
         settings::write_text(&config, &text)?;
@@ -175,45 +260,87 @@ impl Warehouse {
             let path = definitions.join(format!("{}.json", view.name));
             settings::write_text(&path, &stored::with_url(view))?;
         }
+        for (_, built) in self.library_folders()? {
+            if let Some(built) = built {
+                emptied(&built.display().to_string(), &["json"])?;
+            }
+        }
         if self.queries.is_empty() && !self.folder.join(QUERIES).exists() {
             return Ok(());
         }
         emptied(LIBRARIES, &["json"])?;
         let queries = emptied(QUERIES, &["sql", "toml"])?;
+        let used: Vec<View> = views.iter().map(|view| (*view).clone()).collect();
+        let shelf = Shelf {
+            views: &used,
+            queries: saved,
+            strip_prefix: &adopted.strip_prefix,
+        };
         for query in saved.iter().filter(|q| self.queries.contains(&q.name())) {
-            stored::write(&queries, query, views, saved)?;
+            stored::write(&queries, query, shelf)?;
         }
         Ok(())
     }
 
     /// Makes the Libraries that the refresh runs, once `prepare` has written
-    /// the queries. `None` when there are none.
-    pub fn build(&self) -> Option<Call> {
-        let args: Vec<OsString> = vec![
-            "libraries".into(),
-            "build".into(),
-            self.folder.join(QUERIES).into(),
-            "--out".into(),
-            self.folder.join(LIBRARIES).into(),
-        ];
-        (!self.queries.is_empty()).then(|| Call::new(args, Vec::new()))
+    /// the queries.
+    pub fn builds(&self) -> Result<Vec<Call>, String> {
+        let build = |from: PathBuf, to: &Path| {
+            let args: Vec<OsString> = vec![
+                "libraries".into(),
+                "build".into(),
+                from.into(),
+                "--out".into(),
+                self.folder.join(to).into(),
+            ];
+            Call::new(args, Vec::new())
+        };
+        let mut calls = Vec::new();
+        if !self.queries.is_empty() {
+            calls.push(build(self.folder.join(QUERIES), Path::new(LIBRARIES)));
+        }
+        for (folder, built) in self.library_folders()? {
+            calls.extend(built.map(|built| build(folder.to_path_buf(), &built)));
+        }
+        Ok(calls)
     }
 
-    fn config(&self, server: Option<&Server>) -> Result<String, String> {
+    fn config(&self, server: Option<&Server>, adopted: &Adopted) -> Result<String, String> {
         let mut variables = Vec::new();
+        let mut libraries: Vec<String> = Vec::new();
+        if !self.queries.is_empty() {
+            libraries.push(LIBRARIES.into());
+        }
+        let mut needed = vec![CONFIG.to_string()];
+        if !self.views.is_empty() {
+            needed.push(format!("{DEFINITIONS}/"));
+        }
+        for (folder, built) in self.library_folders()? {
+            let source = built.unwrap_or_else(|| folder.to_path_buf());
+            libraries.push(source.display().to_string());
+        }
+        needed.extend(libraries.iter().map(|folder| format!("{folder}/")));
+        // A rule for a table that is not made would stop the refresh.
+        let made = |rule: &&Lookup| {
+            let mut views = self.views.iter();
+            let is_view = views.any(|view| adopted.table(view) == rule.table);
+            is_view || (self.locations && rule.table == "locations")
+        };
+        let (column, lookup) = match &adopted.partition {
+            Some((column, rules)) => (column.as_str(), rules.iter().filter(made).collect()),
+            None => ("partition_key", Vec::new()),
+        };
         let mut config = Config {
             data: ".",
             views: (!self.views.is_empty()).then_some(DEFINITIONS),
-            libraries: if self.queries.is_empty() {
-                &[]
-            } else {
-                &[LIBRARIES]
-            },
+            profile: adopted.profile.as_deref(),
+            libraries,
+            tables: (!adopted.strip_prefix.is_empty()).then_some(TablesSection {
+                strip_prefix: &adopted.strip_prefix,
+            }),
             source: None,
             server: None,
-            partition: PartitionSection {
-                column: "partition_key",
-            },
+            partition: PartitionSection { column, lookup },
             // It names no program, so the tables can be queried with any DuckDB.
             catalog: CatalogSection {},
             database: None,
@@ -254,18 +381,16 @@ impl Warehouse {
                 tables: (!self.not_loaded.is_empty()).then(|| {
                     let loaded = |name: &&String| !self.not_loaded.contains(name);
                     let views = self.views.iter().filter(loaded);
-                    views.map(|name| table_name(name)).collect()
+                    views.map(|name| adopted.table(name)).collect()
                 }),
                 mode: self.only_changes.then_some("upsert"),
             });
         }
-        let folders = match self.queries.is_empty() {
-            true => format!(" and {DEFINITIONS}/"),
-            false => format!(", {DEFINITIONS}/ and {LIBRARIES}/"),
-        };
         let mut text = format!(
-            "{MARKER}\n# To refresh from a terminal or on a server, copy this file{folders}, then run:\n\
+            "{MARKER}\n# To refresh from a terminal or on a server, copy these, then run the command below:\n\
+             #   {}\n\
              #   fhir-pipes refresh --config {CONFIG} --only {}\n",
+            needed.join(", "),
             self.steps()
         );
         if !variables.is_empty() {
@@ -311,6 +436,11 @@ impl Warehouse {
     pub fn last_error(&self, started: Timestamp) -> Option<String> {
         last_error(&self.folder, started)
     }
+}
+
+/// The prefixes the tables in a warehouse's folder were named without.
+pub fn prefixes_in(folder: &Path) -> Vec<String> {
+    adopted::prefixes_in(&folder.join(CONFIG))
 }
 
 /// Why the refresh of the tables in `folder` that began at `started` failed,
@@ -368,8 +498,12 @@ struct Config<'a> {
     data: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     views: Option<&'a str>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    libraries: &'a [&'a str],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    libraries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tables: Option<TablesSection<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<SourceSection<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -390,6 +524,13 @@ struct SourceSection<'a> {
 #[derive(Serialize)]
 struct PartitionSection<'a> {
     column: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lookup: Vec<&'a Lookup>,
+}
+
+#[derive(Serialize)]
+struct TablesSection<'a> {
+    strip_prefix: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -529,6 +670,8 @@ mod tests {
             folder: folder.to_path_buf(),
             views: vec!["Patients".into()],
             queries: Vec::new(),
+            libraries: Vec::new(),
+            settings_file: None,
             locations: false,
             schema: Some("fhir".into()),
             not_loaded: vec![],
@@ -573,7 +716,11 @@ mod tests {
         };
         let some = some.checked().unwrap();
         assert_eq!(some.not_loaded, ["Patients"]);
-        let config: toml::Table = some.config(Some(&server())).unwrap().parse().unwrap();
+        let config: toml::Table = some
+            .config(Some(&server()), &Adopted::default())
+            .unwrap()
+            .parse()
+            .unwrap();
         let database = &config["database"];
         assert_eq!(database["tables"].to_string(), r#"["medication_requests"]"#);
         assert_eq!(database["mode"].as_str(), Some("upsert"));
@@ -755,13 +902,15 @@ mod tests {
         ] {
             let read = [read.to_string()].into();
             let path = queries.join(format!("{name}.sql"));
-            crate::queries::save(&path, sql, &library.views, Some(&read)).unwrap();
+            crate::queries::save(&path, sql, &library.views, &[], Some(&read)).unwrap();
         }
         let queries = crate::queries::saved_in(&queries).unwrap();
         let build = |w: &Warehouse| {
-            let (_run, events) = w.build().unwrap().start(Path::new(&program)).unwrap();
-            let (lines, outcome) = collect(&events);
-            assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+            for call in w.builds().unwrap() {
+                let (_run, events) = call.start(Path::new(&program)).unwrap();
+                let (lines, outcome) = collect(&events);
+                assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+            }
         };
         let w = Warehouse {
             source: Source::Files(vec![input]),

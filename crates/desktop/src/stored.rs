@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::adopted::warehouse_table;
 use crate::queries::{Saved, names_in, table_name};
 use crate::settings;
 use crate::views::View;
@@ -21,7 +22,7 @@ fn made_up_url(view: &str) -> String {
     format!("https://example.org/fhir/ViewDefinition/{view}")
 }
 
-fn url_of(view: &View) -> Option<String> {
+pub fn url_of(view: &View) -> Option<String> {
     let json: Value = serde_json::from_str(&view.json).ok()?;
     json["url"].as_str().map(str::to_string)
 }
@@ -38,6 +39,28 @@ pub fn with_url(view: &View) -> String {
     format!("{json:#}\n")
 }
 
+/// The views and saved queries there are, and the prefixes a warehouse's
+/// tables are named without.
+#[derive(Clone, Copy)]
+pub struct Shelf<'a> {
+    pub views: &'a [View],
+    pub queries: &'a [Saved],
+    pub strip_prefix: &'a [String],
+}
+
+impl Shelf<'_> {
+    /// The names by which a query can read what the view or query `name`
+    /// makes. One written for an export has the whole name.
+    fn names(self, name: &str) -> BTreeSet<String> {
+        [table_name(name), warehouse_table(name, self.strip_prefix)].into()
+    }
+
+    fn is_view(self, table: &str) -> bool {
+        let mut views = self.views.iter();
+        views.any(|view| self.names(&view.name).contains(table))
+    }
+}
+
 /// The tables that a query reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Needs {
@@ -52,7 +75,7 @@ pub struct Needs {
 impl Needs {
     /// What the query itself reads. Its `.toml` says so; when it does not, or
     /// for a view that has no url and so is not in it, the names in the SQL do.
-    pub fn of(query: &Saved, views: &[View], queries: &[Saved]) -> Result<Needs, String> {
+    pub fn of(query: &Saved, shelf: Shelf<'_>) -> Result<Needs, String> {
         let about = about(query)?;
         // One that names no input was saved before the views had urls.
         let labels = about
@@ -61,42 +84,40 @@ impl Needs {
             .filter(|labels| !labels.is_empty());
         let names: BTreeSet<String> = names_in(&query.sql).into_iter().collect();
         let mut needs = Needs::default();
-        for view in views {
-            let table = table_name(&view.name);
+        for view in shelf.views {
             let read = match &labels {
-                Some(labels) if url_of(view).is_some() => labels.contains(&table),
-                _ => names.contains(&table),
+                Some(labels) if url_of(view).is_some() => labels,
+                _ => &names,
             };
-            if read {
+            if !shelf.names(&view.name).is_disjoint(read) {
                 needs.views.insert(view.name.clone());
             }
         }
         let labels = labels.unwrap_or_default();
-        let is_view = |table: &str| views.iter().any(|v| table_name(&v.name) == table);
-        for other in queries.iter().filter(|other| other.path != query.path) {
-            let table = table_name(&other.name());
-            if labels.contains(&table) && !is_view(&table) {
+        for other in shelf.queries.iter().filter(|q| q.path != query.path) {
+            let mut read = shelf.names(&other.name()).into_iter();
+            if read.any(|table| labels.contains(&table) && !shelf.is_view(&table)) {
                 needs.queries.insert(other.name());
             }
         }
-        needs.hierarchy = labels.contains(HIERARCHY) && !is_view(HIERARCHY);
+        needs.hierarchy = labels.contains(HIERARCHY) && !shelf.is_view(HIERARCHY);
         Ok(needs)
     }
 
     /// What the query called `name` needs, with what the queries that it reads
     /// need.
-    pub fn with_all(name: &str, views: &[View], queries: &[Saved]) -> Result<Needs, String> {
+    pub fn with_all(name: &str, shelf: Shelf<'_>) -> Result<Needs, String> {
         let mut all = Needs::default();
         let mut left = vec![name.to_string()];
         let mut seen = BTreeSet::new();
         while let Some(name) = left.pop() {
-            let Some(query) = queries.iter().find(|query| query.name() == name) else {
+            let Some(query) = shelf.queries.iter().find(|q| q.name() == name) else {
                 continue;
             };
             if !seen.insert(name) {
                 continue;
             }
-            let needs = Needs::of(query, views, queries)?;
+            let needs = Needs::of(query, shelf)?;
             left.extend(needs.queries.iter().cloned());
             all.views.extend(needs.views);
             all.queries.extend(needs.queries);
@@ -153,26 +174,26 @@ pub fn check(
     chosen: &BTreeSet<String>,
     with_views: &BTreeSet<String>,
     locations: bool,
-    views: &[View],
-    queries: &[Saved],
+    shelf: Shelf<'_>,
 ) -> Result<(), String> {
+    let table = |name: &str| warehouse_table(name, shelf.strip_prefix);
     let mut tables: BTreeMap<String, &String> = BTreeMap::new();
     for name in with_views {
-        tables.insert(table_name(name), name);
+        tables.insert(table(name), name);
     }
     for name in chosen {
-        if let Some(other) = tables.insert(table_name(name), name) {
+        if let Some(other) = tables.insert(table(name), name) {
             return Err(format!(
                 "The query {name} and {other} would both be the table {}. Rename one of them.",
-                table_name(name)
+                table(name)
             ));
         }
-        let Some(query) = queries.iter().find(|query| query.name() == *name) else {
+        let Some(query) = shelf.queries.iter().find(|q| q.name() == *name) else {
             return Err(format!(
                 "There is no query {name} any more. Edit the warehouse."
             ));
         };
-        let needs = Needs::of(query, views, queries)?;
+        let needs = Needs::of(query, shelf)?;
         let missing = needs
             .views
             .difference(with_views)
@@ -194,13 +215,8 @@ pub fn check(
 }
 
 /// Writes the query into `folder` as `fhir-pipes libraries build` reads it.
-/// `views` are the warehouse's, whose urls it reads them by.
-pub fn write(
-    folder: &Path,
-    query: &Saved,
-    views: &[&View],
-    queries: &[Saved],
-) -> Result<(), String> {
+/// `shelf` has the warehouse's views, whose urls it reads them by.
+pub fn write(folder: &Path, query: &Saved, shelf: Shelf<'_>) -> Result<(), String> {
     let name = query.name();
     let mut library = about(query)?.unwrap_or_default();
     let set = |library: &mut toml::Table, key: &str, value: String| {
@@ -213,23 +229,28 @@ pub fn write(
     if !library.contains_key("status") {
         set(&mut library, "status", "draft".into());
     }
-    let all: Vec<View> = views.iter().map(|view| (*view).clone()).collect();
-    let needs = Needs::of(query, &all, queries)?;
-    let of_views = views
+    let needs = Needs::of(query, shelf)?;
+    let named = |name: &str, url: String| {
+        let names = shelf.names(name).into_iter();
+        names.map(move |name| (name, url.clone()))
+    };
+    let of_views = shelf
+        .views
         .iter()
         .filter(|view| needs.views.contains(&view.name))
-        .map(|view| {
+        .flat_map(|view| {
             let url = url_of(view).unwrap_or_else(|| made_up_url(&view.name));
-            (table_name(&view.name), url)
+            named(&view.name, url)
         });
-    let of_queries = queries
+    let of_queries = shelf
+        .queries
         .iter()
         .filter(|query| needs.queries.contains(&query.name()))
-        .map(|query| (table_name(&query.name()), query_url(query)));
+        .flat_map(|query| named(&query.name(), query_url(query)));
     let hierarchy = needs
         .hierarchy
         .then(|| (HIERARCHY.to_string(), HIERARCHY_URL.to_string()));
-    let known: BTreeMap<String, String> = of_views.chain(of_queries).chain(hierarchy).collect();
+    let known: BTreeMap<String, String> = of_queries.chain(of_views).chain(hierarchy).collect();
     // The rest is what the person wrote.
     let mut inputs: Vec<toml::Value> = match library.remove("depends_on") {
         Some(toml::Value::Array(entries)) => entries
@@ -286,7 +307,7 @@ mod tests {
         views.push(View::parse(text.into(), true).unwrap());
         let write_one = |name: &str, sql: &str, read: &[&str]| {
             let path = folder.join(format!("{name}.sql"));
-            save(&path, sql, &views, Some(&names(read))).unwrap()
+            save(&path, sql, &views, &[], Some(&names(read))).unwrap()
         };
         // A column called `encounters` is not the table.
         write_one(
@@ -300,15 +321,20 @@ mod tests {
             &["first", HIERARCHY],
         );
         let queries = saved_in(&folder).unwrap();
-        let second = Needs::of(&queries[1], &views, &queries).unwrap();
+        let shelf = Shelf {
+            views: &views,
+            queries: &queries,
+            strip_prefix: &[],
+        };
+        let second = Needs::of(&queries[1], shelf).unwrap();
         assert_eq!(second.queries, names(&["First"]));
         assert!(second.views.is_empty() && second.hierarchy);
-        let all = Needs::with_all("Second", &views, &queries).unwrap();
+        let all = Needs::with_all("Second", shelf).unwrap();
         assert_eq!(all.views, names(&["Bare", "Patients"]));
         assert_eq!(all.list(), "Bare, Patients, First, Locations");
 
         let check = |chosen: &[&str], with: &[&str], locations| {
-            check(&names(chosen), &names(with), locations, &views, &queries)
+            check(&names(chosen), &names(with), locations, shelf)
         };
         let both = ["First", "Second"];
         assert_eq!(check(&both, &["Bare", "Patients"], true), Ok(()));
@@ -322,8 +348,7 @@ mod tests {
         // The view's url is the one it has now, or one that is made up.
         let out = dir.path().join("out");
         settings::make_private_dir(&out).unwrap();
-        let used: Vec<&View> = views.iter().collect();
-        write(&out, &queries[0], &used, &queries).unwrap();
+        write(&out, &queries[0], shelf).unwrap();
         let text = std::fs::read_to_string(out.join("First.toml")).unwrap();
         assert!(
             text.contains("https://example.org/fhir/ViewDefinition/Bare"),
