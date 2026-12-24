@@ -1,0 +1,35 @@
+url = "https://icr.healthcampaigns.org/Library/DigitCampaignRoot"
+name = "DigitCampaignRoot"
+status = "draft"
+kind = "SQLQuery"
+description = "Every DIGIT root project, with its project type, campaign record, start, end, status, title and subject, and the reason when it gets no CarePlan."
+
+[[parameter]]
+name = "idPrefix"
+type = "string"
+documentation = "Put before the DIGIT id or code to give each resource its id."
+
+[[parameter]]
+name = "asOf"
+type = "string"
+documentation = "A campaign that ended before this time is completed. Empty: the time of the run."
+
+[[depends_on]]
+label = "project"
+resource = "https://icr.healthcampaigns.org/Library/DigitProject"
+
+[[depends_on]]
+label = "project_type"
+resource = "https://icr.healthcampaigns.org/Library/DigitProjectType"
+
+[[depends_on]]
+label = "campaign"
+resource = "https://icr.healthcampaigns.org/ViewDefinition/Campaign"
+
+[[depends_on]]
+label = "target_group"
+resource = "https://icr.healthcampaigns.org/Library/DigitTargetGroup"
+
+[[depends_on]]
+label = "boundary"
+resource = "https://icr.healthcampaigns.org/ViewDefinition/Boundary"

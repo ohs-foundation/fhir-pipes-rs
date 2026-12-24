@@ -1,0 +1,22 @@
+url = "https://icr.healthcampaigns.org/Library/DigitActivity"
+name = "DigitActivity"
+status = "draft"
+kind = "SQLQuery"
+description = "The campaign activities as DIGITActivityRow records, for the DIGITActivityToICR map."
+
+[[parameter]]
+name = "namePrefix"
+type = "string"
+documentation = "Put before the computer name of each PlanDefinition and ActivityDefinition."
+
+[[depends_on]]
+label = "activity"
+resource = "https://icr.healthcampaigns.org/Library/DigitActivityKey"
+
+[[depends_on]]
+label = "project_type"
+resource = "https://icr.healthcampaigns.org/Library/DigitProjectType"
+
+[[depends_on]]
+label = "product_variant"
+resource = "https://icr.healthcampaigns.org/Library/DigitProductVariant"

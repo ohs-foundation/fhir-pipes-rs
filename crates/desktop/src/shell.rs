@@ -7,6 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, div, px};
 
+use crate::conversions_page::ConversionsPage;
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::menus;
@@ -18,7 +19,7 @@ use crate::sample;
 use crate::servers::Server;
 use crate::servers_page::{ServersChanged, ServersPage};
 use crate::settings_page::{OpenSettings, SettingsPage};
-use crate::sources_page::{MakeTables, SourcesPage};
+use crate::sources_page::{self, SourcesPage};
 use crate::start_page::{self, StartPage, is_new};
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
@@ -47,6 +48,7 @@ enum Place {
     Warehouses,
     Omop,
     Sources,
+    Conversions,
     Settings,
 }
 
@@ -64,7 +66,7 @@ impl Place {
                 Place::Omop,
             ],
         ),
-        ("Other systems", &[Place::Sources]),
+        ("Other systems", &[Place::Sources, Place::Conversions]),
         ("App", &[Place::Settings]),
     ];
 
@@ -80,6 +82,7 @@ impl Place {
             Place::Warehouses => "Warehouses",
             Place::Omop => "OMOP",
             Place::Sources => "External sources",
+            Place::Conversions => "Conversions",
             Place::Settings => "Settings",
         }
     }
@@ -97,6 +100,7 @@ pub struct Shell {
     warehouses: Entity<WarehousesPage>,
     omop: Entity<OmopPage>,
     sources: Entity<SourcesPage>,
+    conversions: Entity<ConversionsPage>,
     settings: Entity<SettingsPage>,
     /// The folder the app keeps its files in.
     settings_folder: PathBuf,
@@ -178,9 +182,19 @@ impl Shell {
             });
         });
         let sources = cx.new(|_| SourcesPage::new(settings));
-        cx.subscribe_in(&sources, window, |this, _, MakeTables(out), window, cx| {
-            this.make_tables(out, window, cx)
-        })
+        cx.subscribe_in(
+            &sources,
+            window,
+            |this, _, ask: &sources_page::Ask, window, cx| match ask {
+                sources_page::Ask::Tables(out) => this.make_tables(out, window, cx),
+                sources_page::Ask::Conversion(which) => {
+                    this.go(Place::Conversions, window, cx);
+                    this.conversions.update(cx, |conversions, cx| {
+                        conversions.show(which.clone(), window, cx)
+                    });
+                }
+            },
+        )
         .detach();
         let start = cx.new(|_| StartPage::new(settings));
         cx.subscribe_in(&start, window, Self::start_asks).detach();
@@ -209,6 +223,7 @@ impl Shell {
             omop,
             settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
+            conversions: cx.new(|_| ConversionsPage::new(settings)),
             back_to_exports: false,
             busy: Vec::new(),
         }
@@ -231,19 +246,22 @@ impl Shell {
         }
     }
 
-    /// Saves the view or the query that is open on the page.
+    /// Saves the view, query or conversion that is open on the page.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.place {
             Place::Views => self.views.update(cx, |views, cx| views.save(window, cx)),
             Place::Queries => self
                 .queries
                 .update(cx, |queries, cx| queries.save(window, cx)),
+            Place::Conversions => self
+                .conversions
+                .update(cx, |conversions, cx| conversions.save(window, cx)),
             _ => {}
         }
     }
 
-    /// Whether the window can close now. Else it closes once each view and
-    /// query with edits is saved or given up, and what is running may be
+    /// Whether the window can close now. Else it closes once each view,
+    /// query and conversion with edits is saved or given up, and what is running may be
     /// stopped. It asks about one after the other.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.views.update(cx, |views, cx| views.changed(cx)) {
@@ -261,6 +279,10 @@ impl Shell {
             self.close_queries(window, cx);
             return false;
         }
+        if self.conversions.read(cx).changed(cx) {
+            self.close_conversions(window, cx);
+            return false;
+        }
         if process::running() {
             menus::close(window, cx);
             return false;
@@ -268,13 +290,30 @@ impl Shell {
         true
     }
 
-    /// Closes the window once no edit of a query would be lost by it.
+    /// Closes the window once no edit of a query, or of a conversion, would
+    /// be lost by it.
     fn close_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
             self.go(Place::Queries, window, cx);
         }
+        let shell = cx.weak_entity();
+        let then = move |window: &mut Window, cx: &mut App| {
+            // With nothing to ask, this is done while the shell is updated.
+            window.defer(cx, move |window, cx| {
+                let _ = shell.update(cx, |this, cx| this.close_conversions(window, cx));
+            });
+        };
         self.queries
-            .update(cx, |queries, cx| queries.leave(menus::close, window, cx));
+            .update(cx, |queries, cx| queries.leave(then, window, cx));
+    }
+
+    fn close_conversions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversions.read(cx).changed(cx) {
+            self.go(Place::Conversions, window, cx);
+        }
+        self.conversions.update(cx, |conversions, cx| {
+            conversions.leave(menus::close, window, cx)
+        });
     }
 
     fn servers_changed(
@@ -366,6 +405,10 @@ impl Shell {
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             Place::Warehouses => self.warehouses.update(cx, |w, cx| w.look(cx)),
             Place::Omop => self.omop.update(cx, |omop, cx| omop.shown(cx)),
+            Place::Sources => self.sources.update(cx, |sources, cx| sources.shown(cx)),
+            Place::Conversions => self
+                .conversions
+                .update(cx, |conversions, cx| conversions.shown(window, cx)),
             _ => {}
         }
         cx.notify();
@@ -383,6 +426,7 @@ impl Shell {
             Place::Warehouses => self.warehouses.clone().into_any_element(),
             Place::Omop => self.omop.clone().into_any_element(),
             Place::Sources => self.sources.clone().into_any_element(),
+            Place::Conversions => self.conversions.clone().into_any_element(),
             Place::Settings => self.settings.clone().into_any_element(),
         }
     }
