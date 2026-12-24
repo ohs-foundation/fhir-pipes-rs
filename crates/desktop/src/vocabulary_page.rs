@@ -45,8 +45,6 @@ struct Loading {
     share: f32,
     stop: Arc<AtomicBool>,
     started: Instant,
-    /// Quitting asks first.
-    _busy: Busy,
 }
 
 impl Drop for Loading {
@@ -127,11 +125,13 @@ impl VocabularyPage {
             share: 0.,
             stop: stop.clone(),
             started: Instant::now(),
-            _busy: Busy::new(),
         });
         let settings = self.settings.clone();
+        // Quitting asks first, then waits until what was copied is removed.
+        let busy = Busy::new();
         let (tell, shares) = async_channel::unbounded();
         let load = cx.background_spawn(async move {
+            let _busy = busy;
             vocabulary::load(&from, &settings, &|share| {
                 // It is only shown, so it does not matter if nobody hears it.
                 let _ = tell.try_send(share);
