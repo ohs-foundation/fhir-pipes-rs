@@ -75,6 +75,8 @@ pub enum Command {
     Extract(ExtractArgs),
     /// Download every resource of one or more types from a FHIR server as NDJSON, one file per type
     Export(ExportArgs),
+    /// Turn FHIR files (NDJSON, Bundles, JSON resources) into one NDJSON file per type, as `export` writes them (offline)
+    Split(SplitArgs),
     /// Check that a FHIR server answers and that the credentials may read from it; downloads nothing
     Check(CheckArgs),
     /// Extract then transform
@@ -601,6 +603,20 @@ pub struct ExportArgs {
     /// Total timeout per HTTP request, in seconds
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS)]
     pub timeout: u64,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct SplitArgs {
+    /// An NDJSON file, a Bundle, a JSON resource or array, a directory of
+    /// such files (subdirectories included) or a glob pattern; repeat for
+    /// several. A file ending in `.gz` is read as gzip
+    #[arg(long, value_name = "PATH", required = true)]
+    pub input: Vec<PathBuf>,
+    /// Output directory; each type is written to OUT/<TYPE>.ndjson. Files an
+    /// earlier split wrote there are replaced, or removed when their type is
+    /// gone; a directory with other NDJSON files is refused
+    #[arg(long)]
+    pub out: PathBuf,
 }
 
 #[derive(clap::Args, Debug, Clone)]

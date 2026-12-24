@@ -41,6 +41,7 @@ mod refresh_views;
 mod serve;
 mod serve_auth;
 mod serve_query;
+mod split;
 mod sync;
 mod terminology;
 mod transform;
