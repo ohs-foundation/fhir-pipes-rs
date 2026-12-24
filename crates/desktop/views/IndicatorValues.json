@@ -1,5 +1,6 @@
 {
   "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/analytics/ViewDefinition/IndicatorValues",
   "name": "IndicatorValues",
   "title": "Indicator values",
   "status": "active",

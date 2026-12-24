@@ -1,5 +1,6 @@
 {
   "resourceType": "ViewDefinition",
+  "url": "https://healthcampaigns.org/fhir/analytics/ViewDefinition/LocationList",
   "name": "LocationList",
   "title": "Locations",
   "status": "active",

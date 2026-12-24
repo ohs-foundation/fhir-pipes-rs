@@ -300,6 +300,18 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_query_can_name_each_of_the_apps_views() {
+        for view in starters() {
+            let json: serde_json::Value = serde_json::from_str(&view.json).unwrap();
+            let url = json["url"].as_str().unwrap_or_default();
+            assert!(
+                url.ends_with(&format!("/ViewDefinition/{}", view.name)),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
     fn the_persons_own_views_are_added_or_replace_the_apps() {
         let dir = tempfile::tempdir().unwrap();
         let none = Library::of(dir.path());

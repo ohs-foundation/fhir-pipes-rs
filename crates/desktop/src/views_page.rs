@@ -12,8 +12,9 @@ use gpui_kit::{
     AnyElement, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
     Task, TestSupportExt as _, Window, div, px,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::cases::TestFile;
 use crate::process;
 use crate::settings::make_private_dir;
 use crate::trial::{self, Data, Problem};
@@ -42,7 +43,12 @@ struct Entry {
     name: String,
     json: String,
     view: Result<View, String>,
+    /// Its tests, or why their file cannot be used. `None` when it has none.
+    tests: Option<Result<Value, String>>,
 }
+
+/// The tests that passed and how many there are, or why they did not run.
+type Tested = Result<(usize, usize), String>;
 
 /// The fields of a view that is being started.
 struct NewView {
@@ -61,7 +67,10 @@ pub struct ViewsPage {
     find: Option<Entity<InputState>>,
     /// What is wrong with each text that was checked.
     checks: HashMap<String, Vec<Problem>>,
-    /// Checks the ones that were not yet.
+    /// How the tests of the view in each file went, with its text and the
+    /// tests that were run.
+    tested: HashMap<PathBuf, (String, Value, Tested)>,
+    /// Checks and tests the ones that were not yet.
     checking: Option<Task<()>>,
     new: Option<NewView>,
     editor: Option<(Entity<ViewEditor>, Subscription)>,
@@ -71,12 +80,21 @@ pub struct ViewsPage {
 
 impl EventEmitter<Build> for ViewsPage {}
 
-const COLS: [Col; 5] = [
-    Col::new("Name", 0.26),
-    Col::new("Title", 0.25),
-    Col::new("Reads", 0.19),
+/// The tests saved for the view in `path`.
+fn tests_of(path: &Path) -> Option<Result<Value, String>> {
+    match TestFile::of_view(path) {
+        Ok(file) if file.tests().is_empty() => None,
+        file => Some(file.map(|file| file.doc)),
+    }
+}
+
+const COLS: [Col; 6] = [
+    Col::new("Name", 0.23),
+    Col::new("Title", 0.15),
+    Col::new("Reads", 0.15),
     Col::number("Columns", 0.17),
-    Col::new("Checks", 0.13),
+    Col::new("Checks", 0.14),
+    Col::new("Tests", 0.16),
 ];
 
 impl ViewsPage {
@@ -88,6 +106,7 @@ impl ViewsPage {
             shelf: Shelf::All,
             find: None,
             checks: HashMap::new(),
+            tested: HashMap::new(),
             checking: None,
             new: None,
             editor: None,
@@ -123,6 +142,7 @@ impl ViewsPage {
                 Ok(files) => self.entries.extend(files.into_iter().map(|file| Entry {
                     shelf: Shelf::Folder(folder.clone()),
                     name: file.name(),
+                    tests: tests_of(&file.path),
                     origin: Origin::File(file.path),
                     json: file.json,
                     view: file.view,
@@ -143,6 +163,7 @@ impl ViewsPage {
                 name: view.name.clone(),
                 json: view.json.clone(),
                 view: Ok(view),
+                tests: None,
             })
             .collect();
         self.entries.extend(included);
@@ -160,7 +181,19 @@ impl ViewsPage {
         let mut texts: Vec<String> = self.entries.iter().map(|e| e.json.clone()).collect();
         self.checks.retain(|text, _| texts.contains(text));
         texts.retain(|text| !self.checks.contains_key(text));
-        self.checking = (!texts.is_empty()).then(|| {
+        let tests = |e: &Entry| match &e.origin {
+            Origin::File(path) => Some((path.clone(), e.json.clone(), e.tests.clone()?.ok()?)),
+            _ => None,
+        };
+        let mut tests: Vec<(PathBuf, String, Value)> =
+            self.entries.iter().filter_map(tests).collect();
+        self.tested.retain(|file, (text, doc, _)| {
+            tests
+                .iter()
+                .any(|(f, t, d)| f == file && t == text && d == doc)
+        });
+        tests.retain(|(file, ..)| !self.tested.contains_key(file));
+        self.checking = (!texts.is_empty() || !tests.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
                 for text in texts {
                     let trial = trial::run(process::program(), text.clone(), Data::None, None);
@@ -170,7 +203,22 @@ impl ViewsPage {
                         cx.notify();
                     });
                     if checked.is_err() {
-                        break;
+                        return;
+                    }
+                }
+                for (file, text, doc) in tests {
+                    let test = trial::test(process::program(), text.clone(), doc.clone());
+                    let test = cx.background_executor().spawn(test).await;
+                    let went = test.map(|(ended, _)| {
+                        let passed = ended.iter().filter(|test| test.passed).count();
+                        (passed, ended.len())
+                    });
+                    let tested = this.update(cx, |this, cx| {
+                        this.tested.insert(file, (text, doc, went));
+                        cx.notify();
+                    });
+                    if tested.is_err() {
+                        return;
                     }
                 }
             })
@@ -403,6 +451,25 @@ impl ViewsPage {
         }
     }
 
+    /// How the view's tests went.
+    fn tested(&self, entry: &Entry, cx: &Context<Self>) -> Div {
+        let went = match &entry.origin {
+            Origin::File(path) => self.tested.get(path).map(|(.., went)| went),
+            _ => None,
+        };
+        match (&entry.tests, went) {
+            (None, _) => muted("None", cx),
+            (Some(Err(_)), _) | (_, Some(Err(_))) => badge("Can't run", Tone::Problem, cx),
+            (_, None) => muted("Running…", cx),
+            (_, Some(Ok((passed, all)))) if passed == all => {
+                badge(format!("{all} passed"), Tone::Good, cx)
+            }
+            (_, Some(Ok((passed, all)))) => {
+                badge(format!("{} failed", all - passed), Tone::Problem, cx)
+            }
+        }
+    }
+
     fn row(&self, i: usize, entry: &Entry, cx: &Context<Self>) -> AnyElement {
         let (title, reads, columns) = match &entry.view {
             Ok(view) => (
@@ -433,6 +500,10 @@ impl ViewsPage {
                 div()
                     .h_flex()
                     .child(self.checked(entry, cx))
+                    .into_any_element(),
+                div()
+                    .h_flex()
+                    .child(self.tested(entry, cx))
                     .into_any_element(),
             ],
             cx,
@@ -626,6 +697,8 @@ impl ViewsPage {
 fn first_text(name: &str, resource: &str) -> String {
     let view = json!({
         "resourceType": "ViewDefinition",
+        // A saved query names the views it reads by it.
+        "url": format!("https://example.org/fhir/ViewDefinition/{name}"),
         "name": name,
         "status": "draft",
         "resource": resource,
@@ -668,6 +741,14 @@ mod tests {
                 assert_eq!(page.shelf, Shelf::Folder(added.clone()));
                 let names: Vec<&str> = page.entries.iter().map(|e| e.name.as_str()).collect();
                 assert_eq!(names[..2], ["Patients", "b.json"]);
+                assert!(page.entries[0].tests.is_none());
+                let tests = added.join("tests");
+                std::fs::create_dir(&tests).unwrap();
+                std::fs::write(tests.join("a.json"), r#"{"tests": [{"title": "t"}]}"#).unwrap();
+                std::fs::write(tests.join("b.json"), "{").unwrap();
+                page.look(cx);
+                assert!(matches!(page.entries[0].tests, Some(Ok(_))));
+                assert!(matches!(page.entries[1].tests, Some(Err(_))));
                 // The person's is listed in place of the included one.
                 assert_eq!(page.entries.len(), starters().len() + 1);
 
