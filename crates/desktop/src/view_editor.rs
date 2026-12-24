@@ -173,6 +173,8 @@ impl ViewEditor {
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.message = Message::None;
+                    this.editor
+                        .update(cx, |editor, cx| editor.clear_diagnostic_popover(cx));
                     this.try_after(PAUSE, cx);
                 }
             }),
@@ -368,6 +370,8 @@ impl ViewEditor {
         let lines = self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
             let mut lines = Vec::new();
+            // The box of one that the pointer is on would stay without it.
+            editor.clear_diagnostic_popover(cx);
             if let Some(diagnostics) = editor.diagnostics_mut() {
                 diagnostics.reset(&text);
                 for problem in &problems {
@@ -500,7 +504,7 @@ impl ViewEditor {
         .detach();
     }
 
-    /// Whether the text was written.
+    /// Whether the text was written, and the test that is being written too.
     fn write(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let text = self.text(cx);
         let written = match path.parent() {
@@ -517,7 +521,16 @@ impl ViewEditor {
             Err(e) => Message::Problem(format!("Could not save: {e}").into()),
         };
         cx.notify();
-        written.is_ok()
+        if written.is_err() || !self.tests.read(cx).unsaved() {
+            return written.is_ok();
+        }
+        let test = self.tests.update(cx, |tests, cx| tests.save(cx));
+        if !test {
+            self.mode = Mode::Tests;
+            self.message =
+                Message::Problem("The view is saved. The test is not: see what it needs.".into());
+        }
+        test
     }
 
     /// Does `then` once nothing here would be lost by it: at once, or after
@@ -630,7 +643,7 @@ impl ViewEditor {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave(|_, _, cx| cx.emit(Ask::Close), window, cx)
             }));
-        let changed = self.text_changed(cx);
+        let changed = self.changed(cx);
         let status = field(&self.text(cx), "status").filter(|s| !s.is_empty());
         let status = status.map(|s| {
             let mut letters = s.chars();
@@ -1360,6 +1373,38 @@ mod tests {
             assert_eq!(read(), on_disk, "{answer}");
             update(&page, cx, |this, _, cx| assert_eq!(this.text(cx), here));
         }
+    }
+
+    #[gpui_kit::test]
+    fn saving_also_saves_the_test_that_is_being_written(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Names.json");
+        let page = open(dir.path(), Origin::New(file.clone()), cx);
+        let save = |cx: &mut TestAppContext| {
+            update(&page, cx, |this, window, cx| {
+                this.save(|_, _, _| {}, window, cx)
+            })
+        };
+        update(&page, cx, |this, window, cx| {
+            let patient = serde_json::json!({"resourceType": "Patient", "id": "p1"});
+            this.tests
+                .update(cx, |tests, cx| tests.keep(&patient, window, cx));
+        });
+        save(cx);
+        assert!(file.exists());
+        update(&page, cx, |this, window, cx| {
+            assert!(this.message.problem().contains("The test is not"));
+            assert!(this.mode == Mode::Tests && this.changed(cx));
+            this.tests
+                .update(cx, |tests, cx| tests.fill("No name", "[]", window, cx));
+        });
+        save(cx);
+        update(&page, cx, |this, _, cx| {
+            assert!(!this.changed(cx));
+            assert_eq!(this.tests.read(cx).counts(), (1, 0));
+        });
+        let tests = std::fs::read_to_string(dir.path().join("tests/Names.json")).unwrap();
+        assert!(tests.contains("No name"));
     }
 
     #[gpui_kit::test]
