@@ -185,13 +185,7 @@ impl JobsPage {
     }
 
     fn run_row(&self, run: &Record, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let name = match &run.job {
-            Some(id) => match self.job(id) {
-                Some(job) => job.name.clone(),
-                None => "Removed job".into(),
-            },
-            None => "Not a saved job".into(),
-        };
+        let name = run.name.clone().unwrap_or_else(|| "Not a saved job".into());
         div()
             .v_flex()
             .gap_1()

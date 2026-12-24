@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -15,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Subscription, Window, div, px};
 
-use crate::jobs::thousands;
+use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::settings::make_private_dir;
 use crate::tables::{Format, PreviewWork, Rows, Work, table_made, types_in};
@@ -24,6 +25,7 @@ use crate::views::{Library, View};
 
 struct Preview {
     title: String,
+    started: Instant,
     table: Entity<TableState<Rows>>,
     /// While it is being made.
     running: Option<(Run, PreviewWork)>,
@@ -45,6 +47,8 @@ pub struct TablesPage {
     /// The names of the views whose tables are not wanted.
     left_out: BTreeSet<String>,
     running: Option<(Run, Work)>,
+    /// When the last run started.
+    started: Instant,
     /// The rows of each table the last run made.
     made: BTreeMap<String, u64>,
     message: Message,
@@ -80,6 +84,7 @@ impl TablesPage {
             default_out: String::new(),
             left_out: BTreeSet::new(),
             running: None,
+            started: Instant::now(),
             made: BTreeMap::new(),
             message: Message::None,
             lines: Vec::new(),
@@ -175,6 +180,7 @@ impl TablesPage {
             match started {
                 Ok((run, work, events)) => {
                     self.running = Some((run, work));
+                    self.started = Instant::now();
                     follow(events, cx, |this, event, _| this.on_event(event));
                     Message::Info("Making the tables…".into())
                 }
@@ -198,10 +204,13 @@ impl TablesPage {
                 };
                 self.message = match outcome {
                     Outcome::Succeeded => match work.finish() {
-                        Ok(()) => Message::Good(match self.made.len() {
-                            1 => "Made 1 table".into(),
-                            n => format!("Made {n} tables").into(),
-                        }),
+                        Ok(()) => {
+                            let took = precise_duration(self.started.elapsed());
+                            Message::Good(match self.made.len() {
+                                1 => format!("Made 1 table in {took}").into(),
+                                n => format!("Made {n} tables in {took}").into(),
+                            })
+                        }
                         Err(e) => {
                             Message::Problem(format!("Could not save the tables: {e}").into())
                         }
@@ -242,6 +251,7 @@ impl TablesPage {
         };
         self.preview = Some(Preview {
             title: view.title.clone(),
+            started: Instant::now(),
             table,
             running,
             message,
@@ -275,8 +285,9 @@ impl TablesPage {
                         let shown = rows.rows.len();
                         let first = if rows.more { "First " } else { "" };
                         let resources = work.resources;
+                        let took = precise_duration(preview.started.elapsed());
                         let text = format!(
-                            "{first}{shown} rows, from the first {resources} resources in the file"
+                            "{first}{shown} rows, from the first {resources} resources in the file, in {took}"
                         );
                         preview.table.update(cx, |table, cx| {
                             *table.delegate_mut() = rows;
@@ -300,11 +311,14 @@ impl TablesPage {
             .when(!self.lines.is_empty(), |this| {
                 this.child(output_lines("preview-line", &self.lines, cx))
             })
-            .child(
-                div().flex_1().min_h(px(0.)).child(
-                    DataTable::new(&preview.table).accessibility_label(preview.title.clone()),
-                ),
-            )
+            .child(div().flex_1().min_h(px(0.)).when(
+                matches!(preview.message, Message::Info(_)),
+                |this| {
+                    this.child(
+                        DataTable::new(&preview.table).accessibility_label(preview.title.clone()),
+                    )
+                },
+            ))
             .child(
                 div().h_flex().child(
                     Button::new("close-preview")

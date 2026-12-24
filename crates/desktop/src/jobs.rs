@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -86,6 +87,9 @@ pub struct Record {
     /// The saved job it was, if it was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// The job's name at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The server's name at the time.
     pub server: String,
     pub types: Vec<String>,
@@ -171,6 +175,17 @@ pub fn duration(seconds: u64) -> String {
     }
 }
 
+/// As `duration`, with smaller units for a short time.
+pub fn precise_duration(took: Duration) -> String {
+    if took < Duration::from_secs(1) {
+        format!("{} ms", took.as_millis())
+    } else if took < Duration::from_secs(10) {
+        format!("{:.1} s", took.as_secs_f64())
+    } else {
+        duration(took.as_secs())
+    }
+}
+
 /// `1234567` as `1,234,567`.
 pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
@@ -202,6 +217,7 @@ mod tests {
     fn run(job: &str, seconds: u64) -> Record {
         Record {
             job: Some(job.into()),
+            name: Some("Nightly".into()),
             server: "Clinic".into(),
             types: vec!["Patient".into()],
             out: "/data/raw".into(),
@@ -262,6 +278,9 @@ mod tests {
 
     #[test]
     fn numbers_are_written_for_people() {
+        assert_eq!(precise_duration(Duration::from_millis(42)), "42 ms");
+        assert_eq!(precise_duration(Duration::from_millis(1420)), "1.4 s");
+        assert_eq!(precise_duration(Duration::from_secs(75)), "1 min 15 s");
         assert_eq!(
             [0, 999, 1000, 1234567].map(thousands),
             ["0", "999", "1,000", "1,234,567"]

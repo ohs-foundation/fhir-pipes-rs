@@ -71,11 +71,12 @@ impl Page {
 /// The export that is running, for its record in the history.
 struct Started {
     export: Export,
-    job: Option<String>,
+    /// The id and name of the saved job it is, if it is one.
+    job: Option<(String, String)>,
     at: Timestamp,
     clock: Instant,
-    /// The last line of standard error, which says why a run failed.
-    last_error: Option<String>,
+    /// Why it failed, as far as its standard error has said.
+    problem: Option<String>,
 }
 
 pub struct ExportWindow {
@@ -358,13 +359,13 @@ impl ExportWindow {
             .and_then(|id| self.jobs.read(cx).job(id));
         let job = job
             .filter(|job| **job == job_of(&export, job.id.clone(), job.name.clone()))
-            .map(|job| job.id.clone());
+            .map(|job| (job.id.clone(), job.name.clone()));
         self.started = Some(Started {
             export,
             job,
             at: Timestamp::now(),
             clock: Instant::now(),
-            last_error: None,
+            problem: None,
         });
         self.status = Status::Running;
         self.lines.clear();
@@ -374,10 +375,8 @@ impl ExportWindow {
         match event {
             Event::Out(line) => self.lines.push(line.into()),
             Event::Err(line) => {
-                if let Some(started) = &mut self.started
-                    && !line.is_empty()
-                {
-                    started.last_error = Some(line.clone());
+                if let Some(started) = &mut self.started {
+                    note_problem(&mut started.problem, &line);
                 }
                 self.lines.push(line.into());
             }
@@ -398,8 +397,10 @@ impl ExportWindow {
         let Export {
             server, types, out, ..
         } = started.export;
+        let (job, name) = started.job.unzip();
         let record = Record {
-            job: started.job,
+            job,
+            name,
             server: server.name,
             types,
             counts: export::counts(&out, started.at),
@@ -407,7 +408,7 @@ impl ExportWindow {
             started: started.at,
             seconds,
             outcome: match &outcome {
-                Outcome::Failed(why) => Outcome::Failed(started.last_error.unwrap_or(why.clone())),
+                Outcome::Failed(why) => Outcome::Failed(started.problem.unwrap_or(why.clone())),
                 other => other.clone(),
             },
         };
@@ -477,6 +478,19 @@ fn names(store: &Store) -> Vec<SharedString> {
         .iter()
         .map(|s| s.name.clone().into())
         .collect()
+}
+
+/// How fhir-pipes begins the message it ends with.
+const ENDED_BY: &str = "fhir-pipes: ";
+
+/// Keeps the line of standard error that best says why a run failed: the
+/// first line of fhir-pipes' own message, else the last line.
+fn note_problem(problem: &mut Option<String>, line: &str) {
+    let ended = problem.as_ref().is_some_and(|p| p.starts_with(ENDED_BY));
+    if !line.trim().is_empty() && (!ended || line.starts_with(ENDED_BY)) {
+        // A server's answer can follow on the lines below, as JSON.
+        *problem = Some(line.trim_end_matches([' ', ':', '{']).to_string());
+    }
 }
 
 fn job_of(export: &Export, id: String, name: String) -> Job {
@@ -822,7 +836,13 @@ mod tests {
                 v.open_job(&job, window, cx);
                 assert_eq!(v.types.read(cx).value(), "Patient");
                 v.began(v.fields(cx).unwrap(), cx);
-                v.on_event(Event::Err("no such server".into()), cx);
+                for line in [
+                    "Patient: retrying",
+                    "fhir-pipes: HTTP 404: {",
+                    "  \"issue\"",
+                ] {
+                    v.on_event(Event::Err(line.into()), cx);
+                }
                 v.on_event(Event::Ended(Outcome::Failed("exit status: 2".into())), cx);
                 v.types.update(cx, |f, cx| f.set_value("Other", window, cx));
                 v.began(v.fields(cx).unwrap(), cx);
@@ -832,7 +852,10 @@ mod tests {
                     panic!("{:?}", jobs.runs())
                 };
                 assert_eq!(first.job.as_deref(), Some(id.as_str()));
-                assert_eq!(first.outcome, Outcome::Failed("no such server".into()));
+                assert_eq!(
+                    first.outcome,
+                    Outcome::Failed("fhir-pipes: HTTP 404".into())
+                );
                 assert_eq!((&second.job, second.server.as_str()), (&None, "Clinic"));
             })
             .unwrap();
