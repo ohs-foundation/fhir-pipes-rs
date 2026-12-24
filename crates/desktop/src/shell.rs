@@ -10,6 +10,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, di
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::omop_page::OmopPage;
+use crate::queries_page::QueriesPage;
 use crate::servers_page::{ServersChanged, ServersPage};
 use crate::settings_page::{OpenSettings, SettingsPage};
 use crate::sources_page::{MakeTables, SourcesPage};
@@ -34,6 +35,7 @@ enum Place {
     Exports,
     Jobs,
     Views,
+    Queries,
     Tables,
     Warehouses,
     Omop,
@@ -47,7 +49,13 @@ impl Place {
         ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
         (
             "Analysis",
-            &[Place::Views, Place::Tables, Place::Warehouses, Place::Omop],
+            &[
+                Place::Views,
+                Place::Queries,
+                Place::Tables,
+                Place::Warehouses,
+                Place::Omop,
+            ],
         ),
         ("Other systems", &[Place::Sources]),
         ("App", &[Place::Settings]),
@@ -59,6 +67,7 @@ impl Place {
             Place::Exports => "Exports",
             Place::Jobs => "Jobs",
             Place::Views => "Views",
+            Place::Queries => "Queries",
             Place::Tables => "Tables",
             Place::Warehouses => "Warehouses",
             Place::Omop => "OMOP",
@@ -74,6 +83,7 @@ pub struct Shell {
     exports: Entity<ExportPage>,
     jobs: Entity<JobsPage>,
     views: Entity<ViewsPage>,
+    queries: Entity<QueriesPage>,
     tables: Entity<TablesPage>,
     warehouses: Entity<WarehousesPage>,
     omop: Entity<OmopPage>,
@@ -133,7 +143,7 @@ impl Shell {
             },
         )
         .detach();
-        // The window closes once a view with edits is saved or given up.
+        // The window closes once a view or query with edits is saved or given up.
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             shell
@@ -158,6 +168,7 @@ impl Shell {
             exports,
             jobs,
             views,
+            queries: cx.new(|cx| QueriesPage::new(settings, cx)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
             omop: cx.new(|cx| OmopPage::new(settings, window, cx)),
@@ -168,14 +179,33 @@ impl Shell {
     }
 
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.views.update(cx, |views, cx| views.changed(cx)) {
-            return true;
+        // Asks about one after the other, and then closes.
+        if self.views.update(cx, |views, cx| views.changed(cx)) {
+            self.go(Place::Views, window, cx);
+            let shell = cx.weak_entity();
+            self.views.update(cx, |views, cx| {
+                let then = move |window: &mut Window, cx: &mut App| {
+                    let _ = shell.update(cx, |this, cx| this.close_queries(window, cx));
+                };
+                views.leave(then, window, cx)
+            });
+            return false;
         }
-        self.go(Place::Views, window, cx);
-        self.views.update(cx, |views, cx| {
-            views.leave(|window, _| window.remove_window(), window, cx)
+        if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
+            self.close_queries(window, cx);
+            return false;
+        }
+        true
+    }
+
+    /// Closes the window once no edit of a query would be lost by it.
+    fn close_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
+            self.go(Place::Queries, window, cx);
+        }
+        self.queries.update(cx, |queries, cx| {
+            queries.leave(|window, _| window.remove_window(), window, cx)
         });
-        false
     }
 
     fn servers_changed(
@@ -239,6 +269,7 @@ impl Shell {
         self.back_to_exports = false;
         match place {
             Place::Views => self.views.update(cx, |views, cx| views.shown(window, cx)),
+            Place::Queries => self.queries.update(cx, |queries, cx| queries.shown(cx)),
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             _ => {}
         }
@@ -251,6 +282,7 @@ impl Shell {
             Place::Exports => self.exports.clone().into_any_element(),
             Place::Jobs => self.jobs.clone().into_any_element(),
             Place::Views => self.views.clone().into_any_element(),
+            Place::Queries => self.queries.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Warehouses => self.warehouses.clone().into_any_element(),
             Place::Omop => self.omop.clone().into_any_element(),

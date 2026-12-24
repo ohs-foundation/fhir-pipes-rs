@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-use crate::process::Call;
+use crate::process::{self, Call};
 use crate::progress;
 use crate::settings;
 use crate::tables::{Rows, read_rows, types_in};
@@ -222,12 +222,17 @@ fn csv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// The duckdb program: the first on the PATH, else in the places it is
-/// installed to. An app that is opened from the Finder has a short PATH.
+/// The duckdb program: the one beside fhir-pipes, which comes with the app,
+/// else the first on the PATH, else in the places it is installed to. An app
+/// that is opened from the Finder has a short PATH.
 pub fn find_duckdb() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    std::env::split_paths(&path)
+    let fhir_pipes = process::program();
+    let beside = fhir_pipes.parent().map(Path::to_path_buf);
+    beside
+        .into_iter()
+        .chain(std::env::split_paths(&path))
         .chain([
             home.join(".local/bin"),
             home.join(".duckdb/cli/latest"),
@@ -371,7 +376,9 @@ impl Work {
     pub fn report(&self) -> Call {
         // Without the settings and statements of a person's own ~/.duckdbrc.
         let args = ["-init", "/dev/null", "-c", REPORT];
-        Call::new(args.map(Into::into).into(), Vec::new()).in_dir(self.partial.path())
+        // An agent mode, where there is one, changes what it prints.
+        let env = vec![("DUCKDB_AGENT_MODE", "0".to_string())];
+        Call::new(args.map(Into::into).into(), env).in_dir(self.partial.path())
     }
 
     pub fn last_error(&self) -> Option<String> {

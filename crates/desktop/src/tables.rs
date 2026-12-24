@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::process::Call;
+use crate::progress;
 use crate::views::View;
 
 /// A preview runs the view on this many of the file's first resources.
@@ -114,6 +115,7 @@ impl Work {
         if self.format == Format::Parquet {
             args.extend(["--output", "parquet", "--parquet-temporal", "native"].map(Into::into));
         }
+        args.extend(progress::args());
         Call::new(args, Vec::new())
     }
 

@@ -128,6 +128,26 @@ The fields in the builder come from `fhir-pipes views fields`. `src/fields.rs` m
 a tree and `src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking
 and running, on private temporary files that are deleted afterwards.
 
+## Queries
+
+A query is SQL over the tables of the views. They are those of an export, which the app
+makes of all the views that read what it has, or those of a warehouse. An export's are
+Parquet files in a private temporary folder, made again when the export or the views
+change and deleted when the app quits. They have the names `fhir-pipes refresh` gives
+them (`PatientNames` is `patient_names`), so a query works on both.
+
+Clicking a table or column puts its name in the query, and names are completed as they are
+typed. Run, or ⌘↩, shows the first 1,000 rows and how long the query took, or marks the
+mistake. "Export rows…" writes them all, up to a million, as CSV.
+
+Queries are saved in `queries` in the settings folder as [SQLQuery
+Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
+Views without a `url` cannot be named there, and the app says which they are.
+
+[`fhir-pipes query`](../../docs/query.md) runs the SQL with DuckDB. `src/queries.rs` makes
+the tables, runs it and reads and writes the files; `src/query_tables.rs` and
+`src/query_editor.rs` are the page.
+
 ## External sources
 
 An external source is a system whose data is turned into FHIR resources, and not a FHIR
@@ -186,7 +206,7 @@ The OMOP page converts an export, or files from this Mac, to
 package in [examples/omop](../../examples/omop). It writes one Parquet file per table,
 and shows the rows of each, the codes that have no concept, and what was left out.
 
-- It needs the `duckdb` program.
+- It needs the `duckdb` program: the one beside `fhir-pipes`, else one that is installed.
 - It needs a copy of the OHDSI vocabularies, which each person downloads from
   <https://athena.ohdsi.org>. They are not in the app or in this repository, as parts are
   licensed. The files can be compressed with `zstd` or `gzip`. The app keeps only the

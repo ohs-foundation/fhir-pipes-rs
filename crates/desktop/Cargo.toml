@@ -8,9 +8,12 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# tree-sitter: the colours of the JSON in the view editor.
-gpui-kit = { version = "1", features = ["tree-sitter"] }
+# tree-sitter: the colours of the JSON and SQL in the editors.
+gpui-kit = { version = "1", features = ["tree-sitter", "tree-sitter-sql"] }
 async-channel = "2"
+# The types of the editor's completions, which gpui-kit takes but does not export.
+anyhow = "1"
+lsp-types = "0.97"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 # preserve_order: a resource is shown with its fields in their own order.
