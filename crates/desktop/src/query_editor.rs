@@ -257,22 +257,30 @@ impl QueryEditor {
             cx.notify();
             return;
         }
-        self.start(SHOWN, cx, move |this, answer, cx| {
-            this.table.update(cx, |table, cx| {
-                *table.delegate_mut() = Grid::of_query(&answer);
-                table.clear_selection(cx);
-                table.refresh(cx);
-            });
-            this.shown = Some((text, answer));
-        });
+        self.start(
+            SHOWN,
+            cx,
+            std::convert::identity,
+            move |this, answer, cx| {
+                this.table.update(cx, |table, cx| {
+                    *table.delegate_mut() = Grid::of_query(&answer);
+                    table.clear_selection(cx);
+                    table.refresh(cx);
+                });
+                this.shown = Some((text, answer));
+            },
+        );
     }
 
-    /// Runs the text and gives what it answers to `then`.
-    fn start(
+    /// Runs the text and gives what it answers to `work`, then what that
+    /// makes of it to `then`. A million rows take a moment to read and write,
+    /// so all but `then` is done in the background.
+    fn start<T: Send + 'static>(
         &mut self,
         limit: usize,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+        work: impl FnOnce(Answer) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         let Some(folder) = self.tables.read(cx).folder().map(Path::to_path_buf) else {
             let wait = match self.tables.read(cx).making() {
@@ -289,9 +297,14 @@ impl QueryEditor {
         let text = self.text(cx);
         let folders = self.tables.read(cx).folders();
         self.ran_on = Some(folder);
-        let task = cx.spawn(async move |this, cx| {
+        let ran = text.clone();
+        let running = cx.background_spawn(async move {
             let program = process::program();
-            let running = queries::run(&program, &folders, &text, limit);
+            queries::run(&program, &folders, &ran, limit)
+                .await
+                .map(work)
+        });
+        let task = cx.spawn(async move |this, cx| {
             let answer = first(running, tick(this.clone(), cx.clone())).await;
             let _ = this.update(cx, |this, cx| {
                 this.running = None;
@@ -361,16 +374,19 @@ impl QueryEditor {
     }
 
     fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.start(EXPORTED, cx, move |this, answer, _| {
+        let save = move |answer: Answer| {
             let rows = counted(answer.rows.len() as u64, "row");
-            this.message = match queries::write_csv(&answer, &path) {
+            match queries::write_csv(&answer, &path) {
                 Ok(()) if answer.more => Message::Problem(
                     format!("Saved the first {rows}. The query has more, which were left out.")
                         .into(),
                 ),
                 Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
                 Err(why) => Message::Problem(why.into()),
-            };
+            }
+        };
+        self.start(EXPORTED, cx, save, |this, message, _| {
+            this.message = message
         });
     }
 

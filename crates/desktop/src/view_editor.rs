@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -106,6 +107,9 @@ struct Source {
 pub struct ViewEditor {
     settings: PathBuf,
     workbench: Result<Workbench, String>,
+    /// The exports it can be tried on, with a name for each.
+    exports: Rc<[(String, PathBuf)]>,
+    finding: Option<Task<()>>,
     origin: Origin,
     editor: Entity<EditorState>,
     /// The view's name in the text, as it was when that was last JSON.
@@ -200,6 +204,8 @@ impl ViewEditor {
         let mut this = ViewEditor {
             settings: settings.to_path_buf(),
             workbench: Workbench::read(settings),
+            exports: Rc::new([]),
+            finding: None,
             name: None,
             saved: match origin {
                 Origin::New(_) => String::new(),
@@ -235,8 +241,23 @@ impl ViewEditor {
                 this.remember(|saved| saved.data = Some(folder));
             }
         }
+        this.find_exports(cx);
         this.try_after(Duration::ZERO, cx);
         this
+    }
+
+    /// Looks for the exports. A folder can be on a disk that is slow to
+    /// answer, so not while the page is drawn.
+    fn find_exports(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let finding = cx.background_spawn(async move { exports(&settings) });
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let exports = finding.await;
+            let _ = this.update(cx, |this, cx| {
+                this.exports = exports.into();
+                cx.notify();
+            });
+        }));
     }
 
     /// Puts a view that was made elsewhere in the editor, as one edit that can
@@ -289,6 +310,7 @@ impl ViewEditor {
             self.take(text, window, cx);
         }
         self.reread_tests(cx);
+        self.find_exports(cx);
     }
 
     fn reread_tests(&self, cx: &mut Context<Self>) {
@@ -744,7 +766,7 @@ impl ViewEditor {
     /// The strip with what the view is tried on.
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let this = cx.entity();
-        let known = exports(&self.settings);
+        let known = self.exports.clone();
         let current = self.data().cloned();
         let label = match &current {
             None => "Choose an export".to_string(),
