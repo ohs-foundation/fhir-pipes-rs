@@ -32,7 +32,7 @@ To remove the sample, click **Remove** on the Start page. This also deletes tabl
 
 ![The Exports page](images/desktop-export.png)
 
-"Only what changed since the last export" gets less from the server the next time. "Only some dates, patients or a group" limits an export. **Save as job…** keeps the choices, to run them again from Jobs.
+"Only what changed since the last export" gets less from the server the next time. "Only some dates, patients or a group" limits an export. "Use a bulk export" asks the server for a Bulk Data `$export`: it writes files with the resources, and the app downloads those instead of searching. The server must be set up for it, and the page says what each type of server needs. With Medplum, a bulk export cannot be limited to patients or by "Updated before". **Save as job…** keeps the choices, to run them again from Jobs.
 
 ### From files
 
@@ -84,7 +84,7 @@ Queries and OMOP use [DuckDB](https://duckdb.org), which is inside the app.
 
 ## Warehouses
 
-A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL: all tables or only some, and replacing them each time or writing only what changed.
+A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL: all tables or only some, and replacing them each time or writing only what changed. "Use a bulk export" works as on the Exports page.
 
 ## OMOP
 

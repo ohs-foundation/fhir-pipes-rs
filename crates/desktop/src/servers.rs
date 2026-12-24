@@ -65,6 +65,23 @@ impl Kind {
         }
     }
 
+    /// What a Bulk Data `$export` needs from a server of this type, or `None`
+    /// when it has none.
+    pub fn bulk_export(self) -> Option<&'static str> {
+        match self {
+            Kind::Generic | Kind::Google => Some("The server must support it."),
+            Kind::Hapi => Some("HAPI FHIR needs hapi.fhir.bulk_export_enabled=true."),
+            Kind::HapiDatabase => None,
+            Kind::Medplum => {
+                Some("The AccessPolicy of the client must also allow reading AsyncJob and Binary.")
+            }
+            Kind::Aidbox => Some(
+                "Aidbox needs a storage provider: BOX_FHIR_BULK_STORAGE_PROVIDER is gcp, aws or \
+                 azure, with the account to use. It runs one export at a time.",
+            ),
+        }
+    }
+
     /// The ways to sign in that can be chosen; a type with one has no choice.
     pub fn sign_ins(self) -> &'static [SignIn] {
         match self {

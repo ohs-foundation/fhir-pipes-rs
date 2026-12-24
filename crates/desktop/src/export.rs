@@ -138,7 +138,7 @@ impl Filter {
 
     /// The types of `types` that cannot be exported with this filter, since
     /// their resources are not of a patient.
-    pub fn does_not_fit(&self, types: &[String]) -> Vec<String> {
+    fn does_not_fit(&self, types: &[String]) -> Vec<String> {
         if self.patients.is_empty() && self.group.is_none() {
             return Vec::new();
         }
@@ -194,6 +194,8 @@ pub struct Export {
     pub out: PathBuf,
     pub incremental: bool,
     pub filter: Filter,
+    /// Use a Bulk Data `$export` in place of searches.
+    pub bulk: bool,
 }
 
 impl Export {
@@ -227,7 +229,33 @@ impl Export {
             out: typed_folder(out),
             incremental,
             filter,
+            bulk: false,
         })
+    }
+
+    /// The export with a Bulk Data `$export`, or why its server cannot do it.
+    /// A HAPI database has none and is read as before.
+    pub fn in_bulk(self) -> Result<Export, &'static str> {
+        let filter = &self.filter;
+        if self.server.kind == Kind::Medplum
+            && (filter.until.is_some() || !filter.patients.is_empty())
+        {
+            return Err(
+                "In a bulk export, Medplum supports “Updated from” and a Group, but not \
+                        “Updated before” or patients.",
+            );
+        }
+        let bulk = self.server.kind.bulk_export().is_some();
+        Ok(Export { bulk, ..self })
+    }
+
+    /// The types that cannot be exported with the filter. In bulk, the server
+    /// decides which resources belong to a group, of any type.
+    pub fn misfits(&self) -> Vec<String> {
+        if self.bulk && self.filter.group.is_some() {
+            return Vec::new();
+        }
+        self.filter.does_not_fit(&self.types)
     }
 
     /// The command for this export, signing in with `secret`.
@@ -241,6 +269,9 @@ impl Export {
         args.push(self.out.clone().into());
         if self.incremental {
             args.push("--incremental".into());
+        }
+        if self.bulk {
+            args.push("--bulk".into());
         }
         args.extend(self.filter.args());
         args.extend(progress::args());
@@ -428,6 +459,25 @@ mod tests {
         for limited in [filter("", "p1", ""), filter("", "", "g1")] {
             assert_eq!(misfits(limited.unwrap()), "Organization Location");
         }
+    }
+
+    #[test]
+    fn a_bulk_export_is_asked_for_where_it_works() {
+        let of = |kind, since, until, patients, group| {
+            let server = Server { kind, ..server() };
+            let filter = Filter::from_fields(since, until, patients, group).unwrap_or_default();
+            let types = "Patient Location";
+            let export = Export::from_fields(Some(&server), types, "/x", false, filter).unwrap();
+            export.in_bulk()
+        };
+        let group = of(Kind::Medplum, "2026-01-01", "", "", "g1").unwrap();
+        assert!(group.misfits().is_empty());
+        assert!(arguments(&group.call(None)).contains(" --bulk "));
+        assert!(of(Kind::Medplum, "", "2026-01-01", "", "").is_err());
+        assert!(of(Kind::Medplum, "", "", "p1", "").is_err());
+        let patient = of(Kind::Hapi, "", "", "p1", "").unwrap();
+        assert_eq!(patient.misfits(), ["Location"]);
+        assert!(!of(Kind::HapiDatabase, "", "", "", "").unwrap().bulk);
     }
 
     /// fhir-pipes refuses the types that are not in its own list.
