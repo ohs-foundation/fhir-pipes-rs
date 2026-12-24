@@ -16,6 +16,7 @@ use crate::index::{Index, IndexRecord};
 use crate::profile::Profile;
 use crate::report::Report;
 use crate::snapshot::index::index_by_id;
+use crate::work;
 use crate::write::parquet::PartitionWriter;
 use crate::write::schema::{OutputRow, RowBatch, output_schema, output_schema_optional_geometry};
 
@@ -24,6 +25,11 @@ const STAGING_DIR: &str = ".locations.tmp";
 const BACKUP_DIR: &str = ".locations.bak";
 const MIN_PARTITION_ROWS: usize = 100;
 const PARENT_CACHE_MAX: usize = 256;
+/// The most rows, and text of theirs, read and parsed at a time.
+const BLOCK_ROWS: usize = 4096;
+const BLOCK_BYTES: usize = 64 << 20;
+/// Rows parsed as one piece of work.
+const PARSE_ROWS: usize = 64;
 const ROW_VANISHED_DETAIL: &str = "row indexed in pass one could not be rebuilt in pass two";
 
 #[derive(Debug)]
@@ -34,26 +40,6 @@ pub struct WrittenPartition {
     pub rows: usize,
     /// Rows written with null geometry (only with --keep-without-geometry).
     pub rows_without_geometry: usize,
-}
-
-/// Re-read and parse one record's line. Diagnostics were reported in pass
-/// one; this parses with a throwaway report so nothing is counted twice.
-/// `fhir_json` is built only `with_json`: a parent polygon needs just the
-/// geometry.
-fn load_location(
-    lines: &mut LineAccess,
-    rec: &IndexRecord,
-    profile: &Profile,
-    with_json: bool,
-) -> Result<Option<Location>> {
-    let text = lines.read_at(rec.offset, rec.len)?;
-    let value: serde_json::Value = serde_json::from_str(&text)?;
-    let mut silent = Report::default();
-    Ok(if with_json {
-        Location::parse_owned(value, profile, &mut silent)
-    } else {
-        Location::parse(&value, profile, &mut silent)
-    })
 }
 
 /// Bounded cache of parent polygons for the point-outside-parent check,
@@ -84,11 +70,11 @@ impl ParentCache {
             if self.polygons.len() >= PARENT_CACHE_MAX {
                 self.polygons.clear();
             }
-            let mut silent = Report::default();
-            let geom = load_location(lines, &records[idx as usize], profile, false)?
-                .and_then(|loc| geometry::build(&loc, &mut silent))
-                .filter(|g| g.kind == GeomKind::Polygon)
-                .map(|g| g.geometry);
+            let rec = &records[idx as usize];
+            let value: serde_json::Value =
+                serde_json::from_str(&lines.read_at(rec.offset, rec.len)?)?;
+            let geom = Location::parse(&value, profile, &mut Report::default())
+                .and_then(|loc| geometry::polygon(&loc));
             self.polygons.insert(idx, geom);
         }
         Ok(self.polygons.get(&idx).unwrap().as_ref())
@@ -185,6 +171,8 @@ fn write_partitions(
         output_schema(profile)
     };
     let groups = group_by_partition(records, order, keys);
+    let records: &[IndexRecord] = records;
+    let threads = work::default_threads();
     let mut source = RowSource {
         records,
         hierarchy,
@@ -236,25 +224,28 @@ fn write_partitions(
         let mut geometry_types: Vec<String> = Vec::new();
         let mut rows_without_geometry = 0usize;
 
-        for &i in idxs {
-            let i = i as usize;
-            let Some((loc, geom)) = source.location(i, report)? else {
-                continue;
-            };
-            let org = source.organization(i, report)?;
-            source.check(i, &loc, org.as_ref(), geom.as_ref(), report)?;
-            match &geom {
-                Some(geom) => {
-                    let type_name = crate::geometry::kind_name(&geom.geometry);
-                    if !geometry_types.iter().any(|t| t == type_name) {
-                        geometry_types.push(type_name.to_string());
+        for block in blocks(idxs, records) {
+            for (&i, location) in block.iter().zip(source.locations(block, threads)?) {
+                let i = i as usize;
+                let Some((loc, geom)) = location? else {
+                    report.add("row_vanished", &records[i].id, ROW_VANISHED_DETAIL);
+                    continue;
+                };
+                let org = source.organization(i, report)?;
+                source.check(i, &loc, org.as_ref(), geom.as_ref(), report)?;
+                match &geom {
+                    Some(geom) => {
+                        let type_name = crate::geometry::kind_name(&geom.geometry);
+                        if !geometry_types.iter().any(|t| t == type_name) {
+                            geometry_types.push(type_name.to_string());
+                        }
                     }
+                    None => rows_without_geometry += 1,
                 }
-                None => rows_without_geometry += 1,
-            }
-            batch.push(&source.row(i, loc, org, geom));
-            if batch.rows >= row_group_size {
-                writer.write(&mut batch)?;
+                batch.push(&source.row(i, loc, org, geom));
+                if batch.rows >= row_group_size {
+                    writer.write(&mut batch)?;
+                }
             }
         }
         writer.write(&mut batch)?;
@@ -299,6 +290,30 @@ fn group_by_partition(
     groups
 }
 
+/// `idxs` in runs of at most BLOCK_ROWS rows, each ending at the row whose
+/// line takes it to BLOCK_BYTES: how much is read and parsed at a time.
+fn blocks<'a>(idxs: &'a [u32], records: &[IndexRecord]) -> impl Iterator<Item = &'a [u32]> {
+    let mut rest = idxs;
+    std::iter::from_fn(move || {
+        let mut bytes = 0;
+        let n = rest
+            .iter()
+            .take(BLOCK_ROWS)
+            .take_while(|&&i| {
+                let more = bytes < BLOCK_BYTES;
+                bytes += records[i as usize].len;
+                more
+            })
+            .count();
+        let (block, after) = rest.split_at(n);
+        rest = after;
+        (n > 0).then_some(block)
+    })
+}
+
+/// A Location read again, and its geometry when pass one gave it one.
+type Located = (Location, Option<GeometryResult>);
+
 /// What pass two builds rows from: the index, the snapshot's lines, and its
 /// Organizations when it has them.
 struct RowSource<'a> {
@@ -318,37 +333,51 @@ struct Organizations {
 }
 
 impl RowSource<'_> {
-    /// Record `i`'s Location and geometry, read again, or `None` after
-    /// reporting a row that pass one indexed but that cannot be rebuilt.
-    fn location(
+    /// The Location and geometry of each record of `block`, in order: the
+    /// lines read here, one after another, and parsed on up to `threads`
+    /// threads.
+    fn locations(
         &mut self,
-        i: usize,
-        report: &mut Report,
-    ) -> Result<Option<(Location, Option<GeometryResult>)>> {
-        let rec = &self.records[i];
-        let Some(loc) = load_location(&mut self.lines, rec, self.profile, true)? else {
-            report.add("row_vanished", &rec.id, ROW_VANISHED_DETAIL);
+        block: &[u32],
+        threads: usize,
+    ) -> Result<impl Iterator<Item = Result<Option<Located>>> + use<>> {
+        let mut texts = Vec::with_capacity(block.len());
+        for &i in block {
+            let rec = &self.records[i as usize];
+            texts.push((i as usize, self.lines.read_at(rec.offset, rec.len)?));
+        }
+        let parts: Vec<&[(usize, String)]> = texts.chunks(PARSE_ROWS).collect();
+        let source = &*self;
+        let parsed = work::parallel(&parts, threads, |part| {
+            part.iter()
+                .map(|(i, text)| source.location(*i, text))
+                .collect::<Vec<_>>()
+        });
+        Ok(parsed.into_iter().flatten())
+    }
+
+    /// Record `i`'s Location and geometry from its line, or `None` for a
+    /// row that pass one indexed but that cannot be rebuilt. Diagnostics
+    /// were reported in pass one; this parses with a throwaway report so
+    /// nothing is counted twice.
+    fn location(&self, i: usize, text: &str) -> Result<Option<Located>> {
+        let mut silent = Report::default();
+        let Some(loc) =
+            Location::parse_owned(serde_json::from_str(text)?, self.profile, &mut silent)
+        else {
             return Ok(None);
         };
         // Pass one kept a row without geometry only when asked to
         // (--keep-without-geometry); a row it gave geometry must still
         // have it.
-        let geom = match rec.geometry {
+        let geom = match self.records[i].geometry {
             None => None,
-            Some(_) => {
-                let mut silent = Report::default();
-                let Some(geom) = geometry::build(&loc, &mut silent) else {
-                    report.add("row_vanished", &rec.id, ROW_VANISHED_DETAIL);
-                    return Ok(None);
-                };
-                Some(geom)
-            }
+            Some(_) => match geometry::build(&loc, &mut silent) {
+                None => return Ok(None),
+                geom => geom,
+            },
         };
-        if self.hierarchy.get(i).is_none() {
-            report.add("row_vanished", &rec.id, ROW_VANISHED_DETAIL);
-            return Ok(None);
-        }
-        Ok(Some((loc, geom)))
+        Ok(self.hierarchy.get(i).map(|_| (loc, geom)))
     }
 
     /// The Organization record `i`'s Location names as its
@@ -529,6 +558,33 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn blocks_cover_every_row_within_the_limits() {
+        let rec = |len| IndexRecord {
+            len,
+            ..Default::default()
+        };
+        let lens = |records: &[IndexRecord]| -> Vec<usize> {
+            let idxs: Vec<u32> = (0..records.len() as u32).collect();
+            let blocks: Vec<&[u32]> = blocks(&idxs, records).collect();
+            assert_eq!(blocks.concat(), idxs);
+            blocks.iter().map(|b| b.len()).collect()
+        };
+        let small: Vec<IndexRecord> = (0..BLOCK_ROWS + 1).map(|_| rec(10)).collect();
+        assert_eq!(lens(&small), [BLOCK_ROWS, 1]);
+        // A block ends at the row that takes it to the byte limit, and a row
+        // over the limit by itself still gets one.
+        let large = [
+            rec(BLOCK_BYTES - 1),
+            rec(1),
+            rec(BLOCK_BYTES * 2),
+            rec(5),
+            rec(5),
+        ];
+        assert_eq!(lens(&large), [2, 1, 2]);
+        assert!(lens(&[]).is_empty());
     }
 
     #[test]
