@@ -1,6 +1,6 @@
 name: desktop
 # The desktop app (crates/desktop) is a workspace of its own, for macOS only,
-# so ci.yml does not build it. This tests it and builds "FHIR Pipes.app" with
+# so ci.yml does not build it. This tests it and builds "FHIR Pipes Studio.app" with
 # fhir-pipes inside. The app is kept as an artifact of the run; it is not
 # signed for other Macs and no release has it (crates/desktop/macos/README.md).
 on:
@@ -63,6 +63,6 @@ jobs:
       - run: crates/desktop/macos/bundle.sh --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: FHIR-Pipes-${{ matrix.target }}
+          name: FHIR-Pipes-Studio-${{ matrix.target }}
           path: crates/desktop/target/macos/*.zip
           if-no-files-found: error
