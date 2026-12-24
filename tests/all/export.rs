@@ -1121,8 +1121,89 @@ fn a_large_type_on_a_server_that_cannot_sort_is_paged_as_one_stream() {
     assert_eq!(ids, ["a", "b", "c"]);
 }
 
-/// SIGTERM while a page is awaited: the pages already written are removed
-/// (they can be patient data), and the files of an earlier run stay.
+/// SIGTERM to an export, and what it says as it ends, which must not take as
+/// long as the server does.
+#[cfg(unix)]
+fn stopped(mut child: std::process::Child) -> std::process::Output {
+    // SAFETY: kill(2) on a child this test started and has not reaped.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    let asked = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if asked.elapsed().as_secs() >= 15 {
+            let _ = child.kill();
+            panic!("the export waits for the server");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// SIGTERM while the token endpoint has the request and does not answer.
+#[test]
+#[cfg(unix)]
+fn a_stop_ends_the_wait_for_a_token() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let token_url = format!("http://{}/token", silent.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let child = fhir_pipes()
+        .args(["export", "--server", "http://127.0.0.1:9/fhir"])
+        .args(["--type", "Patient", "--client-id", "me"])
+        .args(["--token-url", &token_url, "--out"])
+        .arg(dir.path().join("raw"))
+        .env("FHIR_PIPES_CLIENT_SECRET", "shh")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _asked = silent.accept().unwrap();
+    let output = stopped(child);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("stopped by signal"), "{err}");
+}
+
+/// SIGTERM while a filtered bulk export's status is awaited: the server is
+/// still told to cancel the export, and not waited for when it is silent.
+#[test]
+#[cfg(unix)]
+fn a_stop_ends_the_wait_for_a_bulk_status_and_cancels_the_export() {
+    use std::io::Read as _;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let status_url = format!("http://{}/status", silent.local_addr().unwrap());
+    let server = Server::run();
+    server.expect(
+        Expectation::matching(request::path(matches("export$")))
+            .respond_with(status_code(202).append_header("Content-Location", status_url)),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let child = fhir_pipes()
+        .args(["export", "--bulk", "--server", &server.url_str("/fhir")])
+        .args(["--type", "Patient", "--since", "2026-01-01", "--out"])
+        .arg(dir.path().join("raw"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _polled = silent.accept().unwrap();
+    let cancelled = std::thread::spawn(move || {
+        let (mut request, _) = silent.accept().unwrap();
+        let mut start = [0; 14];
+        request.read_exact(&mut start).unwrap();
+        // Held open, unanswered, until the export has ended.
+        (start, request)
+    });
+    let output = stopped(child);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("stopped by signal"), "{err}");
+    assert_eq!(&cancelled.join().unwrap().0, b"DELETE /status");
+}
+
+/// SIGTERM while a page is awaited: the run ends without waiting for the
+/// page, the pages already written are removed (they can be patient data),
+/// and the files of an earlier run stay.
 #[test]
 #[cfg(unix)]
 fn a_stopped_export_leaves_no_partial_file() {
@@ -1143,7 +1224,7 @@ fn a_stopped_export_leaves_no_partial_file() {
         Expectation::matching(request::query(url_decoded(contains(("page", "2")))))
             .times(0..)
             .respond_with(delay_and_then(
-                std::time::Duration::from_secs(3),
+                std::time::Duration::from_secs(30),
                 status_code(200).body(bundle(
                     vec![report("b")],
                     Some(format!("{base}/MeasureReport?_count=1000&page=3")),
@@ -1155,7 +1236,7 @@ fn a_stopped_export_leaves_no_partial_file() {
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join("MeasureReport.ndjson"), "{\"id\":\"earlier\"}\n").unwrap();
     // --concurrency 1: no count request between the pages.
-    let mut child = fhir_pipes()
+    let child = fhir_pipes()
         .args(["export", "--concurrency", "1", "--server", &base])
         .args(["--type", "MeasureReport", "--out"])
         .arg(&out)
@@ -1170,20 +1251,7 @@ fn a_stopped_export_leaves_no_partial_file() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
-    // SAFETY: kill(2) on a child this test started and has not reaped.
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-    }
-    let output = loop {
-        if child.try_wait().unwrap().is_some() {
-            break child.wait_with_output().unwrap();
-        }
-        if started.elapsed().as_secs() >= 40 {
-            let _ = child.kill();
-            panic!("the export is still running");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
+    let output = stopped(child);
     let err = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(err.contains("stopped by signal"), "{err}");

@@ -304,6 +304,8 @@ pub fn wait(client: &FhirClient, status_url: &str, deadline: Instant) -> Result<
             Ok(got) => got,
             Err(_) if Instant::now() >= deadline => return Ok(Polled::TimedOut),
             Err(e) => {
+                // A stop ends the request: say so, not the failure.
+                crate::stop::check()?;
                 return Err(PipesError::Environment(format!(
                     "polling {status_url}: {e}"
                 )));
@@ -426,10 +428,15 @@ pub fn read_references_from(m: &mut Manifest, server: &str) {
     m.requires_access_token = true;
 }
 
+/// How long a stopped run waits for the server to cancel its export.
+const STOPPED_DELETE: Duration = Duration::from_secs(5);
+
 /// DELETE the status URL: cancels a running export, or tells the server it
-/// may remove a finished one's files.
+/// may remove a finished one's files. After a stop, a server that does not
+/// answer is given STOPPED_DELETE.
 pub fn delete(client: &FhirClient, status_url: &str) -> std::result::Result<(), String> {
-    match client.exchange(Method::DELETE, status_url) {
+    let deadline = crate::stop::requested().then(|| Instant::now() + STOPPED_DELETE);
+    match client.exchange_by(Method::DELETE, status_url, deadline) {
         Ok(got) if (200..300).contains(&got.status) => Ok(()),
         Ok(got) => Err(format!("HTTP {}", got.status)),
         Err(e) => Err(e.to_string()),
