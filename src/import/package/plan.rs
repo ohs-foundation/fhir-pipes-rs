@@ -112,6 +112,8 @@ impl Package {
         }
         let libraries_dir = dir.join("libraries");
         let built = if libraries_dir.is_dir() {
+            // Libraries that are JSON already, as a guide publishes them.
+            sources.push("libraries".to_string());
             crate::library::source::build_all(&libraries_dir)?
         } else {
             Vec::new()
@@ -297,7 +299,7 @@ impl Package {
             }
         }
         for p in &self.parameters {
-            if !read.contains(&p.name) {
+            if !read.contains(&p.name) && !self.maps.json_reads(&p.name) {
                 warnings.push(format!(
                     "parameter {} in {}: nothing reads it; no map or view has %{} and no \
                      Library declares it",

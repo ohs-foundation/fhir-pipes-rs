@@ -10,7 +10,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, Entity, EventEmitter, SharedString, Window, div, px};
+use gpui_kit::{Context, Div, Entity, EventEmitter, SharedString, Task, Window, div, px};
 use jiff::Timestamp;
 
 use crate::conversions::{self, About, Which};
@@ -87,6 +87,8 @@ pub struct SourcePage {
     /// The folder of the import that finished last while the page was open.
     imported: Option<PathBuf>,
     output: Output,
+    /// The conversions of linked guides are being read.
+    _reading: Task<()>,
 }
 
 impl EventEmitter<Ask> for SourcePage {}
@@ -127,8 +129,17 @@ impl SourcePage {
             message: Message::None,
             imported: None,
             output: Output::new(cx),
+            _reading: Task::ready(()),
         };
         this.look(cx);
+        // A guide may have been linked since they were last read.
+        let settings = this.settings.clone();
+        this._reading = cx.spawn(async move |this, cx| {
+            let program = process::program();
+            if conversions::read_guides(&program, &settings).await.0 {
+                let _ = this.update(cx, |this, cx| this.look(cx));
+            }
+        });
         this
     }
 
@@ -383,7 +394,7 @@ impl SourcePage {
             Some(why) => why.clone(),
             None => about.title.clone(),
         });
-        let label = current.as_ref().map_or("Choose…".into(), Which::name);
+        let label = current.as_ref().map_or("Choose…".into(), Which::label);
         let (this, checked) = (cx.entity(), current.clone());
         let choose = Button::new("choose-conversion")
             .label(label)
@@ -393,7 +404,7 @@ impl SourcePage {
                 known.iter().fold(menu, |menu, which| {
                     let (this, chosen) = (this.clone(), which.clone());
                     menu.item(
-                        PopupMenuItem::new(which.name())
+                        PopupMenuItem::new(which.label())
                             .checked(checked.as_ref() == Some(which))
                             .on_click(move |_, _, cx| {
                                 let which = chosen.clone();

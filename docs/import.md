@@ -854,6 +854,69 @@ A case can set parameter values in `tests/<case>/parameters.toml`, and
 `expected/` folder instead of comparing, replacing the `*.ndjson` files
 there; check the change before committing it.
 
+## Packages in an implementation guide
+
+An implementation guide can publish import packages. `import unpack` lists
+those in a guide, and with `--out` writes each as a folder of its name, which
+the other commands take as `--package`:
+
+```sh
+fhir-pipes import unpack --guide https://example.org/ig/package.tgz
+fhir-pipes import unpack --guide https://example.org/ig/package.tgz --out packages/
+fhir-pipes import run    --package packages/my-import --in records/ --out fhir/
+```
+
+`--guide` is the guide's `package.tgz` (a path or an https URL), a folder it
+was unpacked in, or `name#version` in the FHIR package cache.
+
+FHIR Pipes Studio lists the import packages of the guides that are linked in
+it, under Conversions.
+
+### What a guide's author includes
+
+There are two ways. A guide can use both.
+
+**One Library with the whole package.** Write the package as a folder, test
+it, and make a Library of it:
+
+```sh
+fhir-pipes import test --package my-import
+fhir-pipes import pack --package my-import \
+  --url https://example.org/Library/my-import --out input/resources/Library-my-import.json
+```
+
+Every file of the package is an attachment of the Library, with its path in
+the folder as the `title`: `import.toml`, `maps/Visit.map`,
+`tests/one/in/Visit.ndjson`. `import unpack` gives back the same files, with
+the tests. Run `pack` again after a change. The records in `tests/` are
+published too, so they must be made up.
+
+**The parts as resources of their own**, which the guide's pages then show:
+
+| Resource | What it needs |
+|---|---|
+| StructureDefinition | `kind` `logical` and a snapshot: one for each record type |
+| StructureMap | A first group whose source is the logical model |
+| ConceptMap | A URL that the map names in `translate` |
+| ViewDefinition | A `name` or `url`. It can be in a Binary |
+| Library | The SQLQuery or SQLView profile, as `libraries build` writes them |
+
+For a guide in which each record type goes through one map, that is all. Its
+package is named after the guide, and its maps are those that read a logical
+model of the guide, with what they use.
+
+A package with steps, parameters or a name of its own also needs its
+`import.toml`: a Library with that file as an attachment, `title`
+`import.toml` and `contentType` `application/toml`. The parts are those its
+steps name, and what these use. With no steps, they are the ones in
+`relatedArtifact` (`type` `composed-of`, `resource` the URL of each map), or
+else the maps that no other package of the guide uses.
+
+A `let` constant of a map is `const` in StructureMap, which FHIR R4 does not
+have, so a tool that builds an R4 guide may leave it out. Attach a map with
+constants as its text instead, `title` `maps/NAME.map`. A part that is
+attached is used in place of a resource with the same name or URL.
+
 ## Limits
 
 - Maps are read as FHIR R4.

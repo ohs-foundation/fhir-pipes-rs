@@ -1,5 +1,5 @@
 // ABOUTME: Conversions: the import packages that turn another system's records into FHIR resources, and what checks them.
-// ABOUTME: Some are in the app. The person's own are in the settings folder, or in folders that were added.
+// ABOUTME: Some are in the app or in a linked guide. The person's own are in the settings folder, or in folders that were added.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::guides;
 use crate::process::{Call, Outcome};
 use crate::settings::{self, make_private_dir};
 use crate::sources::path_option;
@@ -32,6 +33,9 @@ const SHOWN: u64 = 2_000_000;
 pub enum Which {
     /// One in the app, by its name.
     Included(String),
+    /// One of a linked guide, in the folder it was written to. The folder
+    /// is the same for every version of the guide.
+    Guide(PathBuf),
     Folder(PathBuf),
 }
 
@@ -40,12 +44,30 @@ impl Which {
     pub fn name(&self) -> String {
         match self {
             Which::Included(name) => name.clone(),
-            Which::Folder(folder) => file_name(folder),
+            Which::Guide(folder) | Which::Folder(folder) => file_name(folder),
         }
     }
 
-    pub fn is_included(&self) -> bool {
-        matches!(self, Which::Included(_))
+    /// Its name where there is no badge that says it is from a guide.
+    pub fn label(&self) -> String {
+        match (self, self.from()) {
+            (Which::Guide(_), Some(guide)) => format!("{} ({guide})", self.name()),
+            _ => self.name(),
+        }
+    }
+
+    /// Whether only a copy of it can be changed.
+    pub fn is_fixed(&self) -> bool {
+        !matches!(self, Which::Folder(_))
+    }
+
+    /// Where one that is not the person's own is from.
+    pub fn from(&self) -> Option<String> {
+        match self {
+            Which::Included(_) => Some("Included".into()),
+            Which::Guide(folder) => folder.parent().map(file_name),
+            Which::Folder(_) => None,
+        }
     }
 
     /// The files of one that is in the app.
@@ -63,7 +85,7 @@ impl Which {
                 let files = Which::included(name)?;
                 Ok(files.iter().map(|(path, _)| path.to_string()).collect())
             }
-            Which::Folder(folder) => {
+            Which::Guide(folder) | Which::Folder(folder) => {
                 let failed = |e| format!("Could not read {}: {e}", folder.display());
                 let mut files = Vec::new();
                 for entry in std::fs::read_dir(folder).map_err(failed)?.flatten() {
@@ -90,7 +112,7 @@ impl Which {
                 let gone = || format!("{name} has no {path}.");
                 found.map(|(_, text)| text.to_string()).ok_or_else(gone)
             }
-            Which::Folder(folder) => {
+            Which::Guide(folder) | Which::Folder(folder) => {
                 let file = folder.join(path);
                 let failed = |e| format!("Could not read {path}: {e}");
                 if std::fs::metadata(&file).map_err(failed)?.len() > SHOWN {
@@ -104,7 +126,7 @@ impl Which {
     /// Writes one file of a folder.
     pub fn write(&self, path: &str, text: &str) -> Result<(), String> {
         let Which::Folder(folder) = self else {
-            return Err("A conversion in the app cannot be changed.".into());
+            return Err("Only a copy of this conversion can be changed.".into());
         };
         replace_file(&folder.join(path), text).map_err(|e| format!("Could not save {path}: {e}"))
     }
@@ -124,7 +146,7 @@ impl Which {
                     std::fs::write(place, text).map_err(failed)?;
                 }
             }
-            Which::Folder(folder) => {
+            Which::Guide(folder) | Which::Folder(folder) => {
                 for path in self.files()? {
                     let place = place(&path).map_err(failed)?;
                     std::fs::copy(folder.join(&path), place).map_err(failed)?;
@@ -144,12 +166,12 @@ impl Which {
                 Ok(folder)
             }
             // Else the command names each part that is missing.
-            Which::Folder(folder) if !folder.is_dir() => Err(format!(
+            Which::Guide(folder) | Which::Folder(folder) if !folder.is_dir() => Err(format!(
                 "The conversion {} is not there any more: {}",
                 self.name(),
                 folder.display()
             )),
-            Which::Folder(folder) => Ok(folder.clone()),
+            Which::Guide(folder) | Which::Folder(folder) => Ok(folder.clone()),
         }
     }
 
@@ -284,21 +306,101 @@ fn added_file(settings: &Path) -> PathBuf {
     settings.join("conversions.json")
 }
 
-/// Those in the app, then the person's own by name, then the added folders.
-pub fn all(settings: &Path) -> Result<Vec<Which>, String> {
-    let added: Added = settings::read(&added_file(settings))?;
-    let mut own: Vec<PathBuf> = std::fs::read_dir(own_folder(settings))
-        .into_iter()
-        .flatten()
-        .flatten()
+/// The conversions of linked guides, in a folder for each guide. They are
+/// written from the guide's own folder, and again when that changes.
+fn guides_folder(settings: &Path) -> PathBuf {
+    settings.join("guide-conversions")
+}
+
+/// The file that has the guide's own folder.
+const UNPACKED: &str = ".from";
+
+/// The folders in `folder`, by name, without hidden ones.
+fn folders_in(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut folders: Vec<PathBuf> = entries
         .map(|entry| entry.path())
         .filter(|path| path.is_dir() && !file_name(path).starts_with('.'))
         .collect();
-    own.sort();
+    folders.sort();
+    folders
+}
+
+/// Writes the conversions of each linked guide that is new or has changed,
+/// and removes those of a guide that is no longer linked. Whether anything
+/// changed, and why a guide could not be read.
+pub async fn read_guides(program: &Path, settings: &Path) -> (bool, Vec<String>) {
+    let (linked, _) = guides::linked(settings);
+    let all = guides_folder(settings);
+    let (mut changed, mut problems) = (false, Vec::new());
+    for folder in folders_in(&all) {
+        if !linked.iter().any(|guide| guide.name == file_name(&folder)) {
+            changed |= std::fs::remove_dir_all(&folder).is_ok();
+        }
+    }
+    for guide in linked {
+        let from = guide.folder(settings);
+        let place = all.join(&guide.name);
+        if is_from(&place, &from) {
+            continue;
+        }
+        match read_guide(program, &from, &all, &place).await {
+            Ok(()) => changed = true,
+            Err(why) => problems.push(format!(
+                "Could not read the conversions of {}: {why}",
+                guide.title
+            )),
+        }
+    }
+    (changed, problems)
+}
+
+/// Whether what is in `place` was written from the folder `from`.
+fn is_from(place: &Path, from: &Path) -> bool {
+    let written = std::fs::read_to_string(place.join(UNPACKED));
+    written.is_ok_and(|written| Path::new(&written) == from)
+}
+
+async fn read_guide(program: &Path, from: &Path, all: &Path, place: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| e.to_string();
+    make_private_dir(all).map_err(failed)?;
+    let new = tempfile::Builder::new().prefix(".new-").tempdir_in(all);
+    let new = std::sync::Arc::new(new.map_err(failed)?);
+    let args = vec![
+        "import".into(),
+        "unpack".into(),
+        path_option("--guide", from),
+        path_option("--out", new.path()),
+    ];
+    let ended = end(start(program, Call::new(args, Vec::new()).keeping(&new))?).await;
+    if ended.outcome != Outcome::Succeeded {
+        return Err(ended.why());
+    }
+    std::fs::write(new.path().join(UNPACKED), from.display().to_string()).map_err(failed)?;
+    if place.exists() {
+        std::fs::remove_dir_all(place).map_err(failed)?;
+    }
+    std::fs::rename(new.path(), place).or_else(|e| match is_from(place, from) {
+        // Another page was reading it too.
+        true => Ok(()),
+        false => Err(failed(e)),
+    })
+}
+
+/// Those in the app, then those of linked guides, then the person's own by
+/// name, then the added folders.
+pub fn all(settings: &Path) -> Result<Vec<Which>, String> {
+    let added: Added = settings::read(&added_file(settings))?;
     let included = INCLUDED.iter();
     let included = included.map(|(name, _)| Which::Included(name.to_string()));
+    let guides = folders_in(&guides_folder(settings));
+    let guides = guides.iter().flat_map(|guide| folders_in(guide));
+    let own = folders_in(&own_folder(settings));
     let folders = own.into_iter().chain(added.folders);
-    Ok(included.chain(folders.map(Which::Folder)).collect())
+    Ok(included
+        .chain(guides.map(Which::Guide))
+        .chain(folders.map(Which::Folder))
+        .collect())
 }
 
 /// Whether it is a folder that was added, and not one the app keeps.
@@ -630,5 +732,53 @@ exit 1"#,
                 ),
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_linked_guides_conversions_are_listed(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings");
+        let link = |version: &str| {
+            let from = guides::tests::guide(dir.path(), version, &[]);
+            let guide = guides::Guide::fetch(&settings, &from).unwrap();
+            guide.save(&settings).unwrap();
+            guide
+        };
+        let program = script(
+            dir.path(),
+            r#"to="${4#--out=}/visits"; mkdir -p "$to/maps"
+grep -o '"version":"[^"]*"' "${3#--guide=}/package.json" > "$to/README.md""#,
+        );
+        let listed = || {
+            let all = all(&settings).unwrap();
+            let guides = all.into_iter().filter(|w| matches!(w, Which::Guide(_)));
+            guides.collect::<Vec<_>>()
+        };
+        link("1.0.0");
+        assert_eq!(read_guides(&program, &settings).await, (true, vec![]));
+        assert_eq!(read_guides(&program, &settings).await, (false, vec![]));
+        let first = listed();
+        assert_eq!(first[0].name(), "visits");
+        assert_eq!(first[0].label(), "visits (org.example.guide)");
+        assert!(first[0].is_fixed() && !is_added(&settings, &first[0]));
+        assert!(first[0].read("README.md").unwrap().contains("1.0.0"));
+
+        // A source that uses it uses the newer one.
+        link("2.0.0");
+        assert_eq!(read_guides(&program, &settings).await, (true, vec![]));
+        assert_eq!(listed(), first);
+        assert!(first[0].read("README.md").unwrap().contains("2.0.0"));
+
+        // One that cannot be read leaves the earlier one.
+        link("3.0.0");
+        let broken = script(dir.path(), "echo 'fhir-pipes: broken' >&2; exit 2");
+        let (changed, problems) = read_guides(&broken, &settings).await;
+        assert!(!changed && problems[0].contains("broken"), "{problems:?}");
+        assert_eq!(listed(), first);
+
+        guides::unlink(&settings, "org.example.guide").unwrap();
+        assert_eq!(read_guides(&broken, &settings).await, (true, vec![]));
+        assert!(listed().is_empty());
     }
 }

@@ -16,9 +16,11 @@
 //! - `run`: the steps run in a work folder;
 //! - `tables`: views and Libraries over Parquet in duckdb, and the data tests;
 //! - `compare`: a run's output against a test case's expected files;
+//! - `guide`: packages in the npm package of an implementation guide;
 //! - `previous`: a run's output against an earlier run's (`--previous`).
 
 mod compare;
+mod guide;
 mod manifest;
 mod parameters;
 mod plan;
@@ -34,6 +36,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 
 use crate::error::{Findings, usage};
+pub use guide::{PackArgs, UnpackArgs, pack, unpack};
 use parameters::Given;
 use plan::{Package, Plan};
 use previous::{Ignores, Previous};

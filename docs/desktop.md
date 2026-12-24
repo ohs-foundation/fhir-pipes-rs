@@ -48,7 +48,7 @@ In **External sources**, click **Add other system…** and give it a name. Choos
 
 ### Change how records become FHIR
 
-**Conversions** lists the ones that are included, with every file they are made of: maps, code tables, SQL and tests. To change one, open it and click **Edit a copy**. **Check** looks for mistakes, and **Run tests** converts the test records and compares the results with the expected ones. Then choose your copy on the external source's page. **Add folder…** lists a conversion that you have on this Mac. [import.md](import.md) describes the files.
+**Conversions** lists the ones that are included, with every file they are made of: maps, code tables, SQL and tests. To change one, open it and click **Edit a copy**. **Check** looks for mistakes, and **Run tests** converts the test records and compares the results with the expected ones. Then choose your copy on the external source's page. **Add folder…** lists a conversion that you have on this Mac. The conversions of a guide that you linked under **Views** are listed too, with the guide's name; [import.md](import.md#what-a-guides-author-includes) says what the guide must have. [import.md](import.md) describes the files.
 
 ## Copy to another server
 
