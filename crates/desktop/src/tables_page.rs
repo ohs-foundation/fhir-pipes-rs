@@ -16,6 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Window, div, px};
 
+use crate::files_form::{self, FilesForm};
 use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::tables::{Format, PreviewWork, Rows, Work, table_made, types_in};
@@ -56,6 +57,8 @@ pub struct TablesPage {
     message: Message,
     lines: Vec<SharedString>,
     preview: Option<Preview>,
+    /// Shown in place of the tables while files are opened.
+    files: Option<Entity<FilesForm>>,
     _input_changed: Subscription,
 }
 
@@ -98,7 +101,27 @@ impl TablesPage {
             message: Message::None,
             lines: Vec::new(),
             preview: None,
+            files: None,
         }
+    }
+
+    /// Opens the form that makes an export's folder of files on this Mac.
+    fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| FilesForm::new(window, cx));
+        cx.subscribe_in(
+            &form,
+            window,
+            |this, _, done: &files_form::Done, window, cx| {
+                this.files = None;
+                if let files_form::Done::Opened(folder) = done {
+                    this.use_export(folder, window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.files = Some(form);
+        cx.notify();
     }
 
     /// Takes the tables from the export in `dir`.
@@ -474,6 +497,12 @@ impl TablesPage {
                         .on_click(move |_, _, cx| cx.open_with_system(&out)),
                 )
             })
+            .child(
+                Button::new("open-files-form")
+                    .label("Open files…")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx))),
+            )
             .child(button);
         let folders = div()
             .h_flex()
@@ -539,6 +568,9 @@ impl TablesPage {
 
 impl Render for TablesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(files) = &self.files {
+            return page().child(files.clone());
+        }
         match &self.preview {
             Some(preview) => self.preview_page(preview, cx),
             None => self.list_page(cx),
@@ -604,6 +636,32 @@ mod tests {
                 assert_eq!(page.out.read(cx).value(), "/mine");
                 page.create(cx);
                 assert!(page.message.problem().contains("at least one table"));
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn opened_files_become_the_export(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Patient.ndjson"), "").unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| TablesPage::new(Path::new("/nonexistent"), window, cx));
+        window
+            .update(cx, |page, window, cx| {
+                page.open_files(window, cx);
+                let done = files_form::Done::Opened(dir.path().into());
+                page.files
+                    .clone()
+                    .unwrap()
+                    .update(cx, |_, cx| cx.emit(done));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |page, _, _| {
+                assert!(page.files.is_none());
+                assert_eq!(page.chosen().len(), 1);
             })
             .unwrap();
     }

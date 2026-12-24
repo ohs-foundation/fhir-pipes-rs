@@ -58,6 +58,10 @@ export, with `fhir-pipes views run`. Parquet files have date and timestamp colum
 Tables are moved into the output folder when all are complete, so stopping leaves
 the earlier ones. "Preview" runs one table on the first 100 resources.
 
+"Open files…" makes a folder like an export's from NDJSON files, Bundles and JSON
+resources on this Mac, or folders of them, with `fhir-pipes split`. The files are
+copied and not changed.
+
 Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
 Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
 views folder" on the Views page opens it. One with the name of the app's own takes its place.
