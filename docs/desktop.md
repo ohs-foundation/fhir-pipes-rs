@@ -123,11 +123,22 @@ If you already have a `fhir-pipes.toml`, such as the one behind a dashboard, the
 - the column that splits the tables, such as `country`, and the rules that find its value
 - its profile, which adds columns to the table of locations ([profiles.md](profiles.md)). You can also choose a profile on its own.
 - its folders of Libraries
+- the countries it makes map tiles for
 - the bucket and folder it uploads to, and the files it leaves out of the upload. Enter the service and the access key yourself; nothing is uploaded before you have seen a preview and clicked **Upload to …**
 
 Its server, folder and views are not used, and the form names the other parts that are not, such as hooks. The file is read again at each refresh.
 
 A folder of [Libraries](libraries.md) can also be added by itself, under "Libraries". The app chooses the tables that they read. If they read a view that is not in the app, link the implementation guide that has it. Use only folders you trust: their SQL can read the files on your Mac.
+
+### Map tiles
+
+A warehouse with the table of locations can also have map tiles of them, for web maps. Turn on "Also make map tiles of them" in its form, under the locations, and enter the countries, or leave the field empty for all of them. Each refresh then makes these [PMTiles](https://docs.protomaps.com/pmtiles/) files in the warehouse's folder `tiles`, as far as the locations have places for them:
+
+- `admin.pmtiles`: administrative units with a boundary;
+- `facilities.pmtiles` and `settlements.pmtiles`: facilities and settlements with a position;
+- `catchments.pmtiles`: catchment areas.
+
+They follow the codes in `Location.type`: `admin-unit`, `facility`, `settlement`, `facility-catchment` and `settlement-catchment`. A profile adds its columns to the tiles and names the layers of the boundaries. The first time, DuckDB downloads its extension for maps, which needs the internet. If you turn the tiles off, the ones made earlier stay in the folder.
 
 ### Upload to an S3 or R2 bucket
 

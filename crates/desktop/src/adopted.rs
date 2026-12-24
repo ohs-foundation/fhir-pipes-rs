@@ -35,6 +35,8 @@ pub struct Adopted {
     pub libraries: Vec<PathBuf>,
     /// The bucket its tables are uploaded to.
     pub push: Option<Push>,
+    /// The countries it makes map tiles for; empty for every country.
+    pub tiles: Option<Vec<String>>,
     /// The parts that the app does not use.
     pub unused: Vec<String>,
 }
@@ -78,6 +80,12 @@ impl Push {
         let all = self.dirs.iter().chain(&self.files).map(String::as_str);
         all.filter(|name| !made(name)).collect()
     }
+}
+
+#[derive(Deserialize)]
+struct Tiles {
+    #[serde(default)]
+    countries: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -134,6 +142,9 @@ impl Adopted {
                         }
                     }
                 }
+                "tiles" => {
+                    adopted.tiles = Some(value.try_into::<Tiles>().map_err(wrong)?.countries);
+                }
                 "push" => {
                     let push: Push = value.try_into().map_err(wrong)?;
                     let others = push.others();
@@ -177,6 +188,11 @@ impl Adopted {
         if let Some(profile) = &self.profile {
             let name = profile.rsplit('/').next().unwrap_or(profile);
             parts.push(format!("the profile {name}"));
+        }
+        match self.tiles.as_deref() {
+            Some([]) => parts.push("map tiles".into()),
+            Some(countries) => parts.push(format!("map tiles of {}", countries.join(", "))),
+            None => {}
         }
         if let Some(push) = &self.push {
             parts.push(format!("the bucket {}", push.bucket));
@@ -433,6 +449,8 @@ pub mod tests {
                 [[partition.lookup]]
                 key = "campaign_id"
                 table = "campaign_calendar"
+                [tiles]
+                countries = ["NGA", "SLE"]
                 [push]
                 remote = "r2"
                 bucket = "maps"
@@ -486,6 +504,7 @@ pub mod tests {
         for part in [
             "without main_",
             "country",
+            "map tiles of NGA, SLE",
             "the bucket maps",
             "the upload of catalog.json",
             "hooks",

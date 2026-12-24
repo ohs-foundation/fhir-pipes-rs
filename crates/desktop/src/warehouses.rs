@@ -69,6 +69,10 @@ pub struct Warehouse {
     /// Also make the Location table, with its hierarchy.
     #[serde(default)]
     pub locations: bool,
+    /// Also make map tiles of the Locations, for these countries, or for every
+    /// country when it is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<Vec<String>>,
     /// The PostgreSQL schema the tables are loaded into, if they are. The
     /// connection string is in the Keychain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +145,9 @@ impl Warehouse {
         if self.views.is_empty() && !self.locations {
             return Err("Choose at least one table.".into());
         }
+        if self.tiles.is_some() && !self.locations {
+            return Err("The map tiles are made from the locations. Choose those too.".into());
+        }
         if let Some(schema) = &mut self.schema {
             *schema = schema.trim().to_string();
             if schema.is_empty() {
@@ -182,6 +189,7 @@ impl Warehouse {
         let steps = [
             ("locations", self.locations),
             ("views", !self.views.is_empty()),
+            ("tiles", self.tiles.is_some()),
             ("libraries", self.has_libraries()),
         ];
         let steps = steps.into_iter().filter(|(_, runs)| *runs);
@@ -407,6 +415,10 @@ impl Warehouse {
             // It names no program, so the tables can be queried with any DuckDB.
             catalog: CatalogSection {},
             database: None,
+            tiles: self
+                .tiles
+                .as_deref()
+                .map(|countries| TilesSection { countries }),
             push: self.upload.as_ref().map(|upload| {
                 let exclude = adopted.push.as_ref().map(|push| push.exclude.as_slice());
                 upload.section(self.locations, exclude.unwrap_or_default())
@@ -526,6 +538,20 @@ impl Warehouse {
     }
 }
 
+/// The countries of the Locations in a warehouse's folder, by the codes that
+/// map tiles can be made for.
+pub fn countries(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder.join("parquet/locations"));
+    let names = entries.into_iter().flatten().flatten();
+    let codes = names.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        name.strip_prefix("country=").map(str::to_string)
+    });
+    let mut codes: Vec<String> = codes.collect();
+    codes.sort();
+    codes
+}
+
 /// The prefixes the tables in a warehouse's folder were named without.
 pub fn prefixes_in(folder: &Path) -> Vec<String> {
     adopted::prefixes_in(&folder.join(CONFIG))
@@ -601,7 +627,14 @@ struct Config<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     database: Option<DatabaseSection<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tiles: Option<TilesSection<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     push: Option<PushSection<'a>>,
+}
+
+#[derive(Serialize)]
+struct TilesSection<'a> {
+    countries: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -779,6 +812,7 @@ mod tests {
             libraries: Vec::new(),
             settings_file: None,
             locations: false,
+            tiles: None,
             schema: Some("fhir".into()),
             not_loaded: vec![],
             only_changes: false,
@@ -849,6 +883,30 @@ mod tests {
             "{text}"
         );
         assert!(w.prepare(None, &[], &[]).unwrap_err().contains("removed"));
+    }
+
+    #[test]
+    fn map_tiles_are_made_of_the_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Warehouse {
+            tiles: Some(vec!["NGA".into()]),
+            ..warehouse(dir.path())
+        };
+        assert!(w.clone().checked().unwrap_err().contains("locations"));
+        let w = Warehouse {
+            locations: true,
+            ..w
+        };
+        let text = w.config(Some(&server()), &Adopted::default()).unwrap();
+        assert!(text.contains("--only locations,views,tiles\n"), "{text}");
+        let config: toml::Table = text.parse().unwrap();
+        assert_eq!(config["tiles"]["countries"].to_string(), r#"["NGA"]"#);
+
+        assert!(countries(dir.path()).is_empty());
+        for name in ["country=SLE", "country=NGA", "other"] {
+            std::fs::create_dir_all(dir.path().join("parquet/locations").join(name)).unwrap();
+        }
+        assert_eq!(countries(dir.path()), ["NGA", "SLE"]);
     }
 
     #[test]
