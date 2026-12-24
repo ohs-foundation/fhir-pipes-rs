@@ -24,8 +24,8 @@ fn candidates(tool: &str) -> Vec<String> {
     }
 }
 
-/// Where a tool is: a path as given, else the duckdb that comes with
-/// fhir-pipes (`beside`), else the first match on PATH.
+/// Where a tool is: a path as given, else the one that comes with
+/// fhir-pipes (`shipped`), else the first match on PATH.
 pub fn find(tool: &str) -> Option<PathBuf> {
     if is_path(tool) {
         return candidates(tool)
@@ -33,10 +33,8 @@ pub fn find(tool: &str) -> Option<PathBuf> {
             .map(PathBuf::from)
             .find(|p| p.is_file());
     }
-    if tool == DUCKDB
-        && let Some(duckdb) = beside(&std::env::current_exe().ok()?)
-    {
-        return Some(duckdb);
+    if let Some(shipped) = shipped(tool) {
+        return Some(shipped);
     }
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths).find_map(|dir| {
@@ -47,13 +45,21 @@ pub fn find(tool: &str) -> Option<PathBuf> {
     })
 }
 
-/// The usual name of duckdb.
-const DUCKDB: &str = "duckdb";
+/// The usual names of the tools that the desktop app ships with fhir-pipes,
+/// at versions that are known to work.
+const SHIPPED: [&str; 3] = ["duckdb", "tippecanoe", "rclone"];
 
-/// The duckdb in the same directory as the program `exe`: the desktop app
-/// ships the two together, at versions that are known to work.
-fn beside(exe: &Path) -> Option<PathBuf> {
-    candidates(DUCKDB)
+/// The tool that comes with this program, when `tool` is the name of one.
+fn shipped(tool: &str) -> Option<PathBuf> {
+    beside(&std::env::current_exe().ok()?, tool)
+}
+
+/// The tool in the same directory as the program `exe`.
+fn beside(exe: &Path, tool: &str) -> Option<PathBuf> {
+    if !SHIPPED.contains(&tool) {
+        return None;
+    }
+    candidates(tool)
         .into_iter()
         .map(|name| exe.with_file_name(name))
         .find(|p| p.is_file())
@@ -70,6 +76,14 @@ pub fn require(tools: &[(&str, &str)]) -> Result<()> {
         bail!("not found: {}", missing.join(", "));
     }
     Ok(())
+}
+
+/// A command that runs `tool`, the one that comes with fhir-pipes if it does.
+pub fn command(tool: &str) -> Command {
+    match shipped(tool) {
+        Some(path) => Command::new(path),
+        None => Command::new(tool),
+    }
 }
 
 /// Run a command, letting its output through, and fail if it fails. A stop
@@ -127,14 +141,7 @@ const NO_INIT: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// Agent mode, which changes the output when a coding agent runs fhir-pipes,
 /// is off.
 pub fn duckdb_command(duckdb: &str) -> Command {
-    let shipped = std::env::current_exe()
-        .ok()
-        .filter(|_| duckdb == DUCKDB)
-        .and_then(|exe| beside(&exe));
-    let mut c = match shipped {
-        Some(path) => Command::new(path),
-        None => Command::new(duckdb),
-    };
+    let mut c = command(duckdb);
     c.args(["-init", NO_INIT]).env("DUCKDB_AGENT_MODE", "0");
     c
 }
@@ -181,13 +188,18 @@ mod tests {
     }
 
     #[test]
-    fn a_duckdb_beside_the_program_is_found() {
+    fn a_tool_beside_the_program_is_found() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fhir-pipes");
-        assert_eq!(beside(&exe), None);
-        let duckdb = dir.path().join(&candidates(DUCKDB)[0]);
-        std::fs::write(&duckdb, "").unwrap();
-        assert_eq!(beside(&exe), Some(duckdb));
+        for tool in SHIPPED {
+            assert_eq!(beside(&exe, tool), None);
+            let path = dir.path().join(&candidates(tool)[0]);
+            std::fs::write(&path, "").unwrap();
+            assert_eq!(beside(&exe, tool), Some(path));
+        }
+        // A hook's program with another name is not looked for there.
+        std::fs::write(dir.path().join(&candidates("other")[0]), "").unwrap();
+        assert_eq!(beside(&exe, "other"), None);
     }
 
     #[test]

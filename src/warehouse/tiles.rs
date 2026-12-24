@@ -1,6 +1,8 @@
 //! Location registry → PMTiles for MapLibre maps, with duckdb (GeoParquet →
 //! GeoJSON) and tippecanoe.
 //!
+//! An archive is built when the registry has places for it.
+//!
 //! - admin.pmtiles: one polygon layer per admin level in the registry, named
 //!   by the profile's `admin_layers` (`country`, `states`, `lgas`) or else
 //!   `admin0`, `admin1`, …; each feature has id, name, admin_level,
@@ -15,7 +17,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
@@ -144,43 +145,54 @@ pub fn build(s: &Settings, locations: &Path, out: &Path) -> Result<()> {
 
     let poly = globs("geom_type=polygon/type=admin-unit", "*.parquet")?;
     if poly.is_empty() {
-        bail!("no admin-unit polygons for {}", countries.join(", "));
-    }
-    let poly = list(&poly);
-    let mut admin_layers = Vec::new();
-    for level in admin_levels(s, &poly)? {
-        let name = admin_layer(&profile, level);
-        let file = t.join(format!("{name}.geojson"));
-        tools::duckdb(
-            &s.duckdb,
-            &format!(
-                "{SPATIAL}
-             COPY (SELECT id, name, admin_level, admin1_name, admin2_name, path{admin_code}, geometry
-                   FROM read_parquet({poly}, union_by_name=true) WHERE admin_level = {level})
-             TO {} WITH (FORMAT GDAL, DRIVER 'GeoJSON');",
-                sql_path(&file)
-            ),
+        // Maps that show the boundaries would lose them without a word.
+        let live = s.data.join("tiles/admin.pmtiles");
+        if live.is_file() {
+            bail!(
+                "no admin-unit polygons for {}, and {} was made from some. Delete that file to \
+                 build the tiles without boundaries",
+                countries.join(", "),
+                live.display()
+            );
+        }
+        println!("   admin: no admin-unit polygons, not built");
+    } else {
+        let poly = list(&poly);
+        let mut admin_layers = Vec::new();
+        for level in admin_levels(s, &poly)? {
+            let name = admin_layer(&profile, level);
+            let file = t.join(format!("{name}.geojson"));
+            tools::duckdb(
+                &s.duckdb,
+                &format!(
+                    "{SPATIAL}
+                 COPY (SELECT id, name, admin_level, admin1_name, admin2_name, path{admin_code}, geometry
+                       FROM read_parquet({poly}, union_by_name=true) WHERE admin_level = {level})
+                 TO {} WITH (FORMAT GDAL, DRIVER 'GeoJSON');",
+                    sql_path(&file)
+                ),
+            )?;
+            println!("   {name}: {} features", features(&file)?);
+            admin_layers.push((name, file));
+        }
+        let admin_layers: Vec<(&str, PathBuf)> = admin_layers
+            .iter()
+            .map(|(name, file)| (name.as_str(), file.clone()))
+            .collect();
+        tippecanoe(
+            s,
+            &out.join("admin.pmtiles"),
+            &[
+                "--minimum-zoom=4",
+                "--maximum-zoom=11",
+                "--coalesce-densest-as-needed",
+                "--extend-zooms-if-still-dropping",
+                "--simplification=8",
+                "--no-tile-size-limit",
+            ],
+            &admin_layers,
         )?;
-        println!("   {name}: {} features", features(&file)?);
-        admin_layers.push((name, file));
     }
-    let admin_layers: Vec<(&str, PathBuf)> = admin_layers
-        .iter()
-        .map(|(name, file)| (name.as_str(), file.clone()))
-        .collect();
-    tippecanoe(
-        s,
-        &out.join("admin.pmtiles"),
-        &[
-            "--minimum-zoom=4",
-            "--maximum-zoom=11",
-            "--coalesce-densest-as-needed",
-            "--extend-zooms-if-still-dropping",
-            "--simplification=8",
-            "--no-tile-size-limit",
-        ],
-        &admin_layers,
-    )?;
 
     let points = globs("geom_type=point", "**/*.parquet")?;
     let points = if points.is_empty() {
@@ -278,6 +290,12 @@ pub fn build(s: &Settings, locations: &Path, out: &Path) -> Result<()> {
             &layers,
         )?;
     }
+    if fs::read_dir(out)?.next().is_none() {
+        println!(
+            "   no tiles: {} has no admin-unit polygons, facilities, settlements or catchments",
+            countries.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -373,7 +391,7 @@ fn tippecanoe(s: &Settings, out: &Path, args: &[&str], layers: &[(&str, PathBuf)
         println!("   → {name}: no features, not built");
         return Ok(());
     }
-    let mut cmd = Command::new(&s.tippecanoe);
+    let mut cmd = tools::command(&s.tippecanoe);
     cmd.arg("--force")
         .arg("-o")
         .arg(out)
@@ -630,7 +648,7 @@ echo tiles > "$out"
 
     #[test]
     #[cfg(unix)]
-    fn no_admin_units_is_an_error_and_no_catchments_no_archive() {
+    fn without_admin_units_or_catchments_the_rest_is_built() {
         let dir = tempfile::tempdir().unwrap();
         let s = fake_tools(dir.path());
         let loc = dir.path().join("locations");
@@ -643,8 +661,21 @@ echo tiles > "$out"
         assert!(!out.join("catchments.pmtiles").exists());
 
         fs::remove_dir_all(loc.join("country=SLE/geom_type=polygon/type=admin-unit")).unwrap();
-        let err = build(&s, &loc, &out).unwrap_err();
-        assert_eq!(err.to_string(), "no admin-unit polygons for SLE");
+        let points = dir.path().join("points");
+        build(&s, &loc, &points).unwrap();
+        assert!(points.join("facilities.pmtiles").is_file());
+        assert!(!points.join("admin.pmtiles").exists());
+
+        // The warehouse has boundaries on its maps already.
+        let live = s.data.join("tiles");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("admin.pmtiles"), "").unwrap();
+        let err = build(&s, &loc, &dir.path().join("again")).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("no admin-unit polygons for SLE, and "),
+            "{err}"
+        );
     }
 
     #[test]
