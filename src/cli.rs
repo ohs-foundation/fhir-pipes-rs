@@ -590,8 +590,17 @@ pub struct ExportArgs {
     pub until: Option<String>,
     /// Download only this patient's resources, by the Patient's id; repeat
     /// for several. Every --type must be Patient or a type in the FHIR
-    /// Patient compartment, such as Encounter or Observation
-    #[arg(long = "patient", value_name = "ID", conflicts_with_all = ["incremental", "hapi_db", "group"])]
+    /// Patient compartment, such as Encounter or Observation. Other users of
+    /// the computer can list a command's arguments; the variable, with commas
+    /// between the ids, keeps them from that
+    #[arg(
+        long = "patient",
+        value_name = "ID",
+        env = "FHIR_PIPES_PATIENTS",
+        hide_env_values = true,
+        value_delimiter = ',',
+        conflicts_with_all = ["incremental", "hapi_db", "group"]
+    )]
     pub patients: Vec<String>,
     /// Download only the resources of the patients in this Group, by its id
     #[arg(long, value_name = "ID", conflicts_with_all = ["incremental", "hapi_db"])]
