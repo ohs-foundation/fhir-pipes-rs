@@ -94,7 +94,8 @@ button is clicked; there is no schedule.
 
 The Views page lists the ViewDefinitions the app comes with and the person's own, which
 are the JSON files in `views` in the settings folder and in folders they add
-(`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each.
+(`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each, and
+how many of its saved tests pass.
 
 Opening a view shows the builder. Its left side lists the fields of the resource type and
 how many of the sample's resources have each; clicking one adds a column for it, in the
@@ -133,9 +134,19 @@ Clicking a table or column puts its name in the query, and names are completed a
 typed. Run, or ⌘↩, shows the first 1,000 rows and how long the query took, or marks the
 mistake. "Export rows…" writes them all, up to a million, as CSV.
 
+Rows are sorted by clicking the arrows in a column's heading, here, in a view and on the
+Tables page. That sorts the rows that are shown; `ORDER BY` sorts what the query reads.
+
 Queries are saved in `queries` in the settings folder as [SQLQuery
 Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
-Views without a `url` cannot be named there, and the app says which they are.
+Views without a `url` cannot be named there, and the app says which they are. The included
+views and new ones have one.
+
+To run them in `fhir-pipes refresh`, put copies of the views in its views folder, run
+`fhir-pipes libraries build <settings>/queries --out <folder>`, and list that folder under
+`libraries` in its config. The included `Patients` and `LocationList` have a `country`
+column, so the config needs another name for the partition column, such as `[partition]
+column = "area"`.
 
 [`fhir-pipes query`](../../docs/query.md) runs the SQL with DuckDB. `src/queries.rs` makes
 the tables, runs it and reads and writes the files; `src/query_tables.rs` and
