@@ -336,9 +336,11 @@ impl Guide {
         let mut about = Value::Null;
         crate::fhir::package::read_json_files(spec, "--guide", |name, v| {
             let v = unwrapped(v);
+            // On Windows a folder's paths have `\\`, and a package's `/`.
+            let name = name.replace('\\', "/");
             if v.get("resourceType").is_some() {
-                found.push((name.to_string(), v));
-            } else if v["name"].is_string() && last(name) == "package.json" {
+                found.push((name, v));
+            } else if v["name"].is_string() && last(&name) == "package.json" {
                 about = v;
             }
         })
