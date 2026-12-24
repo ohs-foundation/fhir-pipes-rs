@@ -159,7 +159,12 @@ pub struct Search<'a> {
     pub boundary_extensions: &'a [String],
     /// Told of each page's resources as they are written.
     pub progress: Option<&'a Progress>,
+    /// Whether a resource the server gave is wanted; one that is not is left
+    /// out and reported. An error ends the search.
+    pub check: Option<Check<'a>>,
 }
+
+pub type Check<'a> = &'a (dyn Fn(&Value) -> Result<bool> + Sync);
 
 impl<'a> Search<'a> {
     /// Every `resource_type` on `server`, with no boundary extensions of
@@ -172,6 +177,7 @@ impl<'a> Search<'a> {
             params: &[],
             boundary_extensions: &[],
             progress: None,
+            check: None,
         }
     }
 }
@@ -213,6 +219,7 @@ pub fn page_search(
         params,
         boundary_extensions,
         progress,
+        check,
     } = *search;
     let mut url = server_url(server, resource_type)?;
     {
@@ -307,6 +314,16 @@ pub fn page_search(
                 );
                 continue;
             };
+            if let Some(check) = check
+                && !check(resource)?
+            {
+                report.add(
+                    "updated_during_export",
+                    &format!("{resource_type}/{id}"),
+                    "changed while the export ran, so it no longer matches; left out",
+                );
+                continue;
+            }
             notes.push(PageNote {
                 id: id.to_string(),
                 last_updated: resource
@@ -382,15 +399,6 @@ fn keep_params(url: &mut Url, params: &[(&str, &str)]) {
     }
 }
 
-/// The server's total for `resource_type`, or `None` when it will not say.
-/// Tries `_summary=count` first, then a zero-row search with
-/// `_total=accurate` (what the Google Healthcare API supports, which
-/// rejects `_summary`). Never an error: the count is a cross-check, not a
-/// phase.
-pub fn count_resources(client: &FhirClient, server: &str, resource_type: &str) -> Option<u64> {
-    count_matching(client, server, resource_type, &[])
-}
-
 /// `<server>/<path>`, one `/` between them: `path` is a resource type (its
 /// search) or an operation (`$export`) or a reference (`Binary/1`).
 pub fn server_path(server: &str, path: &str) -> String {
@@ -414,15 +422,16 @@ pub enum CountCheck {
     Unavailable(String),
 }
 
-/// `count_resources` of `resource_type`, set against `total`.
+/// The count of `resource_type` with `params`, set against `total`.
 pub fn check_count(
     client: &FhirClient,
     server: &str,
     kind: ServerKind,
     resource_type: &str,
+    params: &[(&str, String)],
     total: usize,
 ) -> CountCheck {
-    match count_resources(client, server, resource_type) {
+    match count_matching(client, server, resource_type, params) {
         Some(n) if n as usize == total => CountCheck::Same,
         Some(n) if kind.count_is_estimate(n) => {
             CountCheck::Unavailable(format!("the server's count ({n}) is an estimate"))
@@ -432,7 +441,11 @@ pub fn check_count(
     }
 }
 
-/// `count_resources` for a search with `params`.
+/// The server's total for `resource_type` with `params`, or `None` when it will not say.
+/// Tries `_summary=count` first, then a zero-row search with
+/// `_total=accurate` (what the Google Healthcare API supports, which
+/// rejects `_summary`). Never an error: the count is a cross-check, not a
+/// phase.
 pub fn count_matching(
     client: &FhirClient,
     server: &str,
@@ -457,7 +470,7 @@ mod tests {
     use crate::http::{Auth, FhirClient};
 
     #[test]
-    fn count_resources_reads_the_bundle_total_or_gives_up() {
+    fn a_count_reads_the_bundle_total_or_gives_up() {
         let server = Server::run();
         server.expect(
             Expectation::matching(all_of![
@@ -497,11 +510,11 @@ mod tests {
         );
         let client = FhirClient::new(Auth::None, 1, std::time::Duration::from_secs(5)).unwrap();
         let base = server.url("/fhir").to_string();
-        assert_eq!(count_resources(&client, &base, "Location"), Some(42));
-        assert_eq!(count_resources(&client, &base, "Organization"), Some(7));
-        assert_eq!(count_resources(&client, &base, "Patient"), None);
+        assert_eq!(count_matching(&client, &base, "Location", &[]), Some(42));
+        assert_eq!(count_matching(&client, &base, "Organization", &[]), Some(7));
+        assert_eq!(count_matching(&client, &base, "Patient", &[]), None);
         assert_eq!(
-            count_resources(&client, "http://127.0.0.1:9/nothing", "Location"),
+            count_matching(&client, "http://127.0.0.1:9/nothing", "Location", &[]),
             None
         );
     }
@@ -522,7 +535,7 @@ mod tests {
         );
         let client = FhirClient::new(Auth::None, 1, std::time::Duration::from_secs(5)).unwrap();
         let base = server.url("/fhir").to_string();
-        let check = |kind, total| check_count(&client, &base, kind, "Location", total);
+        let check = |kind, total| check_count(&client, &base, kind, "Location", &[], total);
         assert_eq!(check(ServerKind::Medplum, big as usize), CountCheck::Same);
         assert!(matches!(
             check(ServerKind::Medplum, 3),

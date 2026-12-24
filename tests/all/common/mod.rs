@@ -158,12 +158,13 @@ pub fn sigterm(child: &std::process::Child) {
     }
 }
 
-/// Wait for `path` to exist, for up to 20 s.
+/// Wait for `path` to exist, for up to a minute: a busy machine is slow to
+/// start programs.
 pub fn wait_for(path: &Path) {
     let started = std::time::Instant::now();
     while !path.exists() {
         assert!(
-            started.elapsed().as_secs() < 20,
+            started.elapsed().as_secs() < 60,
             "{} never appeared",
             path.display()
         );

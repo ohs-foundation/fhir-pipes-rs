@@ -287,6 +287,7 @@ fn run_phases(
             &args.server,
             args.server_kind,
             resource_type,
+            &[],
             snapshot_total,
         ) {
             CountCheck::Differs(server_total) => {

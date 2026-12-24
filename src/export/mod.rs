@@ -35,6 +35,7 @@
 mod bulk;
 mod bulk_run;
 pub(crate) mod changes;
+mod filter;
 #[cfg(feature = "postgres")]
 mod hapi_db;
 mod window;
@@ -49,7 +50,7 @@ use serde_json::Value;
 use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::{
-    CountCheck, PageResult, Search, ServerKind, check_count, count_resources, next_link,
+    Check, CountCheck, PageResult, Search, ServerKind, check_count, count_matching, next_link,
     page_resources, page_search,
 };
 use crate::fhir::valid_type;
@@ -60,7 +61,8 @@ use crate::snapshot::instant::{capped_watermark, format_utc, later};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge_file};
 use crate::snapshot::same_server;
 
-use bulk_run::{cancel, export_bulk};
+use bulk_run::{cancel, export_bulk, export_filtered};
+use filter::Filter;
 
 pub(crate) const STATE_FILE: &str = ".export-state.json";
 
@@ -136,6 +138,7 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
     if args.concurrency == 0 {
         return Err(PipesError::Usage("--concurrency must be at least 1".into()).into());
     }
+    let filter = Filter::new(args, &types)?;
     std::fs::create_dir_all(&args.out)
         .map_err(|e| PipesError::Usage(format!("--out {}: {e}", args.out.display())))?;
     // Stopped by a signal, the run ends as a failed one does, and the
@@ -158,6 +161,9 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
     .for_server(&args.server)
     .with_concurrency(args.concurrency);
     let mut state = ExportState::read(&args.out);
+    if filter.is_some() {
+        refuse_complete_files(&args.out, &types, &state)?;
+    }
     if !same_server(&state.server, &args.server) {
         // Files from another server are not merged into; every type starts over.
         state = ExportState {
@@ -166,7 +172,11 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
         };
     }
     let mut report = Report::default();
-    if args.bulk {
+    if args.bulk
+        && let Some(filter) = &filter
+    {
+        export_filtered(&client, args, &types, filter, &mut state, &mut report)?;
+    } else if args.bulk {
         export_bulk(&client, args, &types, &mut state, &mut report)?;
     } else {
         if let Some(pending) = state.bulk.take() {
@@ -175,13 +185,32 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
             cancel(&client, &pending.status_url);
             state.write(&args.out)?;
         }
-        export_search(&client, args, &types, &mut state, &mut report)?;
+        match filter {
+            Some(filter) => filter::export_search(&client, args, &types, filter, &mut report)?,
+            None => export_search(&client, args, &types, &mut state, &mut report)?,
+        }
     }
     if let Some(path) = &args.report {
         write_report(path, &report)?;
     }
     println!("{}", report.summary());
     Ok(())
+}
+
+/// An error when `dir` holds a complete download of one of `types`, which
+/// a filtered one would replace.
+fn refuse_complete_files(dir: &Path, types: &[&str], state: &ExportState) -> Result<()> {
+    let complete = types.iter().find(|t| {
+        (state.types.contains_key(**t) || state.hapi_db.contains_key(**t))
+            && ndjson_path(dir, t).exists()
+    });
+    complete.map_or(Ok(()), |t| {
+        Err(PipesError::Usage(format!(
+            "{} is a complete download of {t}, which --since, --until, --patient and --group \
+             would replace with a part of it; use another --out",
+            ndjson_path(dir, t).display()
+        )))
+    })
 }
 
 /// The `--hapi-db` side of `run_export`.
@@ -370,7 +399,7 @@ fn merged_count_differs(
     out: &Path,
     report: &mut Report,
 ) -> bool {
-    match check_count(client, server, kind, resource_type, total) {
+    match check_count(client, server, kind, resource_type, &[], total) {
         CountCheck::Differs(server_total) => {
             println!(
                 "{resource_type}: the server has {server_total} resources and the merged file {total}; \
@@ -420,35 +449,18 @@ fn export_all(
     report: &mut Report,
 ) -> Result<TypeState> {
     let tmp = crate::fs::AtomicFile::adopt(out, tmp_path(&args.out, resource_type));
-    let (paged, windows) = download_all(client, args, resource_type, tmp.tmp(), report)?;
+    let (paged, windows) = download_all(
+        client,
+        args,
+        resource_type,
+        &Wanted::default(),
+        tmp.tmp(),
+        &Progress::new(resource_type, None),
+        report,
+    )?;
     changes::record_replaced(&args.out, resource_type, out, tmp.tmp())?;
     tmp.commit()?;
     let total = paged.notes.len();
-    // As in extract: a last page that was full with no next link may mean
-    // the server stopped paging early, so only then is the count worth a
-    // request (a count over a large table is not free).
-    if paged.last_page_full {
-        match check_count(
-            client,
-            &args.server,
-            args.server_kind,
-            resource_type,
-            total,
-        ) {
-            CountCheck::Differs(server_total) => report.add(
-                "count_mismatch",
-                resource_type,
-                &format!(
-                    "the server reports {server_total} {resource_type} resources but the export paged {total}; \
-                     the server stopped paging early (no next link) or its count is stale"
-                ),
-            ),
-            CountCheck::Same => {}
-            CountCheck::Unavailable(why) => {
-                eprintln!("count check unavailable for {resource_type}: {why}")
-            }
-        }
-    }
     match windows {
         Some(n) => println!(
             "{resource_type}: {total} resources, {} pages in {n} _lastUpdated windows -> {}",
@@ -472,6 +484,16 @@ fn export_all(
     ))
 }
 
+/// Which of a type's resources to download.
+#[derive(Clone, Copy, Default)]
+struct Wanted<'a> {
+    /// Search parameters.
+    params: &'a [(&'a str, String)],
+    check: Option<Check<'a>>,
+    /// Tells its temporary files from another download's of the same type.
+    tag: &'a str,
+}
+
 /// Page `resource_type` into `tmp`, as one stream or, for a type of at least
 /// `window::MIN_RESOURCES` with `--concurrency` above 1, as `_lastUpdated`
 /// windows side by side. A type larger than the server kind's `max_window`
@@ -483,16 +505,19 @@ fn download_all(
     client: &FhirClient,
     args: &ExportArgs,
     resource_type: &str,
+    wanted: &Wanted,
     tmp: &Path,
+    progress: &Progress,
     report: &mut Report,
 ) -> Result<(PageResult, Option<usize>)> {
     let kind = args.server_kind;
     let side_by_side = args.concurrency >= 2;
     let mut large = None;
     let mut issues = Report::default();
-    let progress = Progress::new(resource_type, None);
     let search = Search {
-        progress: Some(&progress),
+        params: wanted.params,
+        check: wanted.check,
+        progress: Some(progress),
         ..Search::new(&args.server, kind, resource_type)
     };
     let stream = page_search(client, &search, tmp, &mut issues, &mut |first| {
@@ -503,7 +528,7 @@ fn download_all(
         let total = first
             .get("total")
             .and_then(Value::as_u64)
-            .or_else(|| count_resources(client, &args.server, resource_type));
+            .or_else(|| count_matching(client, &args.server, resource_type, wanted.params));
         progress.expect(total);
         large = total.filter(|&n| {
             (side_by_side && n >= window::MIN_RESOURCES)
@@ -513,23 +538,55 @@ fn download_all(
     })?;
     if let Some(paged) = stream {
         report.append(issues);
+        check_last_page(client, &search, &paged, report);
         return Ok((paged, None));
     }
     let options = window::Options {
-        server: &args.server,
-        kind,
+        search,
         max_window: kind.max_window(),
-        resource_type,
         total: large.expect("paging stops for a large type"),
         workers: args.concurrency,
         dir: &args.out,
+        tag: wanted.tag,
     };
     match window::download(client, &options, tmp, report)? {
         window::Windowed::Done { paged, windows } => Ok((paged, Some(windows))),
         window::Windowed::Unsuitable(why) => {
             println!("{resource_type}: {why}; paging it as one stream");
             let paged = page_resources(client, &search, None, tmp, report)?;
+            check_last_page(client, &search, &paged, report);
             Ok((paged, None))
+        }
+    }
+}
+
+/// As in extract: a last page that was full with no next link may mean the
+/// server stopped paging early, so only then is the count worth a request (a
+/// count over a large table is not free).
+fn check_last_page(client: &FhirClient, search: &Search, paged: &PageResult, report: &mut Report) {
+    if !paged.last_page_full {
+        return;
+    }
+    let Search {
+        server,
+        kind,
+        resource_type,
+        params,
+        ..
+    } = *search;
+    let total = paged.notes.len();
+    match check_count(client, server, kind, resource_type, params, total) {
+        CountCheck::Differs(server_total) => report.add(
+            "count_mismatch",
+            resource_type,
+            &format!(
+                "the server reports {server_total} {resource_type} resources but the export paged {total}; \
+                 the server stopped paging early (no next link) or its count is stale"
+            ),
+        ),
+        CountCheck::Same => {}
+        CountCheck::Unavailable(why) => {
+            eprintln!("count check unavailable for {resource_type}: {why}")
         }
     }
 }
