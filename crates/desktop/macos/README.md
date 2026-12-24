@@ -12,9 +12,14 @@ It is built for the Mac it runs on. `--target x86_64-apple-darwin` or
 `--target aarch64-apple-darwin` builds for the other kind, once
 `rustup target add` has installed that target.
 
-The app holds `fhir-pipes` and `fhir-pipes-dhis2` in `Contents/MacOS`, so
-nothing else has to be installed. Its version is the one in
-`crates/desktop/Cargo.toml`.
+The app holds `fhir-pipes`, `fhir-pipes-dhis2` and `duckdb` in
+`Contents/MacOS`, so nothing else has to be installed. Its version is the one
+in `crates/desktop/Cargo.toml`.
+
+`duckdb` is DuckDB's own build, from its GitHub release. `bundle.sh` names the
+version and its checksums, and downloads it once. It keeps DuckDB's signature,
+which allows it to load extensions such as `spatial`; signed again without
+that entitlement it could not. Its licence is in [licenses](licenses).
 
 `icon.swift` draws `AppIcon.icns`. After changing it:
 
