@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::process::{self, Event, Outcome, Run};
-use crate::server_form::{position, secret_of};
+use crate::server_form::{forget_secret, position, secret_of};
 use crate::servers::new_id;
 use crate::sources::{SignIn, Source, Sources};
 use crate::ui::{Message, body, follow, header, labelled, muted, on_enter, output_lines, page};
@@ -195,7 +195,7 @@ impl SourceForm {
         if let Err(why) = sources.remove(&saved.id) {
             return self.problem(why, cx);
         }
-        cx.delete_credentials(&saved.keychain_url()).detach();
+        forget_secret(saved.keychain_url(), cx);
         cx.emit(Done::Removed(sources, saved.id.clone()));
     }
 
