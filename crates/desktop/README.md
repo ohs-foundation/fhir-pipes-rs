@@ -95,6 +95,26 @@ The fields come from `fhir-pipes views fields`. `src/fields.rs` makes them a tre
 `src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.
 
+## Queries
+
+A query is SQL over the tables of the views. They are those of an export, which the app
+makes of all the views that read what it has, or those of a warehouse. An export's are
+Parquet files in a private temporary folder, made again when the export or the views
+change and deleted when the app quits. They have the names `fhir-pipes refresh` gives
+them (`PatientNames` is `patient_names`), so a query works on both.
+
+Clicking a table or column puts its name in the query, and names are completed as they are
+typed. Run, or ⌘↩, shows the first 1,000 rows and how long the query took, or marks the
+mistake. "Export rows…" writes them all, up to a million, as CSV.
+
+Queries are saved in `queries` in the settings folder as [SQLQuery
+Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
+Views without a `url` cannot be named there, and the app says which they are.
+
+[`fhir-pipes query`](../../docs/query.md) runs the SQL with DuckDB. `src/queries.rs` makes
+the tables, runs it and reads and writes the files; `src/query_tables.rs` and
+`src/query_editor.rs` are the page.
+
 ## Tables
 
 The Tables page makes one CSV or Parquet file per table from the NDJSON files of an

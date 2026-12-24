@@ -62,7 +62,7 @@ pub struct QueryEditor {
     table: Entity<TableState<Grid>>,
     /// The name it is going to be saved with.
     naming: Option<Entity<InputState>>,
-    message: Message,
+    pub message: Message,
     _subscriptions: [Subscription; 3],
 }
 
@@ -128,7 +128,7 @@ impl QueryEditor {
         }
     }
 
-    fn text(&self, cx: &Context<Self>) -> String {
+    pub fn text(&self, cx: &Context<Self>) -> String {
         self.editor.read(cx).value().to_string()
     }
 
@@ -139,7 +139,13 @@ impl QueryEditor {
     }
 
     /// Puts a name at the cursor. A table's makes the first query.
-    fn use_name(&mut self, name: &str, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn use_name(
+        &mut self,
+        name: &str,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let empty = self.text(cx).trim().is_empty();
         let text = match kind {
             Kind::Table if empty => format!("SELECT *\nFROM {}", quoted(name)),
@@ -151,7 +157,7 @@ impl QueryEditor {
         });
     }
 
-    fn run(&mut self, cx: &mut Context<Self>) {
+    pub fn run(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
         if text.trim().is_empty() {
             self.message = Message::Problem("Write a query first.".into());
@@ -307,6 +313,16 @@ impl QueryEditor {
         .detach();
     }
 
+    #[cfg(test)]
+    pub fn save_as(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+        let naming = self.naming.clone().unwrap();
+        naming.update(cx, |naming, cx| {
+            naming.set_value(name.to_string(), window, cx)
+        });
+        self.save_named(cx);
+    }
+
     fn save_named(&mut self, cx: &mut Context<Self>) {
         let Some(naming) = &self.naming else {
             return;
@@ -336,7 +352,7 @@ impl QueryEditor {
                     [] => Message::Good("Saved".into()),
                     views => Message::Info(
                         format!(
-                            "Saved. For fhir-pipes refresh to run it, these views need a url: {}.",
+                            "Saved. fhir-pipes refresh can run it once these views have a url: {}.",
                             views.join(", ")
                         )
                         .into(),
@@ -432,15 +448,7 @@ impl QueryEditor {
         strip(cx)
             .child(muted("Tables from", cx))
             .child(source)
-            .children(about.map(|about| muted(about, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_flex()
-                    .justify_end()
-                    .children(self.message.line(cx).map(|line| line.truncate())),
-            )
+            .children(about.map(|about| muted(about, cx).min_w_0().truncate()))
     }
 
     fn name_strip(&self, naming: &Entity<InputState>, cx: &Context<Self>) -> Div {
@@ -498,16 +506,17 @@ impl QueryEditor {
             .shown
             .as_ref()
             .filter(|(text, _)| *text != self.text(cx))
-            .map(|_| badge("Rows from before the last edit", Tone::Warning, cx));
+            .map(|_| badge("Before the last edit", Tone::Warning, cx).flex_none());
         strip(cx)
             .bg(cx.theme().background)
             .h(px(42.))
-            .child(section("Rows"))
+            .child(section("Rows").flex_none())
             .child(div().flex_1())
             .children(old)
-            .children(rows)
+            .children(rows.map(|rows| rows.min_w_0().truncate()))
             .children(time.map(|time| {
                 div()
+                    .flex_none()
                     .text_size(px(12.))
                     .font_semibold()
                     .child(SharedString::from(time))
@@ -581,10 +590,12 @@ impl QueryEditor {
 impl Render for QueryEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = px(420.).min(window.viewport_size().height * 0.45);
+        let message = self.message.line(cx).map(|line| strip(cx).child(line));
         let naming = self.naming.as_ref().map(|n| self.name_strip(n, cx));
         page()
             .child(self.header(cx))
             .children(naming)
+            .children(message)
             .child(self.toolbar(cx))
             .child(
                 div()

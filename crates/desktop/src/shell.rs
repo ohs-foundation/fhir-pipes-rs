@@ -155,8 +155,7 @@ impl Shell {
     }
 
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Asks about one after the other: closing starts again once the first
-        // is saved or given up.
+        // Asks about one after the other, and then closes.
         if self.views.update(cx, |views, cx| views.changed(cx)) {
             self.go(Place::Views, window, cx);
             let shell = cx.weak_entity();

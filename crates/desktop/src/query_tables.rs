@@ -374,7 +374,11 @@ impl QueryTables {
             .pl(px(18.))
             .text_size(px(12.))
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-            .child(muted(ty.to_lowercase(), cx).max_w(px(110.)).truncate())
+            .child(
+                muted(queries::short_type(ty), cx)
+                    .max_w(px(110.))
+                    .truncate(),
+            )
             .test_support()
         });
         div().v_flex().child(head).children(columns)

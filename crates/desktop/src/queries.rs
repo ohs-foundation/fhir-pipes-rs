@@ -344,6 +344,15 @@ pub fn quoted(name: &str) -> String {
     }
 }
 
+/// A DuckDB type as the app writes it.
+pub fn short_type(ty: &str) -> String {
+    match ty {
+        "VARCHAR" => "text".to_string(),
+        "TIMESTAMP WITH TIME ZONE" => "timestamptz".to_string(),
+        _ => ty.to_lowercase(),
+    }
+}
+
 /// A table or column whose name can go on from what is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -391,7 +400,7 @@ pub fn suggest(tables: &[Table], sql: &str, at: usize) -> (usize, Vec<Suggestion
         None => tables.iter().filter(named).collect(),
     };
     let columns = from.iter().flat_map(|table| &table.columns);
-    let columns = columns.map(|(name, ty)| (name, ty.to_lowercase()));
+    let columns = columns.map(|(name, ty)| (name, short_type(ty)));
     let all = tables
         .iter()
         .filter(|_| owner.is_none())

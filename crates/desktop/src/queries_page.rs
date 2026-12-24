@@ -173,3 +173,100 @@ impl Render for QueriesPage {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query_tables::Kind;
+    use gpui_kit::component::Root;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+
+    fn open(settings: &Path, cx: &mut TestAppContext) -> (Entity<QueriesPage>, AnyWindowHandle) {
+        cx.update(gpui_kit::init);
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            let p = cx.new(|cx| QueriesPage::new(settings, cx));
+            page = Some(p.clone());
+            Root::new(p, window, cx)
+        });
+        (page.unwrap(), window.into())
+    }
+
+    fn update<R>(
+        (page, window): &(Entity<QueriesPage>, AnyWindowHandle),
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut QueriesPage, &mut Window, &mut Context<QueriesPage>) -> R,
+    ) -> R {
+        let window = *window;
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| change(page, window, cx))
+        })
+        .unwrap()
+    }
+
+    fn editor(page: &QueriesPage) -> Entity<QueryEditor> {
+        page.editor.as_ref().unwrap().0.clone()
+    }
+
+    #[gpui_kit::test]
+    fn a_new_query_is_named_saved_and_listed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = open(dir.path(), cx);
+        update(&page, cx, |this, window, cx| {
+            this.shown(cx);
+            this.open(None, window, cx);
+            assert!(!this.changed(cx));
+            editor(this).update(cx, |editor, cx| {
+                editor.use_name("patients", Kind::Table, window, cx);
+                assert_eq!(editor.text(cx), "SELECT *\nFROM patients");
+                editor.save_as("not a name", window, cx);
+                assert!(editor.message.problem().contains("letters, digits"));
+                editor.save_as("Everyone", window, cx);
+            });
+            assert!(!this.changed(cx));
+        });
+        // Another program changes the file, so saving asks.
+        let file = own_folder(dir.path()).join("Everyone.sql");
+        std::fs::write(&file, "SELECT 2").unwrap();
+        update(&page, cx, |this, window, cx| {
+            editor(this).update(cx, |editor, cx| {
+                editor.use_name("end", Kind::Column, window, cx);
+                editor.save(window, cx);
+            });
+        });
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "SELECT 2");
+        // Closing asks too, and gives the edit up when told to.
+        update(&page, cx, |this, window, cx| {
+            assert!(this.changed(cx));
+            editor(this).update(cx, |editor, cx| {
+                editor.leave(|_, _, cx| cx.emit(Close), window, cx)
+            });
+        });
+        cx.simulate_prompt_answer("Don't save");
+        cx.run_until_parked();
+        update(&page, cx, |this, _, _| {
+            assert!(this.editor.is_none());
+            assert_eq!(this.queries.len(), 1);
+            assert_eq!(this.queries[0].name(), "Everyone");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn without_tables_a_run_says_why(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = open(dir.path(), cx);
+        update(&page, cx, |this, window, cx| {
+            this.open(None, window, cx);
+            editor(this).update(cx, |editor, cx| {
+                editor.run(cx);
+                assert_eq!(editor.message.problem(), "Write a query first.");
+                editor.use_name("patients", Kind::Table, window, cx);
+                editor.run(cx);
+                assert!(editor.message.problem().contains("Choose an export"));
+            });
+        });
+    }
+}
