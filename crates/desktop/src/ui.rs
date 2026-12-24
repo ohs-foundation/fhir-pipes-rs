@@ -133,6 +133,18 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// What a bulk export is, under the checkbox for one. `needs` is what the
+/// server needs for it.
+pub fn bulk_note(needs: &str, cx: &App) -> impl IntoElement + use<> {
+    div().pl(px(24.)).child(muted(
+        format!(
+            "Asks the server for a Bulk Data $export. It writes files with the resources, which \
+             are then downloaded, in place of many searches. {needs}"
+        ),
+        cx,
+    ))
+}
+
 /// A bordered box with round corners. What is in it reaches its edges.
 pub fn card(cx: &App) -> Div {
     div()

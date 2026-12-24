@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::checks::{self, Checks, count_badge};
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
-use crate::ui::{Message, body, choose_path, header, labelled, muted, on_enter, page};
+use crate::ui::{Message, body, bulk_note, choose_path, header, labelled, muted, on_enter, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
 
@@ -41,6 +41,7 @@ pub struct WarehouseForm {
     /// The saved servers, then files.
     source: Entity<SelectState<Vec<SharedString>>>,
     files: Vec<PathBuf>,
+    bulk: bool,
     folder: Entity<InputState>,
     chosen: BTreeSet<String>,
     locations: bool,
@@ -136,6 +137,7 @@ impl WarehouseForm {
             _subscriptions: subscriptions,
             source,
             files,
+            bulk: w.is_some_and(|w| w.bulk),
             folder,
             chosen,
             locations: w.is_some_and(|w| w.locations),
@@ -159,6 +161,12 @@ impl WarehouseForm {
         })
     }
 
+    /// What a bulk export needs from the chosen server, if it can have one.
+    fn bulk_export(&self, cx: &Context<Self>) -> Option<&'static str> {
+        let row = self.source.read(cx).selected_index(cx)?.row;
+        self.servers.get(row)?.kind.bulk_export()
+    }
+
     /// The checked warehouse, and the connection string typed for it.
     fn entered(&self, cx: &Context<Self>) -> Result<(Warehouse, Option<String>), String> {
         let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
@@ -169,6 +177,7 @@ impl WarehouseForm {
                 .source(cx)
                 .ok_or("Choose where the resources come from.")?,
             folder: typed_folder(&text(&self.folder)),
+            bulk: self.bulk && self.bulk_export(cx).is_some(),
             // One that was removed since is left out.
             views: self
                 .views
@@ -418,6 +427,7 @@ impl WarehouseForm {
 impl Render for WarehouseForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy;
+        let bulk = self.bulk_export(cx);
         let from_files = matches!(self.source(cx), Some(Source::Files(_)));
         let fields = div()
             .v_flex()
@@ -430,6 +440,16 @@ impl Render for WarehouseForm {
                 Select::new(&self.source).disabled(busy),
             ))
             .when(from_files, |this| this.child(self.files_field(cx)))
+            .children(bulk.map(|_| {
+                self.check(
+                    "bulk",
+                    "Use a bulk export",
+                    self.bulk,
+                    cx,
+                    |this, checked| this.bulk = checked,
+                )
+            }))
+            .children(bulk.filter(|_| self.bulk).map(|needs| bulk_note(needs, cx)))
             .child(labelled(
                 "Folder",
                 div()

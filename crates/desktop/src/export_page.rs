@@ -129,6 +129,8 @@ pub struct ExportPage {
     types: Entity<InputState>,
     out: Entity<InputState>,
     incremental: bool,
+    /// Whether a Bulk Data `$export` is used, where the server can have one.
+    bulk: bool,
     /// Whether `filter` is shown and used; `incremental` is then off.
     filtered: bool,
     filter: FilterFields,
@@ -166,6 +168,7 @@ impl ExportPage {
             types: field("Patient, Encounter, Observation"),
             out: field("Folder for the NDJSON files"),
             incremental: false,
+            bulk: false,
             filtered: false,
             filter: FilterFields {
                 since: field("2026-01-01"),
@@ -230,6 +233,7 @@ impl ExportPage {
             .update(cx, |f, cx| f.set_value(types, window, cx));
         self.out.update(cx, |f, cx| f.set_value(out, window, cx));
         self.incremental = job.incremental;
+        self.bulk = job.bulk;
         self.filtered = !job.filter.is_all();
         self.filter.fill(&job.filter, window, cx);
         self.job = Some(job.id.clone());
@@ -246,13 +250,18 @@ impl ExportPage {
         } else {
             Filter::default()
         };
-        Export::from_fields(
+        let export = Export::from_fields(
             self.selected(cx),
             &self.types.read(cx).value(),
             &self.out.read(cx).value(),
             self.incremental,
             filter,
-        )
+        )?;
+        if self.bulk {
+            export.in_bulk()
+        } else {
+            Ok(export)
+        }
     }
 
     /// The export of the fields, or `None` once the page says why they make
@@ -260,7 +269,7 @@ impl ExportPage {
     fn checked(&mut self, cx: &mut Context<Self>) -> Option<Export> {
         let status = match self.fields(cx) {
             Err(missing) => Status::Invalid(missing.into()),
-            Ok(export) => match export.filter.does_not_fit(&export.types) {
+            Ok(export) => match export.misfits() {
                 misfits if misfits.is_empty() => return Some(export),
                 misfits => Status::NotOfPatients(misfits),
             },
@@ -582,6 +591,7 @@ fn job_of(export: &Export, id: String, name: String) -> Job {
         out: export.out.clone(),
         incremental: export.incremental,
         filter: export.filter.clone(),
+        bulk: export.bulk,
     }
 }
 
@@ -593,6 +603,7 @@ impl Render for ExportPage {
         }
         let running = self.running();
         let selected = self.selected(cx).cloned();
+        let bulk = selected.as_ref().and_then(|s| s.kind.bulk_export());
         let exported = match &self.status {
             Status::Ended(Outcome::Succeeded, _, out) => Some(out.clone()),
             _ => None,
@@ -717,6 +728,20 @@ impl Render for ExportPage {
                         })),
                 )
                 .children(self.filtered.then(|| self.filter.view(running, cx)))
+                .children(bulk.map(|_| {
+                    Checkbox::new("bulk")
+                        .label("Use a bulk export")
+                        .checked(self.bulk)
+                        .disabled(running)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.bulk = *checked;
+                            cx.notify();
+                        }))
+                }))
+                .children(
+                    bulk.filter(|_| self.bulk)
+                        .map(|needs| ui::bulk_note(needs, cx)),
+                )
                 .children(self.job_name.as_ref().map(|name| {
                     labelled(
                         "Job name",
@@ -862,9 +887,11 @@ mod tests {
 
                 v.types.update(cx, |f, cx| f.set_value("Other", window, cx));
                 let mut some = job.clone();
+                some.bulk = true;
                 some.filter = Filter::from_fields("2026-01-01", "", "p1, p2", "").unwrap();
                 v.open_job(&some, window, cx);
-                assert_eq!(v.fields(cx).unwrap().filter, some.filter);
+                let fields = v.fields(cx).unwrap();
+                assert_eq!((fields.filter, fields.bulk), (some.filter, true));
                 // Types that are not of patients are named, and can be left out.
                 v.types
                     .update(cx, |f, cx| f.set_value("Organization, Patient", window, cx));
