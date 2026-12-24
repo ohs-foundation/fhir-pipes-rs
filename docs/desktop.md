@@ -1,6 +1,6 @@
-# The desktop app
+# FHIR Pipes Studio
 
-FHIR Pipes for the Mac exports resources from a FHIR server, turns them into tables, and runs SQL over them. It runs the same `fhir-pipes` program that you can use on the command line.
+FHIR Pipes Studio is the desktop app for the Mac. It exports resources from a FHIR server, turns them into tables, and runs SQL over them. It runs the same `fhir-pipes` program that you can use on the command line.
 
 The app is a prototype and is not in the releases yet. To build it, see [crates/desktop/macos](../crates/desktop/macos/README.md).
 
@@ -54,7 +54,7 @@ The rows below the columns are made from the data chosen at "Try on", and change
 
 A query is SQL over the tables of your views. At "Tables from", choose an export or a warehouse. **Save** keeps the query, and **Export rows…** writes its rows as CSV.
 
-Queries and OMOP need the [DuckDB](https://duckdb.org/install) program.
+Queries and OMOP use [DuckDB](https://duckdb.org), which is inside the app.
 
 ## Warehouses
 
