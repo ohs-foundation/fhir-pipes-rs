@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
-use crate::export_page::note_problem;
+use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::settings::typed_folder;
@@ -25,7 +25,7 @@ use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
 use crate::sources::{Import, LastImport, Source};
 use crate::ui::{
-    Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
+    self, Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
 };
 
 /// What the page asks for.
@@ -218,7 +218,7 @@ impl SourcePage {
         if let Some(run) = &self.run {
             run.stop();
             self.step = Some(Step::Stopping);
-            self.message = Message::Info("Stopping…".into());
+            self.message = Message::Info(ui::STOPPING.into());
             cx.notify();
         }
     }
@@ -275,7 +275,7 @@ impl SourcePage {
                 Message::Stopped(format!("Stopped after {took}. No resources were written.").into())
             }
             Outcome::Failed(why) => {
-                let why = started.problem.unwrap_or(why);
+                let why = why_failed(started.problem, why);
                 Message::Problem(format!("Failed after {took}: {why}").into())
             }
         };
@@ -525,7 +525,7 @@ mod tests {
                 assert!(
                     page.message
                         .problem()
-                        .ends_with("fhir-pipes-dhis2: HTTP 401")
+                        .ends_with("a second: HTTP 401")
                 );
                 assert!(page.source.last.is_none());
 

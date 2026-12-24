@@ -292,6 +292,8 @@ impl ViewsPage {
             Some("Enter a name.".to_string())
         } else if resource.is_empty() {
             Some("Enter the type of resource it reads.".to_string())
+        } else if !resource.starts_with(|c: char| c.is_ascii_uppercase()) {
+            Some("FHIR's types begin with a capital, such as Patient or Observation.".into())
         } else if let Err(why) = View::parse(text.clone(), true) {
             Some(why)
         } else if file.exists() {

@@ -237,6 +237,10 @@ fn cells_in(cols: &[Col], cells: impl IntoIterator<Item = AnyElement>) -> Div {
         }))
 }
 
+/// What is said after Stop: a program ends its request first, and a second
+/// stop makes it exit at once.
+pub const STOPPING: &str = "Stopping… Press Stop again to stop at once.";
+
 /// Enter in one of these fields does what the form's main button does.
 pub fn on_enter<T: 'static>(
     fields: &[&Entity<InputState>],

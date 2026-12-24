@@ -26,7 +26,7 @@ use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{body, choose_path, follow, header, labelled, muted, page};
+use crate::ui::{self, body, choose_path, follow, header, labelled, muted, page};
 
 /// What the page asks the window for.
 pub enum Ask {
@@ -427,6 +427,10 @@ impl ExportPage {
             return;
         };
         let seconds = started.clock.elapsed().as_secs();
+        let outcome = match outcome {
+            Outcome::Failed(why) => Outcome::Failed(why_failed(started.problem, why)),
+            other => other,
+        };
         let Export {
             server,
             types,
@@ -450,10 +454,7 @@ impl ExportPage {
             out: out.clone(),
             started: started.at,
             seconds,
-            outcome: match &outcome {
-                Outcome::Failed(why) => Outcome::Failed(started.problem.unwrap_or(why.clone())),
-                other => other.clone(),
-            },
+            outcome: outcome.clone(),
         };
         let recorded = self.jobs.update(cx, |jobs, cx| {
             jobs.set_busy(false, cx);
@@ -486,7 +487,7 @@ impl ExportPage {
             Status::Saved(text) => (theme.success, text.clone()),
             Status::SigningIn => (theme.foreground, "Reading the Keychain…".into()),
             Status::Running => (theme.foreground, "Exporting…".into()),
-            Status::Stopping => (theme.foreground, "Stopping…".into()),
+            Status::Stopping => (theme.foreground, ui::STOPPING.into()),
             Status::Ended(Outcome::Succeeded, secs, _) => (
                 theme.success,
                 format!("Finished in {}", duration(*secs)).into(),
@@ -495,9 +496,10 @@ impl ExportPage {
                 theme.warning,
                 format!("Stopped after {}", duration(*secs)).into(),
             ),
-            Status::Ended(Outcome::Failed(why), ..) => {
-                (theme.danger, format!("Failed ({why})").into())
-            }
+            Status::Ended(Outcome::Failed(why), secs, _) => (
+                theme.danger,
+                format!("Failed after {}: {why}", duration(*secs)).into(),
+            ),
         };
         div()
             .min_w_0()
@@ -522,6 +524,15 @@ pub fn note_problem(problem: &mut Option<String>, line: &str) {
         // A server's answer can follow on the lines below, as JSON.
         *problem = Some(line.trim_end_matches([' ', ':', '{']).to_string());
     }
+}
+
+/// Why a run failed: the program's own message, or how it ended without one.
+pub fn why_failed(problem: Option<String>, ended: String) -> String {
+    let Some(problem) = problem else {
+        return ended;
+    };
+    let told = ENDED_BY.iter().find_map(|name| problem.strip_prefix(name));
+    told.map_or(problem.clone(), str::to_string)
 }
 
 fn job_of(export: &Export, id: String, name: String) -> Job {
@@ -693,6 +704,11 @@ impl Render for ExportPage {
             .child(self.status_line(cx))
             .child(div().flex_1())
             .children(exported.clone().map(|out| {
+                Button::new("show-export")
+                    .label("Show in Finder")
+                    .on_click(move |_, _, cx| cx.open_with_system(&out))
+            }))
+            .children(exported.clone().map(|out| {
                 Button::new("to-omop")
                     .label("Convert to OMOP…")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Omop(out.clone()))))
@@ -835,10 +851,7 @@ mod tests {
                     panic!("{:?}", jobs.runs())
                 };
                 assert_eq!(first.job.as_deref(), Some(id.as_str()));
-                assert_eq!(
-                    first.outcome,
-                    Outcome::Failed("fhir-pipes: HTTP 404".into())
-                );
+                assert_eq!(first.outcome, Outcome::Failed("HTTP 404".into()));
                 assert_eq!((&second.job, second.server.as_str()), (&None, "Clinic"));
             })
             .unwrap();
