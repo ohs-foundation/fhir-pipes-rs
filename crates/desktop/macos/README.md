@@ -1,11 +1,11 @@
 # The Mac app
 
-`bundle.sh` builds `FHIR Pipes.app` and a zip of it in
+`bundle.sh` builds `FHIR Pipes Studio.app` and a zip of it in
 `crates/desktop/target/macos`:
 
 ```sh
 crates/desktop/macos/bundle.sh
-open "crates/desktop/target/macos/FHIR Pipes.app"
+open "crates/desktop/target/macos/FHIR Pipes Studio.app"
 ```
 
 It is built for the Mac it runs on. `--target x86_64-apple-darwin` or
@@ -57,7 +57,7 @@ For each version:
 export CODESIGN_IDENTITY='Developer ID Application: Example Org (AB12CD34EF)'
 crates/desktop/macos/bundle.sh
 cd crates/desktop/target/macos
-../../macos/notarize.sh "FHIR Pipes.app" FHIR-Pipes-*.zip
+../../macos/notarize.sh "FHIR Pipes Studio.app" FHIR-Pipes-Studio-*.zip
 ```
 
 The last line it prints is the zip to give out. Keep the bundle identifier,

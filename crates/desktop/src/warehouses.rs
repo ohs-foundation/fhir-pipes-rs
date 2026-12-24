@@ -18,7 +18,9 @@ const CONFIG: &str = "fhir-pipes.toml";
 /// The folder the views are copied to; `views` is the one refresh writes.
 const DEFINITIONS: &str = "view-definitions";
 /// The first line of a config this app wrote, and may replace.
-const MARKER: &str = "# Written by the FHIR Pipes app, which replaces this file on each refresh.";
+const MARKER: &str = "# Written by FHIR Pipes Studio, which replaces this file on each refresh.";
+/// The first line from before the app had that name.
+const EARLIER_MARKER: &str = "# Written by the FHIR Pipes app,";
 const DATABASE_ENV: &str = "FHIR_PIPES_DATABASE_URL";
 
 /// Where a warehouse's resources come from.
@@ -103,7 +105,7 @@ impl Warehouse {
         let failed =
             |path: &Path, e: std::io::Error| format!("Could not write {}: {e}", path.display());
         match std::fs::read_to_string(&config) {
-            Ok(text) if !text.starts_with(MARKER) => {
+            Ok(text) if !text.starts_with(MARKER) && !text.starts_with(EARLIER_MARKER) => {
                 return Err(format!(
                     "{} was not written by this app. Choose another folder.",
                     config.display()
@@ -483,6 +485,17 @@ mod tests {
         let err = warehouse(dir.path()).prepare(Some(&server()), &[]);
         assert!(err.unwrap_err().contains("not written by this app"));
         assert!(!dir.path().join(DEFINITIONS).exists());
+    }
+
+    #[test]
+    fn a_config_from_before_the_app_was_renamed_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(CONFIG);
+        let earlier =
+            "# Written by the FHIR Pipes app, which replaces this file on each refresh.\n";
+        std::fs::write(&config, earlier).unwrap();
+        warehouse(dir.path()).prepare(Some(&server()), &[]).unwrap();
+        assert!(std::fs::read_to_string(config).unwrap().starts_with(MARKER));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 # attaches the ticket, so that it opens on any Mac. README.md in this folder
 # says how to set up the "fhir-pipes" keychain profile.
 #
-#   crates/desktop/macos/notarize.sh "path/to/FHIR Pipes.app" path/to/FHIR-Pipes.zip
+#   crates/desktop/macos/notarize.sh "path/to/FHIR Pipes Studio.app" path/to/FHIR-Pipes-Studio.zip
 #
 # The zip is what Apple gets; afterwards it is made again from the app with
 # its ticket.

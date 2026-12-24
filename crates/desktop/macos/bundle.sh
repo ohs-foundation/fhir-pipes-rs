@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds "FHIR Pipes.app", with fhir-pipes, fhir-pipes-dhis2 and DuckDB inside
+# Builds "FHIR Pipes Studio.app", with fhir-pipes, fhir-pipes-dhis2 and DuckDB inside
 # it, and a zip of it, in crates/desktop/target/macos (or --out DIR).
 #
 #   crates/desktop/macos/bundle.sh [--target TRIPLE] [--out DIR]
@@ -63,11 +63,11 @@ if ! echo "$duckdb_sha256  $download" | shasum -a 256 -c - >/dev/null; then
     exit 1
 fi
 
-app="$out/FHIR Pipes.app"
-zip="$out/FHIR-Pipes-$version-$arch.zip"
+app="$out/FHIR Pipes Studio.app"
+zip="$out/FHIR-Pipes-Studio-$version-$arch.zip"
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$window/fhir-pipes-desktop" "$tools/fhir-pipes" "$tools/fhir-pipes-dhis2" "$app/Contents/MacOS/"
+cp "$window/fhir-pipes-studio" "$tools/fhir-pipes" "$tools/fhir-pipes-dhis2" "$app/Contents/MacOS/"
 tar -xzf "$download" -C "$app/Contents/MacOS" duckdb
 cp "$here/AppIcon.icns" "$root/LICENSE" "$app/Contents/Resources/"
 cp -R "$here/licenses" "$app/Contents/Resources/licenses"
