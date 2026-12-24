@@ -75,6 +75,12 @@ range of dates, or belong to some patients or to the members of a Group. These a
 an export into a folder that has a complete one. It cannot be combined with "Only what
 changed", or used with a HAPI FHIR database.
 
+"Use a bulk export" adds `--bulk` to an export, and `fetch = "bulk"` to a warehouse's
+config: the server makes a [Bulk Data `$export`](../../docs/export.md#bulk-data-export).
+The page says what the chosen type of server needs for it. A HAPI database has none, so the
+checkbox is not shown for it. For Medplum, patients and "Updated before" are refused, which
+its `$export` does not have.
+
 ## Progress
 
 Exports, jobs and warehouse refreshes show a bar for each resource type while they run.

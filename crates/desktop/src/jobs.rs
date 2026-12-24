@@ -29,6 +29,9 @@ pub struct Job {
     /// It can have the ids of patients.
     #[serde(default, skip_serializing_if = "Filter::is_all")]
     pub filter: Filter,
+    /// It uses a Bulk Data `$export`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bulk: bool,
 }
 
 /// The saved jobs, in the order they were added, and their file.
@@ -237,6 +240,7 @@ mod tests {
             out: "/data/raw".into(),
             incremental: true,
             filter: Filter::default(),
+            bulk: false,
         }
     }
 

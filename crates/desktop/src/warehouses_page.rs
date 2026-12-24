@@ -522,6 +522,7 @@ mod tests {
             name: "Clinic".into(),
             source: Source::Server("gone".into()),
             folder: dir.path().join("w"),
+            bulk: false,
             views: vec!["Patients".into()],
             queries: Vec::new(),
             locations: false,

@@ -45,6 +45,9 @@ pub struct Warehouse {
     pub name: String,
     pub source: Source,
     pub folder: PathBuf,
+    /// Use a Bulk Data `$export`, where its server can have one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bulk: bool,
     /// The names of the views its tables are made with.
     pub views: Vec<String>,
     /// The names of the saved queries whose results are tables too.
@@ -241,7 +244,7 @@ impl Warehouse {
                         )
                     },
                 ));
-                config.server = Some(ServerSection::of(server));
+                config.server = Some(ServerSection::of(server, self.bulk));
             }
         }
         if let Some(schema) = &self.schema {
@@ -433,13 +436,16 @@ struct ServerSection<'a> {
 }
 
 impl<'a> ServerSection<'a> {
-    fn of(server: &'a Server) -> Self {
+    fn of(server: &'a Server, bulk: bool) -> Self {
         let signs = |s: SignIn| server.sign_in == s;
         ServerSection {
             base: &server.url,
             name: "server",
             kind: server.kind.flag(),
-            fetch: (server.kind == Kind::HapiDatabase).then_some("hapi-db"),
+            fetch: match server.kind.bulk_export() {
+                None => Some("hapi-db"),
+                Some(_) => bulk.then_some("bulk"),
+            },
             username: signs(SignIn::Password).then_some(&server.account),
             token_url: (signs(SignIn::ClientSecret) || signs(SignIn::ClientKey))
                 .then(|| server.token_endpoint()),
@@ -527,6 +533,7 @@ mod tests {
             name: "Clinic".into(),
             source: Source::Server("s1".into()),
             folder: folder.to_path_buf(),
+            bulk: false,
             views: vec!["Patients".into()],
             queries: Vec::new(),
             locations: false,
@@ -569,6 +576,7 @@ mod tests {
             views: vec!["Patients".into(), "MedicationRequests".into()],
             not_loaded: vec!["Patients".into(), "Gone".into()],
             only_changes: true,
+            bulk: true,
             ..w.clone()
         };
         let some = some.checked().unwrap();
@@ -577,6 +585,7 @@ mod tests {
         let database = &config["database"];
         assert_eq!(database["tables"].to_string(), r#"["medication_requests"]"#);
         assert_eq!(database["mode"].as_str(), Some("upsert"));
+        assert_eq!(config["server"]["fetch"].as_str(), Some("bulk"));
 
         // A view no longer chosen is removed, and the config replaced.
         w.prepare(Some(&server()), &[], &[]).unwrap();
