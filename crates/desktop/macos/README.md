@@ -12,14 +12,21 @@ It is built for the Mac it runs on. `--target x86_64-apple-darwin` or
 `--target aarch64-apple-darwin` builds for the other kind, once
 `rustup target add` has installed that target.
 
-The app holds `fhir-pipes`, `fhir-pipes-dhis2` and `duckdb` in
-`Contents/MacOS`, so nothing else has to be installed. Its version is the one
+The app holds `fhir-pipes`, `fhir-pipes-dhis2`, `duckdb`, `rclone` (uploads
+to a bucket) and `tippecanoe` (map tiles) in `Contents/MacOS`, so nothing else
+has to be installed. Its version is the one
 in `crates/desktop/Cargo.toml`.
 
 `duckdb` is DuckDB's own build, from its GitHub release. `bundle.sh` names the
 version and its checksums, and downloads it once. It keeps DuckDB's signature,
 which allows it to load extensions such as `spatial`; signed again without
-that entitlement it could not. Its licence is in [licenses](licenses).
+that entitlement it could not.
+
+`rclone` is also its makers' own build, checked the same way. `tippecanoe` has
+no builds to download, so `bundle.sh` builds it from its source and keeps the
+result for the next time. Both are signed with the app. The licences of all
+three are in [licenses](licenses). A new version of `tippecanoe` can have
+parts from other projects, whose licences go in its file.
 
 `icon.swift` draws `AppIcon.icns`. After changing it:
 

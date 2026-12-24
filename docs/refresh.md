@@ -8,7 +8,8 @@ can also build map tiles of the Location registry, load PostgreSQL, run your
 own commands afterwards, and mirror the warehouse to object storage.
 
 Tiles use duckdb and tippecanoe, pushing uses rclone, and `catalog.duckdb`
-uses duckdb. Only the tools the chosen steps need must be installed.
+uses duckdb. Only the tools the chosen steps need must be installed. One that
+is in the folder of `fhir-pipes` itself is used before one on the `PATH`.
 `--help` lists every flag.
 
 ## Run
@@ -39,6 +40,13 @@ holding the warehouse after `--lock-timeout`).
 | `database` | the view tables, `location_hierarchy` and the Library results into PostgreSQL, and the SQLViews as views; only with a `[database]` section. See [Database](#database) | |
 | `hooks` | the config's commands, in order. See [Hooks](#hooks) | the commands |
 | `push` | `rclone sync` of the configured directories and files; only with `--push` | rclone |
+
+`tiles` makes each archive that the registry has places for: `admin` from
+polygons of type `admin-unit`, `facilities` and `settlements` from points of
+type `facility` and `settlement`, `catchments` from polygons of type
+`facility-catchment` and `settlement-catchment`. A run with no `admin-unit`
+polygons stops when the warehouse already has `tiles/admin.pmtiles`, so that
+maps do not lose their boundaries unnoticed.
 
 `locations` runs first, then `views` and `tiles` side by side, then
 `libraries`, the manifest, the catalog and the database. The tables and files are then

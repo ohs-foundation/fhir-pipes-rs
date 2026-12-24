@@ -18,7 +18,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
     // The bucket itself is listed, not the remote's buckets: a key that is
     // limited to one bucket may not list them all.
     let bucket = format!("{}:{}", p.remote, p.bucket);
-    tools::output(Command::new(&s.rclone).args(["lsd", &bucket])).with_context(|| {
+    tools::output(tools::command(&s.rclone).args(["lsd", &bucket])).with_context(|| {
         format!(
             "cannot read bucket {} on rclone remote {}",
             p.bucket, p.remote
@@ -35,7 +35,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         if !src.is_dir() {
             continue;
         }
-        let mut cmd = Command::new(&s.rclone);
+        let mut cmd = tools::command(&s.rclone);
         cmd.arg("sync");
         if s.dry_run {
             cmd.arg("--dry-run");
@@ -72,7 +72,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         if !src.is_file() || managed.contains(&file.as_str()) {
             continue;
         }
-        let mut cmd = Command::new(&s.rclone);
+        let mut cmd = tools::command(&s.rclone);
         cmd.arg("copyto");
         if s.dry_run {
             cmd.arg("--dry-run");
@@ -106,7 +106,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
                 }
                 continue;
             }
-            let mut cmd = Command::new(&s.rclone);
+            let mut cmd = tools::command(&s.rclone);
             cmd.arg("copyto");
             if s.dry_run {
                 cmd.arg("--dry-run");
