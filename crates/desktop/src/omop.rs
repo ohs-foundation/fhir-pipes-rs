@@ -222,10 +222,15 @@ fn csv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// The duckdb program: the one beside fhir-pipes, which comes with the app,
+/// The duckdb program that conversions and queries use.
+pub fn find_duckdb() -> Option<PathBuf> {
+    find_program("duckdb")
+}
+
+/// The program `name`: the one beside fhir-pipes, which comes with the app,
 /// else the first on the PATH, else in the places it is installed to. An app
 /// that is opened from the Finder has a short PATH.
-pub fn find_duckdb() -> Option<PathBuf> {
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let fhir_pipes = process::program();
@@ -240,7 +245,7 @@ pub fn find_duckdb() -> Option<PathBuf> {
             "/usr/local/bin".into(),
         ])
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("duckdb"))
+        .map(|dir| dir.join(name))
         .find(|program| {
             std::fs::metadata(program)
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
