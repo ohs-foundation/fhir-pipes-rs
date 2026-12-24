@@ -11,6 +11,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, SharedString, Win
 
 use crate::conversions::Which;
 use crate::jobs::{duration, local_time, thousands};
+use crate::places_page::PlacesPage;
 use crate::source_form::{Done, SourceForm};
 use crate::source_page::{self, SourcePage};
 use crate::sources::{Kind, Source, Sources};
@@ -33,11 +34,28 @@ pub struct SourcesPage {
     /// Shown in place of the list while a source is added or changed.
     form: Option<Entity<SourceForm>>,
     /// The pages of the sources that were opened, by id.
-    pages: HashMap<String, Entity<SourcePage>>,
+    pages: HashMap<String, Opened>,
     /// The id of the source whose page is shown.
     open: Option<String>,
     /// Why the settings file could not be written.
     problem: Option<String>,
+}
+
+/// The page of a source.
+#[derive(Clone)]
+enum Opened {
+    /// One whose records are converted.
+    Source(Entity<SourcePage>),
+    Places(Entity<PlacesPage>),
+}
+
+impl Opened {
+    fn running(&self, cx: &App) -> bool {
+        match self {
+            Opened::Source(page) => page.read(cx).running(),
+            Opened::Places(page) => page.read(cx).running(),
+        }
+    }
 }
 
 impl EventEmitter<Ask> for SourcesPage {}
@@ -65,13 +83,15 @@ impl SourcesPage {
     /// The page was opened: there may be other conversions now.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         for page in self.pages.values() {
-            page.update(cx, |page, cx| page.look(cx));
+            if let Opened::Source(page) = page {
+                page.update(cx, |page, cx| page.look(cx));
+            }
         }
     }
 
     /// Whether a source is being imported.
     pub fn busy(&self, cx: &App) -> bool {
-        self.pages.values().any(|page| page.read(cx).running())
+        self.pages.values().any(|page| page.running(cx))
     }
 
     /// Opens the form for `saved`, or for a new source of this kind.
@@ -114,33 +134,44 @@ impl SourcesPage {
             let Some(source) = source.cloned() else {
                 return;
             };
-            let opened = cx.new(|cx| SourcePage::new(&self.settings, source, window, cx));
-            cx.subscribe(&opened, |this, _, ask: &source_page::Ask, cx| {
-                match ask {
-                    source_page::Ask::Back => this.open = None,
-                    source_page::Ask::Save(source) => {
-                        let saved = this.sources.as_mut().map_err(|why| why.clone());
-                        this.problem = saved.and_then(|s| s.save(*source.clone())).err();
-                    }
-                    source_page::Ask::Tables(out) => cx.emit(Ask::Tables(out.clone())),
-                    source_page::Ask::Conversion(which) => cx.emit(Ask::Conversion(which.clone())),
-                }
-                cx.notify();
-            })
-            .detach();
-            // The list and the sidebar show whether it is importing.
-            cx.observe(&opened, |_, _, cx| cx.notify()).detach();
+            let opened = if source.kind == Kind::Places {
+                let page = cx.new(|cx| PlacesPage::new(source, window, cx));
+                self.listen(&page, cx);
+                Opened::Places(page)
+            } else {
+                let page = cx.new(|cx| SourcePage::new(&self.settings, source, window, cx));
+                self.listen(&page, cx);
+                Opened::Source(page)
+            };
             self.pages.insert(id.to_string(), opened);
         }
         self.open = Some(id.to_string());
         cx.notify();
     }
 
+    fn listen<P: EventEmitter<source_page::Ask>>(&self, page: &Entity<P>, cx: &mut Context<Self>) {
+        cx.subscribe(page, |this, _, ask: &source_page::Ask, cx| {
+            match ask {
+                source_page::Ask::Back => this.open = None,
+                source_page::Ask::Save(source) => {
+                    let saved = this.sources.as_mut().map_err(|why| why.clone());
+                    this.problem = saved.and_then(|s| s.save(*source.clone())).err();
+                }
+                source_page::Ask::Tables(out) => cx.emit(Ask::Tables(out.clone())),
+                source_page::Ask::Conversion(which) => cx.emit(Ask::Conversion(which.clone())),
+            }
+            cx.notify();
+        })
+        .detach();
+        // The list and the sidebar show whether it is importing.
+        cx.observe(page, |_, _, cx| cx.notify()).detach();
+    }
+
     fn row(&self, source: &Source, cx: &Context<Self>) -> impl IntoElement + use<> {
         let importing = self
             .pages
             .get(&source.id)
-            .is_some_and(|page| page.read(cx).running());
+            .is_some_and(|page| page.running(cx));
         let last: AnyElement = match &source.last {
             _ if importing => "Importing…".into_any_element(),
             None => muted("Not yet", cx).into_any_element(),
@@ -172,6 +203,7 @@ impl SourcesPage {
                     .child(match source.kind {
                         Kind::Dhis2 => source.url.clone(),
                         Kind::Records => short(&source.records),
+                        Kind::Places => short(&source.places.boundaries),
                     })
                     .into_any_element(),
                 last,
@@ -213,7 +245,11 @@ impl Render for SourcesPage {
             .clone()
             .map(|why| div().flex_none().text_color(cx.theme().danger).child(why));
         if let Some(opened) = self.open.as_ref().and_then(|id| self.pages.get(id)) {
-            return page().children(problem).child(opened.clone());
+            let page = page().children(problem);
+            return match opened.clone() {
+                Opened::Source(opened) => page.child(opened),
+                Opened::Places(opened) => page.child(opened),
+            };
         }
         let list = match &self.sources {
             Err(why) => div()
@@ -222,7 +258,8 @@ impl Render for SourcesPage {
                 .into_any_element(),
             Ok(sources) if sources.sources.is_empty() => muted(
                 "None yet. Add a DHIS2 server to turn its org units, indicators and values into \
-                 FHIR resources, or another system whose records you have as files.",
+                 FHIR resources, another system whose records you have as files, or files of \
+                 boundaries and sites.",
                 cx,
             )
             .into_any_element(),
@@ -237,6 +274,14 @@ impl Render for SourcesPage {
                     "External sources",
                     "Systems whose data is turned into FHIR resources",
                     cx,
+                )
+                .child(
+                    Button::new("add-places")
+                        .label("Add boundaries and sites…")
+                        .disabled(self.sources.is_err())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_form(None, Kind::Places, window, cx)
+                        })),
                 )
                 .child(
                     Button::new("add-records")
@@ -308,7 +353,9 @@ mod tests {
             .update(cx, |sources, window, cx| {
                 assert!(sources.form.is_none());
                 let id = sources.open.clone().unwrap();
-                let opened = sources.pages[&id].clone();
+                let Opened::Source(opened) = sources.pages[&id].clone() else {
+                    panic!("it has another page");
+                };
                 opened.update(cx, |_, cx| cx.emit(source_page::Ask::Back));
                 let saved = sources.sources.as_ref().unwrap().get(&id).cloned();
                 sources.open_form(saved, Kind::Dhis2, window, cx);

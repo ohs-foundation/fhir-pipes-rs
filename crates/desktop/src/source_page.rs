@@ -539,7 +539,7 @@ impl SourcePage {
             .max_w(px(720.))
             .map(|this| match self.source.kind {
                 Kind::Dhis2 => this.child(self.dhis2_fields(cx)).child(self.conversion(cx)),
-                Kind::Records => this
+                Kind::Records | Kind::Places => this
                     .child(self.conversion(cx))
                     .child(self.records_field(cx)),
             })

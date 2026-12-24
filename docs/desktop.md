@@ -46,6 +46,18 @@ Open **External sources** and add your DHIS2 server. Its org units, indicators a
 
 In **External sources**, click **Add other system…** and give it a name. Choose the conversion, the folder with the system's records, and where the FHIR files go. The folder has one NDJSON file for each type of record, and the page lists the names the conversion reads. A conversion for the campaigns, places and products of DIGIT is included.
 
+### From files of boundaries and facilities
+
+In **External sources**, click **Add boundaries and sites…** to make Locations of a country's administrative units, and of its facilities, settlements or schools.
+
+1. Choose the boundaries: a GeoJSON file in WGS 84 with one feature for each unit of the lowest level, and the names of the units above it as properties. Files from OCHA, GADM and GRID3 are like this.
+2. Enter the country and its code. The code is the start of every unit's id.
+3. Check the levels. They are suggested from the names of the properties.
+4. To add sites, choose a CSV file with their coordinates and the names of the units they are in. The columns are suggested, and each site needs an id that stays the same.
+5. Choose the output folder and click **Import**.
+
+A site whose unit is not found under the name in the file is put in the lowest unit that is, and the page says how many there were. Without a profile of your own, the resources get the codes and profiles of the Integrated Campaign Registry; [profiles.md](profiles.md) describes the file, and [locations.md](locations.md) has the two commands that the page runs.
+
 ### Change how records become FHIR
 
 **Conversions** lists the ones that are included, with every file they are made of: maps, code tables, SQL and tests. To change one, open it and click **Edit a copy**. **Check** looks for mistakes, and **Run tests** converts the test records and compares the results with the expected ones. Then choose your copy on the external source's page. **Add folder…** lists a conversion that you have on this Mac. The conversions of a guide that you linked under **Views** are listed too, with the guide's name; [import.md](import.md#what-a-guides-author-includes) says what the guide must have. [import.md](import.md) describes the files.
