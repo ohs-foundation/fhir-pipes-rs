@@ -961,3 +961,37 @@ fn a_view_over_bundles_reads_the_bundles() {
         r#"{"id":"p1"}"#
     );
 }
+
+/// The starter tables of the desktop app, which has a workspace of its own.
+#[test]
+fn the_desktop_apps_starter_views_lint_and_run_together() {
+    let starters = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/desktop/views");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&starters).unwrap() {
+        let path = entry.unwrap().path();
+        views().arg("lint").arg(&path).assert().success();
+        names.push(path.file_stem().unwrap().to_str().unwrap().to_string());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.ndjson");
+    let observation = r#"{"resourceType":"Observation","id":"o1","status":"final","subject":{"reference":"Patient/p1"},"code":{"text":"Weight"},"effectiveDateTime":"2026-06-01T10:00:00Z","valueQuantity":{"value":71.5,"unit":"kg"}}"#;
+    let patient = r#"{"resourceType":"Patient","id":"p1","name":[{"family":"Banda","given":["Ruth"]}],"birthDate":"1990-04-02"}"#;
+    fs::write(&input, format!("{patient}\n{observation}\n")).unwrap();
+    let out = dir.path().join("out");
+    views()
+        .arg("run")
+        .arg(&starters)
+        .arg("--input")
+        .arg(&input)
+        .arg("--out")
+        .arg(&out)
+        .assert()
+        .success();
+    for name in names {
+        assert!(out.join(format!("{name}.csv")).is_file(), "{name}");
+    }
+    let patients = fs::read_to_string(out.join("Patients.csv")).unwrap();
+    assert!(patients.contains("p1,Banda,Ruth,,1990-04-02"), "{patients}");
+    let observations = fs::read_to_string(out.join("Observations.csv")).unwrap();
+    assert!(observations.contains("71.5,kg"), "{observations}");
+}

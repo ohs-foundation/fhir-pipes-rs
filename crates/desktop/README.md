@@ -1,7 +1,8 @@
 # fhir-pipes-desktop
 
-A window for `fhir-pipes export`: a saved server, resource types, output folder,
-Start, Stop, and the output as it arrives. It is a prototype and is not released.
+A window for `fhir-pipes`. It downloads FHIR resources from a saved server, keeps
+exports as jobs to run again, and makes tables from what was downloaded. It is a
+prototype and is not released.
 
 It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
@@ -24,8 +25,37 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
   path is saved.
 - An export gets the credentials in its environment, not in its arguments. The
   `FHIR_PIPES_*` credentials the app was started with are not passed on.
-- "Test connection" runs `fhir-pipes check`, so `fhir-pipes` must have that
-  command.
+- "Test connection" runs `fhir-pipes check`.
+
+## Resource types
+
+Types can be typed, or chosen from the server's own list with "Choose…" next to
+them. The list is `fhir-pipes check --list-types --json`, so `fhir-pipes` must be
+new enough to have those options. It appears at once, and the counts fill in as
+the server answers. Types with no resources are hidden until "Show the empty
+types" is on.
+
+## Jobs
+
+"Save as job…" keeps the server, types, output folder and "Only what changed"
+under a name. Saving again under the same name updates the job. The Jobs tab runs
+jobs, and lists the last 200 exports with how each ended and how many resources
+its files had.
+
+Jobs are in `jobs.json` and past exports in `history.json`, next to
+`servers.json`. They hold no secrets and no resources. A job is run only when its
+button is clicked; there is no schedule.
+
+## Tables
+
+The Tables tab makes one CSV or Parquet file per table from the NDJSON files of an
+export, with `fhir-pipes views run`. Parquet files have date and timestamp columns.
+Tables are moved into the output folder when all are complete, so stopping leaves
+the earlier ones. "Preview" runs one table on the first 100 resources.
+
+Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
+Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
+views folder" opens it. One with the name of the app's own takes its place.
 
 ## Building
 

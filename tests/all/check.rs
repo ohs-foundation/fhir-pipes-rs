@@ -123,3 +123,84 @@ fn an_unreachable_server_fails() {
     assert_eq!(code, Some(1));
     assert!(err.contains("cannot reach"), "{err}");
 }
+
+/// Metadata naming types that can and cannot be searched.
+fn metadata_with_types(server: &Server) {
+    let search = json!([{"code": "read"}, {"code": "search-type"}]);
+    server.expect(
+        Expectation::matching(request::path("/fhir/metadata")).respond_with(json_encoded(json!({
+            "resourceType": "CapabilityStatement", "fhirVersion": "4.0.1",
+            "software": {"name": "HAPI"},
+            "rest": [{"mode": "server", "resource": [
+                {"type": "Patient", "interaction": search},
+                {"type": "Binary", "interaction": [{"code": "read"}]},
+                {"type": "Encounter"},
+            ]}],
+        }))),
+    );
+}
+
+#[test]
+fn the_types_are_listed_with_their_counts() {
+    let server = Server::run();
+    metadata_with_types(&server);
+    server.expect(
+        Expectation::matching(all_of![
+            request::path("/fhir/Patient"),
+            request::query(url_decoded(contains(("_summary", "count")))),
+        ])
+        .respond_with(json_encoded(
+            json!({"resourceType": "Bundle", "total": 881}),
+        )),
+    );
+    // Encounter may be searched but gives no count: the probe, then both ways
+    // of counting.
+    server.expect(
+        Expectation::matching(request::path("/fhir/Encounter"))
+            .times(3)
+            .respond_with(status_code(403)),
+    );
+    let (code, out, err) = run(check(&server).args(["--list-types", "--json"]));
+    assert_eq!(code, Some(0), "{err}");
+    let mut lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines.remove(0),
+        json!({"server": "HAPI, FHIR version 4.0.1", "types": ["Encounter", "Patient"]})
+    );
+    lines.sort_by_key(|l| l["type"].to_string());
+    assert_eq!(
+        lines,
+        [
+            json!({"type": "Encounter", "count": null}),
+            json!({"type": "Patient", "count": 881})
+        ]
+    );
+}
+
+#[test]
+fn listing_types_with_refused_credentials_fails() {
+    let server = Server::run();
+    metadata_with_types(&server);
+    server.expect(
+        Expectation::matching(request::path("/fhir/Encounter")).respond_with(status_code(401)),
+    );
+    let (code, out, err) = run(check(&server)
+        .arg("--list-types")
+        .env("FHIR_PIPES_TOKEN", "wrong"));
+    assert_eq!(code, Some(1), "{out}");
+    assert!(err.contains("refused the credentials"), "{err}");
+}
+
+#[test]
+fn a_server_without_metadata_cannot_list_its_types() {
+    let server = Server::run();
+    server.expect(
+        Expectation::matching(request::path("/fhir/metadata")).respond_with(status_code(403)),
+    );
+    let (code, _, err) = run(check(&server).arg("--list-types"));
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot list"), "{err}");
+}

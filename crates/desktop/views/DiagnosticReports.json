@@ -1,0 +1,76 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "DiagnosticReports",
+  "title": "Diagnostic reports",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "DiagnosticReport",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "category",
+          "path": "category.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "report",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "report_code",
+          "path": "code.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "report_system",
+          "path": "code.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "report_display",
+          "path": "code.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "effective_at",
+          "path": "effective.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "issued_at",
+          "path": "issued",
+          "type": "instant"
+        },
+        {
+          "name": "conclusion",
+          "path": "conclusion",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

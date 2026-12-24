@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Patients",
+  "title": "Patients",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Patient",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "family_name",
+          "path": "name.first().family",
+          "type": "string"
+        },
+        {
+          "name": "given_name",
+          "path": "name.first().given.first()",
+          "type": "string"
+        },
+        {
+          "name": "gender",
+          "path": "gender",
+          "type": "code"
+        },
+        {
+          "name": "birth_date",
+          "path": "birthDate",
+          "type": "date"
+        },
+        {
+          "name": "deceased",
+          "path": "deceased.ofType(boolean)",
+          "type": "boolean"
+        },
+        {
+          "name": "deceased_at",
+          "path": "deceased.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "city",
+          "path": "address.first().city",
+          "type": "string"
+        },
+        {
+          "name": "state",
+          "path": "address.first().state",
+          "type": "string"
+        },
+        {
+          "name": "country",
+          "path": "address.first().country",
+          "type": "string"
+        },
+        {
+          "name": "organization_id",
+          "path": "managingOrganization.getReferenceKey(Organization)",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

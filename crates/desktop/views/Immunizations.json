@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Immunizations",
+  "title": "Immunizations",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Immunization",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "patient.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "vaccine",
+          "path": "vaccineCode.text",
+          "type": "string"
+        },
+        {
+          "name": "vaccine_code",
+          "path": "vaccineCode.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "vaccine_system",
+          "path": "vaccineCode.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "vaccine_display",
+          "path": "vaccineCode.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "given_at",
+          "path": "occurrence.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "lot_number",
+          "path": "lotNumber",
+          "type": "string"
+        },
+        {
+          "name": "dose_number",
+          "path": "protocolApplied.first().doseNumber.ofType(positiveInt)",
+          "type": "positiveInt"
+        }
+      ]
+    }
+  ]
+}

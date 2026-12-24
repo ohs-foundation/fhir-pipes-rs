@@ -1,0 +1,101 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Observations",
+  "title": "Observations",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Observation",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "category",
+          "path": "category.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "observation",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "observation_code",
+          "path": "code.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "observation_system",
+          "path": "code.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "observation_display",
+          "path": "code.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "observed_at",
+          "path": "effective.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "value_number",
+          "path": "value.ofType(Quantity).value",
+          "type": "decimal"
+        },
+        {
+          "name": "value_unit",
+          "path": "value.ofType(Quantity).unit",
+          "type": "string"
+        },
+        {
+          "name": "value_text",
+          "path": "value.ofType(string)",
+          "type": "string"
+        },
+        {
+          "name": "value_code",
+          "path": "value.ofType(CodeableConcept).coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "value_display",
+          "path": "value.ofType(CodeableConcept).coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "value_boolean",
+          "path": "value.ofType(boolean)",
+          "type": "boolean"
+        },
+        {
+          "name": "value_integer",
+          "path": "value.ofType(integer)",
+          "type": "integer"
+        }
+      ]
+    }
+  ]
+}
