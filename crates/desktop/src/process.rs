@@ -11,8 +11,6 @@ use std::thread;
 use async_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
-use crate::servers::AUTH_ENV;
-
 /// Names the fhir-pipes binary to run, in place of the one next to this
 /// program or on the PATH.
 pub const PROGRAM_ENV: &str = "FHIR_PIPES_BIN";
@@ -47,12 +45,15 @@ impl Call {
     }
 
     /// Start `program`. Credentials are in its environment, not its
-    /// arguments, which other programs can list. Those this process was
-    /// given are left out: only the saved server's are used.
+    /// arguments, which other programs can list. The FHIR_PIPES_ variables
+    /// this process was given are left out: they would take the place of
+    /// saved settings.
     pub fn start(&self, program: &Path) -> std::io::Result<(Run, Receiver<Event>)> {
         let mut command = Command::new(program);
-        for name in AUTH_ENV {
-            command.env_remove(name);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("FHIR_PIPES_") {
+                command.env_remove(name);
+            }
         }
         let mut child = command
             .args(&self.args)

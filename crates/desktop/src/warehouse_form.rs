@@ -1,0 +1,434 @@
+// ABOUTME: The form that adds or changes a warehouse: its source, folder, tables and database.
+// ABOUTME: The database's connection string goes to the Keychain, the rest to the settings file.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
+};
+
+use crate::servers::{Server, new_id};
+use crate::ui::{Message, body, choose_path, header, labelled, muted, page};
+use crate::views::View;
+use crate::warehouses::{Source, Warehouse, Warehouses};
+
+/// The tables a new warehouse starts with.
+const FIRST_VIEWS: [&str; 3] = ["Patients", "Encounters", "Conditions"];
+
+pub enum Done {
+    Saved(Warehouses),
+    Cancelled,
+}
+
+pub struct WarehouseForm {
+    warehouses: Warehouses,
+    /// The warehouse as it was saved; `None` for a new one.
+    saved: Option<Warehouse>,
+    id: String,
+    servers: Vec<Server>,
+    views: Vec<View>,
+    name: Entity<InputState>,
+    /// The saved servers, then files.
+    source: Entity<SelectState<Vec<SharedString>>>,
+    files: Vec<PathBuf>,
+    folder: Entity<InputState>,
+    chosen: BTreeSet<String>,
+    locations: bool,
+    to_database: bool,
+    schema: Entity<InputState>,
+    connection: Entity<InputState>,
+    /// The Keychain is being written.
+    busy: bool,
+    message: Message,
+    _source_chosen: Subscription,
+}
+
+impl EventEmitter<Done> for WarehouseForm {}
+
+impl WarehouseForm {
+    pub fn new(
+        warehouses: Warehouses,
+        saved: Option<Warehouse>,
+        servers: Vec<Server>,
+        views: Vec<View>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut field = |value: String, placeholder: &'static str, masked: bool| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(masked)
+                    .default_value(value)
+            })
+        };
+        let w = saved.as_ref();
+        let schema = w.and_then(|w| w.schema.clone());
+        let to_database = schema.is_some();
+        let name = field(
+            w.map_or(String::new(), |w| w.name.clone()),
+            "Such as Clinic",
+            false,
+        );
+        let folder = field(
+            w.map_or(String::new(), |w| w.folder.display().to_string()),
+            "Folder for the tables and downloads",
+            false,
+        );
+        let connection = field(
+            String::new(),
+            if to_database {
+                "Saved in the Keychain; leave empty to keep it"
+            } else {
+                "postgres://user:password@host:5432/database"
+            },
+            true,
+        );
+        let schema = field(schema.unwrap_or_else(|| "public".into()), "", false);
+        let (row, files) = match w.map(|w| &w.source) {
+            Some(Source::Files(files)) => (Some(servers.len()), files.clone()),
+            Some(Source::Server(id)) => (servers.iter().position(|s| s.id == *id), Vec::new()),
+            None => (Some(0), Vec::new()),
+        };
+        let mut titles: Vec<SharedString> = servers.iter().map(|s| s.name.clone().into()).collect();
+        titles.push("Files on this Mac".into());
+        let row = row.map(|row| IndexPath::default().row(row));
+        let source = cx.new(|cx| SelectState::new(titles, row, window, cx));
+        let chosen = match w {
+            Some(w) => w.views.iter().cloned().collect(),
+            None => FIRST_VIEWS.map(String::from).into(),
+        };
+        WarehouseForm {
+            warehouses,
+            id: w.map_or_else(new_id, |w| w.id.clone()),
+            servers,
+            views,
+            name,
+            _source_chosen: cx
+                .subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
+                    cx.notify()
+                }),
+            source,
+            files,
+            folder,
+            chosen,
+            locations: w.is_some_and(|w| w.locations),
+            to_database,
+            schema,
+            connection,
+            busy: false,
+            message: Message::None,
+            saved,
+        }
+    }
+
+    /// `None` when its server was removed and no other is chosen yet.
+    fn source(&self, cx: &Context<Self>) -> Option<Source> {
+        let row = self.source.read(cx).selected_index(cx)?.row;
+        Some(match self.servers.get(row) {
+            Some(server) => Source::Server(server.id.clone()),
+            None => Source::Files(self.files.clone()),
+        })
+    }
+
+    /// The checked warehouse, and the connection string typed for it.
+    fn entered(&self, cx: &Context<Self>) -> Result<(Warehouse, Option<String>), String> {
+        let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
+        let warehouse = Warehouse {
+            id: self.id.clone(),
+            name: text(&self.name),
+            source: self
+                .source(cx)
+                .ok_or("Choose where the resources come from.")?,
+            folder: text(&self.folder).into(),
+            // One that was removed since is left out.
+            views: self
+                .views
+                .iter()
+                .filter(|v| self.chosen.contains(&v.name))
+                .map(|v| v.name.clone())
+                .collect(),
+            locations: self.locations,
+            schema: self.to_database.then(|| text(&self.schema)),
+        }
+        .checked()?;
+        if !self.to_database {
+            return Ok((warehouse, None));
+        }
+        let connection = text(&self.connection);
+        if connection.is_empty() {
+            if self.saved.as_ref().is_some_and(|w| w.schema.is_some()) {
+                return Ok((warehouse, None));
+            }
+            return Err("Enter the database's connection string.".into());
+        }
+        if !["postgres://", "postgresql://"]
+            .iter()
+            .any(|scheme| connection.starts_with(scheme))
+        {
+            return Err("The connection string must start with postgres://.".into());
+        }
+        Ok((warehouse, Some(connection)))
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let (warehouse, connection) = match self.entered(cx) {
+            Ok(entered) => entered,
+            Err(why) => return self.problem(why, cx),
+        };
+        let url = warehouse.keychain_url();
+        let had = self.saved.as_ref().is_some_and(|w| w.schema.is_some());
+        // The secret first: a warehouse in the list always has one.
+        let keychain = match &connection {
+            Some(connection) => {
+                Some(cx.write_credentials(&url, &warehouse.name, connection.as_bytes()))
+            }
+            None if had && warehouse.schema.is_none() => Some(cx.delete_credentials(&url)),
+            None => None,
+        };
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let kept = match keychain {
+                Some(task) => task.await.map_err(|e| e.to_string()),
+                None => Ok(()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                match kept.and_then(|()| this.warehouses.save(warehouse)) {
+                    Ok(()) => cx.emit(Done::Saved(this.warehouses.clone())),
+                    Err(why) => this.problem(why, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn problem(&mut self, why: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.message = Message::Problem(why.into());
+        cx.notify();
+    }
+
+    fn choose_files(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.files = paths;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn files_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        labelled(
+            "Files",
+            div()
+                .v_flex()
+                .gap_2()
+                .children(
+                    self.files
+                        .iter()
+                        .map(|f| div().text_sm().child(f.display().to_string())),
+                )
+                .child(
+                    div().h_flex().child(
+                        Button::new("choose-files")
+                            .small()
+                            .label("Choose…")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
+                    ),
+                )
+                .child(muted(
+                    "NDJSON files, Bundles and JSON resources, or folders of them. Each refresh \
+                     reads them all again.",
+                    cx,
+                )),
+        )
+    }
+
+    fn check(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        checked: bool,
+        cx: &Context<Self>,
+        set: impl Fn(&mut Self, bool) + 'static,
+    ) -> Checkbox {
+        Checkbox::new(id.into())
+            .label(label.into())
+            .checked(checked)
+            .disabled(self.busy)
+            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                set(this, *checked);
+                cx.notify();
+            }))
+    }
+
+    fn tables_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let views = self.views.iter().map(|view| {
+            let name = view.name.clone();
+            self.check(
+                format!("table-{name}"),
+                view.title.clone(),
+                self.chosen.contains(&name),
+                cx,
+                move |this, checked| {
+                    if checked {
+                        this.chosen.insert(name.clone());
+                    } else {
+                        this.chosen.remove(&name);
+                    }
+                },
+            )
+        });
+        labelled(
+            "Tables",
+            div().v_flex().gap_2().children(views).child(self.check(
+                "locations",
+                "Locations with boundaries, and their hierarchy",
+                self.locations,
+                cx,
+                |this, checked| this.locations = checked,
+            )),
+        )
+    }
+}
+
+impl Render for WarehouseForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy;
+        let from_files = matches!(self.source(cx), Some(Source::Files(_)));
+        let fields = div()
+            .v_flex()
+            .flex_none()
+            .max_w(px(560.))
+            .gap(px(14.))
+            .child(labelled("Name", Input::new(&self.name).disabled(busy)))
+            .child(labelled(
+                "Resources from",
+                Select::new(&self.source).disabled(busy),
+            ))
+            .when(from_files, |this| this.child(self.files_field(cx)))
+            .child(labelled(
+                "Folder",
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(Input::new(&self.folder).disabled(busy))
+                    .child(
+                        Button::new("choose-folder")
+                            .label("Choose…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                choose_path(&this.folder, true, window, cx)
+                            })),
+                    ),
+            ))
+            .child(self.tables_field(cx))
+            .child(self.check(
+                "to-database",
+                "Also load the tables into PostgreSQL",
+                self.to_database,
+                cx,
+                |this, checked| this.to_database = checked,
+            ))
+            .when(self.to_database, |this| {
+                this.child(labelled(
+                    "Connection string",
+                    Input::new(&self.connection).disabled(busy),
+                ))
+                .child(labelled("Schema", Input::new(&self.schema).disabled(busy)))
+                .child(muted(
+                    "Tables with the same names in this schema are replaced on each \
+                             refresh.",
+                    cx,
+                ))
+            });
+        let title = match &self.saved {
+            Some(saved) => format!("Edit {}", saved.name),
+            None => "Add warehouse".into(),
+        };
+        let header = header(title, "", cx)
+            .child(
+                Button::new("cancel-warehouse")
+                    .label("Cancel")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
+            )
+            .child(
+                Button::new("save-warehouse")
+                    .primary()
+                    .label("Save")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            );
+        page().child(header).child(
+            body()
+                .id("warehouse-form")
+                .overflow_y_scroll()
+                .children(self.message.line(cx))
+                .child(fields),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::Library;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_new_warehouse_needs_a_folder_and_a_connection_string(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let warehouses = Warehouses::read(dir.path()).unwrap();
+        let views = Library::read(dir.path()).views;
+        let server = Server {
+            id: "s1".into(),
+            name: "Test".into(),
+            ..Server::default()
+        };
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            WarehouseForm::new(warehouses, None, vec![server], views, window, cx)
+        });
+        window
+            .update(cx, |form, window, cx| {
+                let mut set = |field: &Entity<InputState>,
+                               text: &'static str,
+                               cx: &mut Context<WarehouseForm>| {
+                    field.update(cx, |field, cx| field.set_value(text, window, cx));
+                };
+                set(&form.name.clone(), "Clinic", cx);
+                assert!(form.entered(cx).unwrap_err().contains("folder"));
+                set(&form.folder.clone(), "/data/w", cx);
+                let (warehouse, connection) = form.entered(cx).unwrap();
+                assert_eq!(warehouse.source, Source::Server("s1".into()));
+                assert_eq!(warehouse.views, FIRST_VIEWS);
+                assert_eq!(connection, None);
+
+                form.to_database = true;
+                assert!(form.entered(cx).unwrap_err().contains("connection string"));
+                set(&form.connection.clone(), "postgres://localhost/db", cx);
+                let (warehouse, connection) = form.entered(cx).unwrap();
+                assert_eq!(warehouse.schema.as_deref(), Some("public"));
+                assert!(connection.is_some());
+            })
+            .unwrap();
+    }
+}

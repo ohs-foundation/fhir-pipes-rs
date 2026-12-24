@@ -34,11 +34,17 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
 
 /// Writes the file whole or not at all, readable by its owner only.
 pub fn write(path: &Path, settings: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    write_text(path, &(json + "\n"))
+}
+
+/// As `write`, for a file that is text.
+pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("Could not save {}: {e}", path.display());
     make_private_dir(path.parent().unwrap_or(Path::new("."))).map_err(failed)?;
-    let partial = path.with_extension("json.tmp");
-    let mut json = serde_json::to_vec_pretty(settings).map_err(|e| failed(e.into()))?;
-    json.push(b'\n');
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -46,7 +52,7 @@ pub fn write(path: &Path, settings: &impl Serialize) -> Result<(), String> {
         .mode(0o600)
         .open(&partial)
         .map_err(failed)?;
-    file.write_all(&json).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
     file.sync_all().map_err(failed)?;
     std::fs::rename(&partial, path).map_err(failed)
 }

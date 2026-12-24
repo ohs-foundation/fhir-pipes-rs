@@ -85,6 +85,11 @@ impl Shell {
             jobs.set_servers(&saved);
             jobs
         });
+        let warehouses = cx.new(|cx| {
+            let mut warehouses = WarehousesPage::new(settings);
+            warehouses.set_servers(&saved, cx);
+            warehouses
+        });
         let place = if saved.is_empty() {
             Place::Servers
         } else {
@@ -114,7 +119,7 @@ impl Shell {
             jobs,
             views: cx.new(|_| ViewsPage::new(settings)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
-            warehouses: cx.new(|_| WarehousesPage),
+            warehouses,
             sources: cx.new(|_| SourcesPage),
             back_to_exports: false,
         }
@@ -133,6 +138,8 @@ impl Shell {
                 jobs.set_servers(&saved);
                 cx.notify();
             });
+            self.warehouses
+                .update(cx, |warehouses, cx| warehouses.set_servers(&saved, cx));
             self.exports.update(cx, |exports, cx| {
                 exports.set_servers(saved, selected.as_deref(), window, cx)
             });

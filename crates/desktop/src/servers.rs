@@ -8,21 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings;
 
-/// Every variable fhir-pipes reads credentials from.
-pub const AUTH_ENV: [&str; 11] = [
-    "FHIR_PIPES_TOKEN",
-    "FHIR_PIPES_CLIENT_ID",
-    "FHIR_PIPES_CLIENT_SECRET",
-    "FHIR_PIPES_CLIENT_KEY",
-    "FHIR_PIPES_CLIENT_KEY_ID",
-    "FHIR_PIPES_TOKEN_URL",
-    "FHIR_PIPES_TOKEN_AUTH",
-    "FHIR_PIPES_SCOPE",
-    "FHIR_PIPES_USERNAME",
-    "FHIR_PIPES_PASSWORD",
-    "FHIR_PIPES_GOOGLE_AUTH",
-];
-
 const MEDPLUM_BASE: &str = "/fhir/R4";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,7 +275,7 @@ impl Server {
         env
     }
 
-    fn token_endpoint(&self) -> String {
+    pub fn token_endpoint(&self) -> String {
         match self.url.strip_suffix(MEDPLUM_BASE) {
             Some(origin) if self.kind == Kind::Medplum => format!("{origin}/oauth2/token"),
             _ => self.token_url.clone(),
