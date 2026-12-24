@@ -66,6 +66,16 @@ A view says which fields of a resource become the columns of a table. It is a SQ
 
 The rows below the columns are made from the data chosen at "Try on", and change as you edit. Click a row to see the resource it came from.
 
+### Views of an implementation guide
+
+A FHIR implementation guide can publish views. On the Views page, choose **Link a guide** and enter the address of the guide's site, such as `https://icr.healthcampaigns.org`. You can also enter the address of its `package.tgz`, a package of the FHIR registry as `name#version`, or choose a package file.
+
+Its views are listed under the guide's name and can be used like the others: open one to see its rows, or make tables from it. **Edit a copy** makes one your own. Your copy is then used in place of the guide's, and a newer version of the guide does not change it.
+
+**Get newest** fetches the guide again and says which views were added, changed or removed. The app does not do this by itself.
+
+A guide's author publishes a view as a ViewDefinition, or as a Binary resource that has one, which is what SUSHI and the IG Publisher write.
+
 ## Queries
 
 A query is SQL over the tables of your views. At "Tables from", choose an export or a warehouse. **Save** keeps the query, and **Export rows…** writes its rows as CSV.
@@ -98,7 +108,7 @@ The app is light or dark as your Mac is, and changes with it. To keep it one or 
 
 ## Where things are kept
 
-Settings, saved queries, your own views, the sample data and the OMOP vocabulary are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
+Settings, saved queries, your own views, linked guides, the sample data and the OMOP vocabulary are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
 
 [crates/desktop](../crates/desktop/README.md) has the details of each page.
 

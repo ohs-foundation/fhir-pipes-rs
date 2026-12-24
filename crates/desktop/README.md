@@ -132,6 +132,14 @@ resource it came from. The file changes only on Save, which asks first if anothe
 program has changed it. Included views are changed by editing a copy, which is then used
 in their place.
 
+"Link a guide…" fetches an implementation guide's package: from the guide's site, from
+packages.fhir.org or from a file (`src/package.rs`). `guides` in the settings folder has a
+JSON file for each guide, with its views, and every file of its package in a folder that
+`Guide::folder` gives (`src/guides.rs`). A newer version is unpacked in a new folder, and
+folders that no guide has any more are removed when the app starts, once they are a day
+old. A person's view is used in place of a guide's with the same name, and a guide's in
+place of an included one.
+
 Under Tests are the view's tests: a few resources each, and the rows the view should make
 of them. They run after each edit, and a failed one shows the expected rows beside the
 view's. "Keep as test…" on a row's resource starts one from real data, with only the
