@@ -334,8 +334,11 @@ impl ConversionEditor {
     ) {
         let edits = self.edits(cx);
         let changed = edits.keys().find(|path| {
-            let now = self.which.read(path);
-            now.is_ok_and(|text| text != self.open[*path].saved)
+            match self.which.read(path) {
+                Ok(text) => text != self.open[*path].saved,
+                // It is there, and is not the text that was opened.
+                Err(_) => self.which.has(path),
+            }
         });
         let Some(changed) = changed else {
             if self.write(edits, cx) {

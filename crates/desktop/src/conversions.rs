@@ -104,6 +104,14 @@ impl Which {
         }
     }
 
+    /// Whether a folder has something at `path`, which may not be readable.
+    pub fn has(&self, path: &str) -> bool {
+        match self {
+            Which::Included(_) => false,
+            Which::Guide(folder) | Which::Folder(folder) => folder.join(path).exists(),
+        }
+    }
+
     pub fn read(&self, path: &str) -> Result<String, String> {
         match self {
             Which::Included(name) => {
