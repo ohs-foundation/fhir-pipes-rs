@@ -404,7 +404,7 @@ pub mod tests {
                     kind = "SQLQuery"
                     [[depends_on]]
                     label = "shots"
-                    resource = "{shots}|1"
+                    resource = "{shots}"
                     [[depends_on]]
                     label = "hierarchy"
                     resource = "{HIERARCHY_URL}"
@@ -474,7 +474,7 @@ pub mod tests {
         let json = r#"{"resourceType": "Library", "url": "https://example.org/L", "name": "L",
             "meta": {"profile":
                 ["http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"]},
-            "relatedArtifact": [{"type": "depends-on", "label": "v", "resource": "https://x/V"}]}"#;
+            "relatedArtifact": [{"type": "depends-on", "label": "v", "resource": "https://x/V|2"}]}"#;
         std::fs::write(built.join("Library-L.json"), json).unwrap();
         let libraries = Libraries::read(&built).unwrap();
         assert!(!libraries.sources && !libraries.hierarchy());

@@ -483,7 +483,7 @@ impl WarehouseForm {
                 .child(muted(
                     "A fhir-pipes.toml, to name and split the tables as it does and to use its \
                      profile and Libraries, or a profile alone. Each refresh reads it again. Its \
-                     server, folder and views are not used",
+                     server, folder and views are not used.",
                     cx,
                 )),
         )
