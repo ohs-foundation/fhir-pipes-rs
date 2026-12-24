@@ -55,6 +55,7 @@ warehouse from `fhir-pipes.toml` (or `--config`, `FHIR_PIPES_CONFIG`).
 | `--token`, `--token-url`, `--token-auth`, `--scope`, `--username`, `--google-auth` | auth; client id, client secret and password come only from the environment |
 | `--countries` | countries to build tiles for |
 | `--threads` | default: number of CPUs |
+| `--progress json` | one JSON event per line on stderr, for a program that shows the progress (docs/progress.md); also on `export` and `views run` |
 
 See [refresh-config.md](refresh-config.md).
 

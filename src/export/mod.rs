@@ -54,7 +54,7 @@ use crate::extract::page::{
 };
 use crate::fhir::valid_type;
 use crate::http::FhirClient;
-use crate::progress::Progress;
+use crate::progress::{self, Kind, Progress};
 use crate::report::{Report, write_report};
 use crate::snapshot::instant::{capped_watermark, format_utc, later};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge_file};
@@ -236,6 +236,8 @@ fn export_search(
         |(i, done, issues)| {
             reports[i] = Some(issues);
             let written = done.and_then(|done| {
+                let out = ndjson_path(&args.out, types[i]);
+                progress::output(Kind::Resources, types[i], &out, done.count);
                 state.types.insert(types[i].to_string(), done);
                 state.write(&args.out)
             });
@@ -494,17 +496,19 @@ fn download_all(
         ..Search::new(&args.server, kind, resource_type)
     };
     let stream = page_search(client, &search, tmp, &mut issues, &mut |first| {
-        if !(side_by_side || kind.max_window().is_some()) || next_link(first).is_none() {
+        let may_split = side_by_side || kind.max_window().is_some();
+        if !(may_split || progress::events()) || next_link(first).is_none() {
             return true;
         }
-        large = first
+        let total = first
             .get("total")
             .and_then(Value::as_u64)
-            .or_else(|| count_resources(client, &args.server, resource_type))
-            .filter(|&n| {
-                (side_by_side && n >= window::MIN_RESOURCES)
-                    || kind.max_window().is_some_and(|most| n > most)
-            });
+            .or_else(|| count_resources(client, &args.server, resource_type));
+        progress.expect(total);
+        large = total.filter(|&n| {
+            (side_by_side && n >= window::MIN_RESOURCES)
+                || kind.max_window().is_some_and(|most| n > most)
+        });
         large.is_none()
     })?;
     if let Some(paged) = stream {

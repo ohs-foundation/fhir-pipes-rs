@@ -98,6 +98,12 @@ was; during the database step and the publish it waits for the publish to end.
 It records `failed` with `stopped by signal` in `last-run.json`, runs its
 failure hooks and exits 1. A second signal exits at once.
 
+### Progress for another program
+
+`--progress json` writes an event to stderr when a step starts or ends, as
+resources are downloaded and read, and when a table is written.
+[progress.md](progress.md) describes them.
+
 ### How the last run went
 
 `last-run.json` in the warehouse directory says how the last run went, or that

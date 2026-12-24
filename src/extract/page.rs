@@ -326,6 +326,9 @@ pub fn page_search(
             return Ok(None);
         }
         if let Some(p) = progress {
+            if pages == 1 {
+                p.expect(bundle.get("total").and_then(Value::as_u64));
+            }
             p.add(last_page_len);
         }
         match next_link(&bundle) {

@@ -31,6 +31,7 @@ mod omop_example;
 mod population;
 mod profile;
 mod profile_check;
+mod progress;
 mod refresh_catalog;
 mod refresh_database;
 mod refresh_files;

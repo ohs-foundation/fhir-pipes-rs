@@ -146,6 +146,13 @@ impl Chunk {
         self.lines.len()
     }
 
+    /// Where the chunk ends in the file's text, in bytes.
+    pub fn end(&self) -> u64 {
+        self.lines
+            .last()
+            .map_or(0, |l| l.offset + (l.end - l.start) as u64)
+    }
+
     /// The lines, each with its text.
     pub fn lines(&self) -> impl Iterator<Item = (&Line, &str)> {
         self.lines.iter().map(|l| (l, &self.text[l.start..l.end]))
