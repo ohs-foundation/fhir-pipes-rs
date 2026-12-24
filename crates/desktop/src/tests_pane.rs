@@ -16,11 +16,10 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::cases::{Ended, Line, TestFile, columns, compare, trimmed};
-use crate::jobs::precise_duration;
+use crate::jobs::{counted, precise_duration};
 use crate::process;
 use crate::trial;
-use crate::ui::{Message, Tone, badge, card, labelled, muted, section};
-use crate::view_editor::{counted, short};
+use crate::ui::{Message, Tone, badge, card, labelled, muted, section, short};
 
 /// How long after the last edit of a test it is run.
 const PAUSE: Duration = Duration::from_millis(300);

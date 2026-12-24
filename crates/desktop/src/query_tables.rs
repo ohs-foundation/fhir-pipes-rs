@@ -4,25 +4,24 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncApp, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    Context, Div, Entity, EventEmitter, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::checks::{Checks, count_badge};
 use crate::codes;
-use crate::jobs::precise_duration;
+use crate::jobs::{counted, export_to_try, exports, precise_duration};
 use crate::process;
 use crate::progress::Progress;
 use crate::queries::{self, From, Table, Tables, table_name};
-use crate::ui::muted;
-use crate::view_editor::{counted, export_to_try, exports, first};
+use crate::ui::{choose_folder, first, muted, tick};
 use crate::views::{Library, View, Workbench, file_name};
 use crate::warehouses::Warehouses;
 
@@ -284,20 +283,9 @@ impl QueryTables {
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
+        choose_folder("Choose", window, cx, |this, folder, _, cx| {
+            this.choose(From::Export(folder), cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(folder) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.choose(From::Export(folder), cx));
-            }
-        })
-        .detach();
     }
 
     /// Looks for what can be chosen. A folder can be on a disk that is slow
@@ -459,18 +447,6 @@ impl QueryTables {
             .test_support()
         });
         div().v_flex().child(head).children(columns)
-    }
-}
-
-/// Draws the page again while something runs, for the time it shows. Never
-/// ends by itself.
-pub async fn tick<T: 'static, R>(this: WeakEntity<T>, mut cx: AsyncApp) -> R {
-    loop {
-        let pause = Duration::from_millis(100);
-        cx.background_executor().timer(pause).await;
-        if this.update(&mut cx, |_, cx| cx.notify()).is_err() {
-            return std::future::pending().await;
-        }
     }
 }
 

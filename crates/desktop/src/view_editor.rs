@@ -20,8 +20,8 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions,
-    PromptLevel, SharedString, StyledText, Subscription, Task, Window, div, px,
+    Context, Div, Entity, EventEmitter, HighlightStyle, PromptLevel, SharedString, StyledText,
+    Subscription, Task, Window, div, px,
 };
 use serde_json::Value;
 
@@ -29,14 +29,16 @@ use crate::ai_panel::{self, AiPanel, Drafted};
 use crate::builder_pane::{self, BuilderPane};
 use crate::draft::Subject;
 use crate::grid::{Grid, grid_state, grid_table};
-use crate::jobs::{History, Jobs, precise_duration, thousands};
-use crate::process::{self, Outcome};
-use crate::sample;
+use crate::jobs::{counted, export_to_try, exports, precise_duration, thousands};
+use crate::process;
 use crate::settings::make_private_dir;
 use crate::sql_pane::SqlPane;
 use crate::tests_pane::{TestsPane, ask_to_leave};
 use crate::trial::{self, Data, Made, Problem, Sample, Trial};
-use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
+use crate::ui::{
+    GUTTER, Message, Tone, badge, choose_folder, first, header_marked, is_narrow, muted, named,
+    page, section, short, strip,
+};
 use crate::views::{View, Workbench, file_name, own_folder, replace_file};
 
 /// How long after the last edit the view is tried.
@@ -659,20 +661,9 @@ impl ViewEditor {
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
+        choose_folder("Choose", window, cx, |this, folder, _, cx| {
+            this.choose_data(folder, cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(folder) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.choose_data(folder, cx));
-            }
-        })
-        .detach();
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
@@ -1134,53 +1125,6 @@ impl Render for ViewEditor {
     }
 }
 
-/// Whether the view and the panel for drafting do not fit side by side.
-pub fn is_narrow(window: &Window) -> bool {
-    window.viewport_size().width < px(1_200.)
-}
-
-/// Whichever of the two ends first; the other is dropped.
-pub async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
-    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
-    std::future::poll_fn(|cx| match a.as_mut().poll(cx) {
-        std::task::Poll::Pending => b.as_mut().poll(cx),
-        ready => ready,
-    })
-    .await
-}
-
-/// The message with the names in it, which are in backticks, in bold.
-pub fn named(message: &str) -> StyledText {
-    let mut text = String::new();
-    let mut names = Vec::new();
-    for (i, part) in message.split('`').enumerate() {
-        let start = text.len();
-        text.push_str(part);
-        if i % 2 == 1 {
-            names.push((start..text.len(), FontWeight::SEMIBOLD.into()));
-        }
-    }
-    StyledText::new(text).with_highlights(names)
-}
-
-/// A bar across the page.
-pub fn strip(cx: &App) -> Div {
-    div()
-        .h_flex()
-        .flex_none()
-        .gap(px(10.))
-        .px(GUTTER)
-        .py(px(9.))
-        .bg(cx.theme().muted)
-        .border_b_1()
-        .border_color(cx.theme().border)
-}
-
-pub fn counted(n: u64, what: &str) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("{} {what}{s}", thousands(n))
-}
-
 fn positions(span: trial::Span) -> Range<Position> {
     Position::new(span.line, span.column)..Position::new(span.end_line, span.end_column)
 }
@@ -1189,52 +1133,6 @@ fn positions(span: trial::Span) -> Range<Position> {
 fn field(text: &str, name: &str) -> Option<String> {
     let view: Value = serde_json::from_str(text).ok()?;
     view[name].as_str().map(str::to_string)
-}
-
-/// A path with `~` for the home folder.
-pub fn short(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
-}
-
-/// The folders of the exports that were run and of the saved jobs, newest
-/// first, and of the sample data, with a name for each.
-pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
-    let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
-    let jobs = Jobs::read(settings).map(|j| j.jobs).unwrap_or_default();
-    let all = runs
-        .into_iter()
-        .map(|run| (run.name.unwrap_or(run.server), run.out))
-        .chain(jobs.into_iter().map(|job| (job.name, job.out)));
-    let mut exports: Vec<(String, PathBuf)> = Vec::new();
-    for (name, folder) in all {
-        if exports.iter().all(|(_, other)| *other != folder) && folder.is_dir() {
-            exports.push((format!("{name}, {}", file_name(&folder)), folder));
-        }
-    }
-    if sample::is_there(settings) {
-        exports.push((sample::NAME.to_string(), sample::folder(settings)));
-    }
-    exports
-}
-
-/// The export to begin with: the newest that finished and has resources of
-/// this type, else one that did not finish, else the newest.
-pub fn export_to_try(settings: &Path, resource: Option<&str>) -> Option<PathBuf> {
-    let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
-    let finished = |folder: &PathBuf| {
-        let last = runs.iter().find(|run| run.out == *folder);
-        last.is_none_or(|run| run.outcome == Outcome::Succeeded)
-    };
-    let has_type =
-        |folder: &PathBuf| resource.is_none_or(|r| folder.join(format!("{r}.ndjson")).is_file());
-    let folders: Vec<PathBuf> = exports(settings).into_iter().map(|(_, f)| f).collect();
-    let rank = |folder: &&PathBuf| (!has_type(folder), !finished(folder));
-    // The first of the best, as `min_by_key` gives.
-    folders.iter().min_by_key(rank).cloned()
 }
 
 /// Where the values of a row are in its resource: the strings and numbers
@@ -1278,7 +1176,6 @@ fn marks(json: &str, row: &[String]) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jobs::Record;
     use crate::tables::Rows;
     use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, WindowHandle};
@@ -1511,46 +1408,5 @@ mod tests {
         let row = ["p1".to_string(), "98.5".to_string(), String::new()];
         let marked: Vec<&str> = marks(json, &row).into_iter().map(|r| &json[r]).collect();
         assert_eq!(marked, ["\"Patient/p1\"", "98.5", "\"p1\""]);
-    }
-
-    #[test]
-    fn an_export_that_finished_and_has_the_type_is_tried_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = dir.path();
-        assert_eq!(export_to_try(settings, None), None);
-        // Oldest first.
-        let runs = [
-            ("old", "Patient", Outcome::Succeeded),
-            ("good", "Encounter", Outcome::Succeeded),
-            ("failed", "Observation", Outcome::Failed("HTTP 500".into())),
-        ];
-        let mut history = History::read(settings).unwrap();
-        for (name, resource, outcome) in runs {
-            let out = settings.join(name);
-            std::fs::create_dir(&out).unwrap();
-            std::fs::write(out.join(format!("{resource}.ndjson")), "").unwrap();
-            history
-                .add(Record {
-                    job: None,
-                    name: None,
-                    server: "Clinic".into(),
-                    types: vec![resource.into()],
-                    filter: String::new(),
-                    out,
-                    started: jiff::Timestamp::now(),
-                    seconds: 1,
-                    outcome,
-                    counts: Default::default(),
-                })
-                .unwrap();
-        }
-        let tried = |resource| {
-            let folder = export_to_try(settings, resource).unwrap();
-            file_name(&folder)
-        };
-        assert_eq!(tried(None), "good");
-        assert_eq!(tried(Some("Patient")), "old");
-        assert_eq!(tried(Some("Observation")), "failed");
-        assert_eq!(tried(Some("Procedure")), "good");
     }
 }
