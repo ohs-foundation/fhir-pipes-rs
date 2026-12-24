@@ -44,6 +44,15 @@ the options below. FHIR request credentials stay on the `--server` origin, excep
   `FHIR_PIPES_CLIENT_KEY_ID`, or from `server.client_key` (relative to the
   config file) and `server.client_key_id`.
 
+`check` tests a connection without downloading anything. It prints what the
+server is, then asks for one resource of each `--type` (default `Patient`)
+with the same options as `export`. It exits with 1 if the server cannot be
+reached, or refuses the credentials or the type:
+
+```sh
+fhir-pipes check --server https://fhir.example.org/fhir --type Patient --type Encounter
+```
+
 `--server-kind` (in `refresh` also `FHIR_PIPES_SERVER_KIND` or `server.kind`)
 adds the search parameters some servers need:
 

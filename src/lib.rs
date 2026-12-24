@@ -6,6 +6,7 @@
 //! other modules are private to fhir-pipes.
 
 pub mod calendar;
+mod check;
 mod cli;
 mod diff;
 pub mod error;
@@ -105,6 +106,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
             extract::run_extract(&args, &p.location.boundary_extensions)
         }
         cli::Command::Export(args) => export::run_export(&args),
+        cli::Command::Check(args) => check::run_check(&args),
         cli::Command::Run(args) => run::run(&args, profile),
         cli::Command::Diff(args) => diff::run_diff(&args, profile),
         cli::Command::Load(args) => load::run_load(&args),
