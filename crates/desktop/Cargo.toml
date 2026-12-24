@@ -1,0 +1,36 @@
+[package]
+name = "fhir-pipes-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Desktop window for running fhir-pipes exports"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+gpui-kit = "1"
+async-channel = "2"
+libc = "0.2"
+
+[features]
+# Lets a script click, type and take screenshots in a debug build's window
+# (gpui-kit's driver), started with GPUI_KIT_DRIVER=stdin.
+driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+tempfile = "3"
+
+# A workspace of its own: GPUI's dependencies stay out of the Cargo.lock that
+# fhir-pipes is built, tested and audited from.
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true
