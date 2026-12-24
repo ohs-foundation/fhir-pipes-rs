@@ -1,6 +1,7 @@
 // ABOUTME: How far a running fhir-pipes is: it reads the events of `--progress json` and draws them as bars.
 // ABOUTME: Every page that shows a run uses this; docs/progress.md describes the events.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use gpui_kit::component::progress::Progress as Bar;
@@ -185,6 +186,11 @@ impl Progress {
             self.steps.len(),
             names.join(", ")
         ))
+    }
+
+    /// How many resources of each type were written.
+    pub fn counts(&self) -> BTreeMap<String, u64> {
+        self.downloaded.iter().cloned().collect()
     }
 
     fn downloaded(&self) -> Option<String> {

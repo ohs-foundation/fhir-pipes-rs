@@ -1,5 +1,5 @@
 // ABOUTME: Saved export jobs and the history of what was run, and the settings files they are kept in.
-// ABOUTME: A job names its saved server by id; neither file holds a secret or patient data.
+// ABOUTME: A job names its saved server by id; neither file holds a secret or a resource.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
+use crate::export::Filter;
 use crate::process::Outcome;
 use crate::settings;
 
@@ -25,6 +26,9 @@ pub struct Job {
     pub types: Vec<String>,
     pub out: PathBuf,
     pub incremental: bool,
+    /// It can have the ids of patients.
+    #[serde(default, skip_serializing_if = "Filter::is_all")]
+    pub filter: Filter,
 }
 
 /// The saved jobs, in the order they were added, and their file.
@@ -94,6 +98,9 @@ pub struct Record {
     pub server: String,
     pub types: Vec<String>,
     pub out: PathBuf,
+    /// Which resources it was of, if not all; it does not name patients.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub filter: String,
     pub started: Timestamp,
     pub seconds: u64,
     pub outcome: Outcome,
@@ -211,6 +218,7 @@ mod tests {
             types: vec!["Patient".into()],
             out: "/data/raw".into(),
             incremental: true,
+            filter: Filter::default(),
         }
     }
 
@@ -221,6 +229,7 @@ mod tests {
             server: "Clinic".into(),
             types: vec!["Patient".into()],
             out: "/data/raw".into(),
+            filter: String::new(),
             started: "2026-12-24T10:00:00Z".parse().unwrap(),
             seconds,
             outcome: Outcome::Succeeded,
@@ -245,6 +254,22 @@ mod tests {
         jobs.remove("1").unwrap();
         let jobs = Jobs::read(dir.path()).unwrap();
         assert!(jobs.get("1").is_none() && jobs.get("2").is_some());
+    }
+
+    #[test]
+    fn a_filter_is_kept_and_a_job_from_before_filters_is_read() {
+        let old = r#"{"id": "1", "name": "Nightly", "server": "s1", "types": ["Patient"],
+            "out": "/data/raw", "incremental": true}"#;
+        let old: Job = serde_json::from_str(old).unwrap();
+        assert_eq!(old, job("1", "Nightly"));
+        assert!(!serde_json::to_string(&old).unwrap().contains("filter"));
+        let filtered = Job {
+            incremental: false,
+            filter: Filter::from_fields("2026-01-01", "", "p1", "").unwrap(),
+            ..old
+        };
+        let text = serde_json::to_string(&filtered).unwrap();
+        assert_eq!(serde_json::from_str::<Job>(&text).unwrap(), filtered);
     }
 
     #[test]
