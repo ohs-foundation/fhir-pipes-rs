@@ -251,23 +251,23 @@ pub async fn run(
     }
 }
 
-struct Started {
+pub struct Started {
     /// Stops the program when dropped.
     _run: crate::process::Run,
     events: async_channel::Receiver<Event>,
     at: Instant,
 }
 
-struct Ended {
-    out: String,
-    err: Vec<String>,
-    outcome: Outcome,
-    took: Duration,
+pub struct Ended {
+    pub out: String,
+    pub err: Vec<String>,
+    pub outcome: Outcome,
+    pub took: Duration,
 }
 
 impl Ended {
     /// Why it failed: the last thing it said.
-    fn why(&self) -> String {
+    pub fn why(&self) -> String {
         let line = self.err.iter().rev().find(|line| !line.trim().is_empty());
         match (line, &self.outcome) {
             (Some(line), _) => line.trim_start_matches("fhir-pipes: ").to_string(),
@@ -277,9 +277,11 @@ impl Ended {
     }
 }
 
-fn start(program: &Path, args: Vec<std::ffi::OsString>) -> Result<Started, String> {
+/// Starts fhir-pipes, whose output [`end`] collects.
+pub fn start(program: &Path, call: impl Into<Call>) -> Result<Started, String> {
     let at = Instant::now();
-    let (run, events) = Call::new(args, Vec::new())
+    let (run, events) = call
+        .into()
         .start(program)
         .map_err(|e| format!("Could not run {}: {e}", program.display()))?;
     Ok(Started {
@@ -289,7 +291,7 @@ fn start(program: &Path, args: Vec<std::ffi::OsString>) -> Result<Started, Strin
     })
 }
 
-async fn end(started: Started) -> Ended {
+pub async fn end(started: Started) -> Ended {
     let mut ended = Ended {
         out: String::new(),
         err: Vec::new(),

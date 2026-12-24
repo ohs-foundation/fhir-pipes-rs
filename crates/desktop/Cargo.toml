@@ -8,8 +8,8 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# tree-sitter: the colours of the JSON in the view editor.
-gpui-kit = { version = "1", features = ["tree-sitter"] }
+# tree-sitter: the colours of the JSON and SQL in the editors.
+gpui-kit = { version = "1", features = ["tree-sitter", "tree-sitter-sql"] }
 async-channel = "2"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
