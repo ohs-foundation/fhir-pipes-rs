@@ -183,7 +183,7 @@ impl SourcePage {
             let secret = secret.await;
             let _ = this.update(cx, |this, cx| match secret {
                 Ok(secret) => {
-                    let call = this.source.extract(&work.records(), &secret);
+                    let call = work.keep(this.source.extract(&work.records(), &secret));
                     this.started = Some(Started {
                         work,
                         clock: Instant::now(),

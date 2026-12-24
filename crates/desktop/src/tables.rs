@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tempfile::TempDir;
 
@@ -59,9 +60,9 @@ fn file_of(input: &Path, view: &View) -> PathBuf {
 /// Folders a run reads and writes, removed when this is dropped.
 pub struct Work {
     /// `views` and `in`.
-    source: TempDir,
+    source: Arc<TempDir>,
     /// The tables as they are written, on the same disk as `out`.
-    partial: TempDir,
+    partial: Arc<TempDir>,
     out: PathBuf,
     format: Format,
 }
@@ -75,10 +76,12 @@ impl Work {
         let input = std::path::absolute(input)?;
         std::fs::create_dir_all(out)?;
         let work = Work {
-            source: tempfile::tempdir()?,
-            partial: tempfile::Builder::new()
-                .prefix(".fhir-pipes-")
-                .tempdir_in(out)?,
+            source: Arc::new(tempfile::tempdir()?),
+            partial: Arc::new(
+                tempfile::Builder::new()
+                    .prefix(".fhir-pipes-")
+                    .tempdir_in(out)?,
+            ),
             out: out.to_path_buf(),
             format,
         };
@@ -117,6 +120,8 @@ impl Work {
         }
         args.extend(progress::args());
         Call::new(args, Vec::new())
+            .keeping(&self.source)
+            .keeping(&self.partial)
     }
 
     /// Moves the tables into the output folder, replacing earlier ones, for
@@ -140,14 +145,14 @@ pub fn table_made(line: &str) -> Option<(&str, u64)> {
 
 /// A run of one view on the first resources of its file.
 pub struct PreviewWork {
-    dir: TempDir,
+    dir: Arc<TempDir>,
     /// How many resources it runs on.
     pub resources: usize,
 }
 
 impl PreviewWork {
     pub fn new(input: &Path, view: &View) -> std::io::Result<PreviewWork> {
-        let dir = tempfile::tempdir()?;
+        let dir = Arc::new(tempfile::tempdir()?);
         let mut resources = 0;
         std::fs::write(dir.path().join("view.json"), &view.json)?;
         let mut sample = std::fs::File::create(dir.path().join("in.ndjson"))?;
@@ -174,6 +179,7 @@ impl PreviewWork {
             ],
             Vec::new(),
         )
+        .keeping(&self.dir)
     }
 
     pub fn rows(&self) -> Result<Rows, csv::Error> {
