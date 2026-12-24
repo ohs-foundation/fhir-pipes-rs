@@ -1056,7 +1056,7 @@ fn a_types_fields_are_listed_for_other_programs() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    let types: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let types: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let fields = types["fields"]["Patient"].as_array().unwrap();
     assert!(fields.iter().any(|field| field["name"] == "birthDate"));
     assert!(types["fields"]["HumanName"].is_array());
