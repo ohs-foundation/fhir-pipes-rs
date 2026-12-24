@@ -73,7 +73,6 @@ impl SourceForm {
             ""
         };
         let name = field(&source.name, "Such as Sierra Leone", false);
-        name.update(cx, |field, cx| field.focus(window, cx));
         let url = field(&source.url, "https://dhis2.example.org", false);
         let instance = field(&source.instance, "Made from the name if empty", false);
         let user = field(&source.user, "", false);
@@ -83,6 +82,7 @@ impl SourceForm {
             let row = position(&SignIn::ALL, source.sign_in);
             SelectState::new(titles, Some(IndexPath::default().row(row)), window, cx)
         });
+        name.update(cx, |field, cx| field.focus(window, cx));
         let mut subscriptions = on_enter(
             &[&name, &url, &instance, &user, &secret],
             window,

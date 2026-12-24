@@ -15,6 +15,8 @@ fhir-pipes import test  --package examples/import/digit-visits
 
 [examples/import/digit-visits](../examples/import/digit-visits) uses every
 feature described here, on synthetic data.
+[examples/import/icr-digit](../examples/import/icr-digit) is a larger one:
+the campaigns, places and products of a DIGIT server, in 17 steps.
 [examples/import/icr-dhis2](../examples/import/icr-dhis2) is the DHIS2
 import as a package: three record types, each through its own map, with a
 manifest that has no steps and no views or Libraries. Its records are what `fhir-pipes dhis2

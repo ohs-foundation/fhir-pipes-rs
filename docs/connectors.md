@@ -42,8 +42,9 @@ file that `import run` would read.
 A connector can be written in any language. Examples:
 
 - A Python script that pages through an API and writes one file per type.
-  The DIGIT connector is one: it stays in Python, in the implementation
-  guide's repository.
+  The DIGIT connector is one: it is in Python, in the implementation
+  guide's repository. The package for the records is here, in
+  [examples/import/icr-digit](../examples/import/icr-digit).
 - An OpenFn workflow, where scheduling, credentials and retries are wanted,
   or where OpenFn already has an adaptor for the source. The workflow
   extracts, runs `fhir-pipes import run`, then runs `fhir-pipes load`.
