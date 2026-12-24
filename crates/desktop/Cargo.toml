@@ -36,4 +36,5 @@ debug = false
 
 [profile.release]
 lto = "thin"
-strip = true
+# build.rs has the linker leave the symbols out instead.
+strip = "none"
