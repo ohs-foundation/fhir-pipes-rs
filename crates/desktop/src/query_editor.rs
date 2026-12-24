@@ -35,6 +35,7 @@ use crate::query_tables::{Kind, QueryTables, Use, tick};
 use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
 use crate::view_editor::{counted, first, is_narrow, strip};
 use crate::views::View;
+use crate::warehouses;
 
 /// The most rows that are shown.
 const SHOWN: usize = 1_000;
@@ -438,10 +439,17 @@ impl QueryEditor {
         cx.notify();
     }
 
+    /// The prefixes that the tables are named without, when they are those of a
+    /// warehouse. Its config is beside their folder.
+    fn strip_prefix(&self, cx: &Context<Self>) -> Vec<String> {
+        let folder = self.tables.read(cx).folder().and_then(Path::parent);
+        folder.map_or_else(Vec::new, warehouses::prefixes_in)
+    }
+
     fn write(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let text = self.text(cx);
         let views = self.tables.read(cx).views();
-        self.message = match queries::save(&path, &text, &views, None) {
+        self.message = match queries::save(&path, &text, &views, &self.strip_prefix(cx), None) {
             Ok(no_url) => {
                 self.saved = text;
                 self.path = Some(path);
@@ -462,6 +470,7 @@ impl QueryEditor {
             return;
         };
         let (folder, sql) = (folder.to_path_buf(), self.saved.clone());
+        let strip_prefix = self.strip_prefix(cx);
         cx.spawn(async move |this, cx| {
             let Some(read) = queries::tables_read(&process::program(), &folder, &sql).await else {
                 return;
@@ -470,7 +479,7 @@ impl QueryEditor {
             if std::fs::read_to_string(&path).ok().as_ref() != Some(&sql) {
                 return;
             }
-            let written = queries::save(&path, &sql, &views, Some(&read));
+            let written = queries::save(&path, &sql, &views, &strip_prefix, Some(&read));
             let _ = this.update(cx, |this, cx| {
                 let now = this.path.as_ref() == Some(&path) && this.saved == sql;
                 if now && !matches!(this.message, Message::None) {

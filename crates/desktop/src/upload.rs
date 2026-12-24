@@ -93,7 +93,7 @@ pub struct PushSection<'a> {
     path: &'a str,
     dirs: &'static [&'static str],
     files: &'static [&'static str],
-    exclude: Vec<&'static str>,
+    exclude: Vec<&'a str>,
     catalog: bool,
 }
 
@@ -150,8 +150,8 @@ impl Upload {
     }
 
     /// `locations` says whether the Location files are made: without them, a
-    /// view's table can have their name.
-    pub fn section(&self, locations: bool) -> PushSection<'_> {
+    /// view's table can have their name. `others` are more patterns to exclude.
+    pub fn section<'a>(&'a self, locations: bool, others: &'a [String]) -> PushSection<'a> {
         // Portolan, a catalog of Location files, keeps its own files between
         // them in the bucket. What is excluded is not deleted there.
         let mut exclude = vec![".DS_Store", ".portolan/**"];
@@ -167,6 +167,11 @@ impl Upload {
             What::Tables if locations => &["/locations/**", "/location_hierarchy/**"],
             What::Tables => &[],
         });
+        for other in others {
+            if !exclude.contains(&other.as_str()) {
+                exclude.push(other);
+            }
+        }
         let (dirs, files): (&[_], &[_]) = match self.what {
             What::Everything => (&["parquet", "tiles", "views"], &["manifest.json"]),
             What::Locations => (
@@ -347,6 +352,15 @@ mod tests {
         ] {
             assert!(bad.clone().checked().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn what_a_settings_file_leaves_out_is_left_out_too() {
+        let others = ["*.tmp".to_string(), ".DS_Store".to_string()];
+        let upload = upload();
+        let exclude = upload.section(true, &others).exclude;
+        assert_eq!(exclude.iter().filter(|e| **e == ".DS_Store").count(), 1);
+        assert!(exclude.contains(&"*.tmp") && exclude.contains(&"/locations/**.json"));
     }
 
     #[test]

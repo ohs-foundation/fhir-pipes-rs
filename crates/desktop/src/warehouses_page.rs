@@ -18,7 +18,6 @@ use crate::progress::Progress;
 use crate::queries::{own_folder, saved_in};
 use crate::server_form::{forget_secret, saved_secret};
 use crate::servers::Server;
-use crate::stored;
 use crate::trial;
 use crate::ui::{
     self, Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
@@ -225,7 +224,12 @@ impl WarehousesPage {
         cx.spawn(async move |this, cx| {
             let secrets = async {
                 let secrets = (secret.await?, database.await?, bucket_key.await?);
-                if let Some(build) = warehouse.build().filter(|_| refreshes) {
+                let builds = if refreshes {
+                    warehouse.builds()?
+                } else {
+                    Vec::new()
+                };
+                for build in builds {
                     let built = trial::end(trial::start(&process::program(), build)?).await;
                     if built.outcome != Outcome::Succeeded {
                         return Err(format!("The queries cannot be used: {}", built.why()));
@@ -277,14 +281,7 @@ impl WarehousesPage {
             })
             .collect::<Result<_, _>>()?;
         let queries = saved_in(&own_folder(&self.settings))?;
-        let set = |names: &[String]| names.iter().cloned().collect();
-        stored::check(
-            &set(&warehouse.queries),
-            &set(&warehouse.views),
-            warehouse.locations,
-            &library.views,
-            &queries,
-        )?;
+        warehouse.check(&library.views, &queries)?;
         warehouse.prepare(server, &views, &queries)
     }
 
@@ -682,6 +679,8 @@ mod tests {
             bulk: false,
             views: vec!["Patients".into()],
             queries: Vec::new(),
+            libraries: Vec::new(),
+            settings_file: None,
             locations: false,
             schema: None,
             not_loaded: vec![],

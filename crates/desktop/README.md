@@ -290,6 +290,12 @@ view without a `url` is given one in the warehouse's copy, since a Library names
 inputs by url. With PostgreSQL, results are always loaded and replaced: `tables` and
 `mode` are only for the tables of views.
 
+A warehouse can take its table names, partition and profile from an existing
+`fhir-pipes.toml`, and run folders of Libraries (`src/adopted.rs`). That is how it makes
+the tables that ICR's Observatory dashboards read. The profile is copied to `profile.toml`,
+and Libraries that are `.sql` files are built into `libraries-1` and so on. Rules of the
+partition for tables that the warehouse does not have are left out.
+
 - The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
   each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
 - The list is in `warehouses.json`, next to `servers.json`. The PostgreSQL connection

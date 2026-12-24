@@ -1,6 +1,7 @@
 // ABOUTME: FHIR Pipes Studio (fhir-pipes-studio): a window that runs fhir-pipes exports and makes tables from them.
 // ABOUTME: Started directly, or as `fhir-pipes studio` when installed next to fhir-pipes.
 
+mod adopted;
 mod ai;
 mod ai_panel;
 mod builder;

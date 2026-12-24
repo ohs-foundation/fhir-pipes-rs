@@ -7,6 +7,7 @@ use gpui_kit::component::{IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Subscription, Window, div, px};
 
+use crate::adopted::Push;
 use crate::ui::{labelled, muted};
 use crate::upload::{Service, Upload, What};
 use crate::warehouse_form::WarehouseForm;
@@ -79,6 +80,22 @@ impl UploadFields {
             what,
             _subscriptions,
         }
+    }
+
+    /// Fills in the bucket of a settings file. It does not have the service or
+    /// the key.
+    pub fn take(&self, push: &Push, window: &mut Window, cx: &mut Context<WarehouseForm>) {
+        for (field, text) in [(&self.bucket, &push.bucket), (&self.path, &push.path)] {
+            field.update(cx, |field, cx| field.set_value(text.clone(), window, cx));
+        }
+        let what = match push.only_locations() {
+            true => What::Locations,
+            false => What::Everything,
+        };
+        let row = What::ALL.iter().position(|w| *w == what);
+        let row = row.map(|row| IndexPath::default().row(row));
+        self.what
+            .update(cx, |choice, cx| choice.set_selected_index(row, window, cx));
     }
 
     /// The fields that Return saves the form from.
