@@ -135,6 +135,54 @@ fn a_query_joins_the_views_tables() {
 }
 
 #[test]
+fn a_query_joins_the_tables_of_two_folders() {
+    if !have_duckdb("a_query_joins_the_tables_of_two_folders") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = tables(dir.path());
+    let second = dir.path().join("more");
+    fs::create_dir_all(second.join("flat")).unwrap();
+    fs::copy(
+        first.join("patients.parquet"),
+        second.join("people.parquet"),
+    )
+    .unwrap();
+    fs::copy(
+        first.join("visits.parquet"),
+        second.join("flat/part-0.parquet"),
+    )
+    .unwrap();
+    let both = |sql: &str| {
+        let mut c = query(&first, sql);
+        c.arg("--tables").arg(&second);
+        c
+    };
+    let sql = "SELECT count(*) AS n FROM visits v JOIN people p ON p.id = v.patient \
+               JOIN flat f ON f.id = v.id";
+    assert_eq!(result(&mut both(sql))["rows"], json!([[4]]));
+
+    // No table is hidden by another of its name, and no folder is ignored.
+    fs::copy(
+        first.join("visits.parquet"),
+        second.join("Patients.parquet"),
+    )
+    .unwrap();
+    both("SELECT 1")
+        .assert()
+        .code(2)
+        .stderr(contains("are both the table"));
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    query(&first, "SELECT 1")
+        .arg("--tables")
+        .arg(&empty)
+        .assert()
+        .code(2)
+        .stderr(contains("no Parquet tables here"));
+}
+
+#[test]
 fn values_json_cannot_hold_are_strings() {
     if !have_duckdb("values_json_cannot_hold_are_strings") {
         return;

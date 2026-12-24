@@ -109,7 +109,7 @@ impl QueryEditor {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         let subject = Subject::Query {
             sql: text.clone(),
-            folder: tables.read(cx).folder().map(Path::to_path_buf),
+            folders: tables.read(cx).folders(),
             tables: tables.read(cx).tables().to_vec(),
         };
         let ai = cx.new(|cx| AiPanel::new(settings, subject, window, cx));
@@ -174,7 +174,7 @@ impl QueryEditor {
         let tables = self.tables.read(cx);
         let subject = Subject::Query {
             sql: self.text(cx),
-            folder: tables.folder().map(Path::to_path_buf),
+            folders: tables.folders(),
             tables: tables.tables().to_vec(),
         };
         self.ai.update(cx, |ai, cx| ai.set_subject(subject, cx));
@@ -287,10 +287,11 @@ impl QueryEditor {
         self.wrong = None;
         self.mark(cx);
         let text = self.text(cx);
-        self.ran_on = Some(folder.clone());
+        let folders = self.tables.read(cx).folders();
+        self.ran_on = Some(folder);
         let task = cx.spawn(async move |this, cx| {
             let program = process::program();
-            let running = queries::run(&program, &folder, &text, limit);
+            let running = queries::run(&program, &folders, &text, limit);
             let answer = first(running, tick(this.clone(), cx.clone())).await;
             let _ = this.update(cx, |this, cx| {
                 this.running = None;
@@ -466,13 +467,16 @@ impl QueryEditor {
     /// so. It is not waited for: until then the names in the SQL do.
     fn name_views(&self, views: Vec<View>, cx: &mut Context<Self>) {
         let tables = self.tables.read(cx);
-        let (Some(folder), Some(path)) = (tables.folder(), self.path.clone()) else {
+        let (folders, Some(path)) = (tables.folders(), self.path.clone()) else {
             return;
         };
-        let (folder, sql) = (folder.to_path_buf(), self.saved.clone());
+        if folders.is_empty() {
+            return;
+        }
+        let sql = self.saved.clone();
         let strip_prefix = self.strip_prefix(cx);
         cx.spawn(async move |this, cx| {
-            let Some(read) = queries::tables_read(&process::program(), &folder, &sql).await else {
+            let Some(read) = queries::tables_read(&process::program(), &folders, &sql).await else {
                 return;
             };
             // It may have been saved again, or deleted.
@@ -822,7 +826,7 @@ impl CompletionProvider for Names {
     ) -> Task<anyhow::Result<CompletionResponse>> {
         let sql = text.to_string();
         let (start, found) = match self.0.upgrade() {
-            Some(tables) => queries::suggest(tables.read(cx).tables(), &sql, offset),
+            Some(tables) => queries::suggest(&tables.read(cx).tables(), &sql, offset),
             None => (offset, Vec::new()),
         };
         let range = lsp_types::Range {

@@ -1,6 +1,6 @@
 # SQL over view tables
 
-`fhir-pipes query` runs one SQL query with [DuckDB](https://duckdb.org) over a folder of Parquet tables and prints the rows as JSON. It works offline on files and changes nothing.
+`fhir-pipes query` runs one SQL query with [DuckDB](https://duckdb.org) over folders of Parquet tables and prints the rows as JSON. It works offline on files and changes nothing.
 
 ```sh
 fhir-pipes views run views/ --input raw/ --output parquet --out tables/
@@ -15,7 +15,7 @@ fhir-pipes query --tables tables/ \
 | Option | Default | Meaning |
 |---|---|---|
 | `SQL` | | The query, in DuckDB's SQL. `-` reads it from stdin. |
-| `--tables DIR` | | The folder of tables: `DIR/<table>.parquet`, as `views run` writes them, or `DIR/<table>/`, as in a warehouse's `parquet` folder. A table has the name of its file or folder. |
+| `--tables DIR` | | The folder of tables: `DIR/<table>.parquet`, as `views run` writes them, or `DIR/<table>/`, as in a warehouse's `parquet` folder. A table has the name of its file or folder. Give it more than once to join the tables of several folders, such as [value sets](terminology.md) in a folder of their own; two tables with one name are an error. |
 | `--limit` | 1000 | The most rows to return. |
 | `--timeout` | 60 | Stop the query after this many seconds. |
 | `--duckdb` | `duckdb` | The DuckDB program, 1.5 or later. |
@@ -49,4 +49,4 @@ An error in the query exits 1, with this on stdout and the message on stderr:
 
 ## What a query can do
 
-A query is one `SELECT`, `WITH`, `FROM`, `SUMMARIZE` or `DESCRIBE`. DuckDB refuses any other statement, and more than one. It can read the files in the `--tables` folder and no others, cannot use the network or read environment variables, and writes no files. A query too large for memory uses a temporary folder, which is removed.
+A query is one `SELECT`, `WITH`, `FROM`, `SUMMARIZE` or `DESCRIBE`. DuckDB refuses any other statement, and more than one. It can read the files in the `--tables` folders and no others, cannot use the network or read environment variables, and writes no files. A query too large for memory uses a temporary folder, which is removed.

@@ -57,10 +57,6 @@ impl Guide {
 
     /// The folder with every file of its package. Another version is in
     /// another folder. The earlier one stays until the app is started again.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "conversions will read the guide's configs")
-    )]
     pub fn folder(&self, settings: &Path) -> PathBuf {
         folder(settings).join(&self.unpacked).join("package")
     }
