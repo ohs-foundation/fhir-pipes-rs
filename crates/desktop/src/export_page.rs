@@ -416,14 +416,14 @@ fn names(servers: &[Server]) -> Vec<SharedString> {
     servers.iter().map(|s| s.name.clone().into()).collect()
 }
 
-/// How fhir-pipes begins the message it ends with.
-const ENDED_BY: &str = "fhir-pipes: ";
+/// How fhir-pipes and its DHIS2 connector begin the message they end with.
+const ENDED_BY: [&str; 2] = ["fhir-pipes: ", "fhir-pipes-dhis2: "];
 
 /// Keeps the line of standard error that best says why a run failed: the
-/// first line of fhir-pipes' own message, else the last line.
-fn note_problem(problem: &mut Option<String>, line: &str) {
-    let ended = problem.as_ref().is_some_and(|p| p.starts_with(ENDED_BY));
-    if !line.trim().is_empty() && (!ended || line.starts_with(ENDED_BY)) {
+/// first line of the program's own message, else the last line.
+pub fn note_problem(problem: &mut Option<String>, line: &str) {
+    let ends = |line: &str| ENDED_BY.iter().any(|name| line.starts_with(name));
+    if !line.trim().is_empty() && (!problem.as_deref().is_some_and(ends) || ends(line)) {
         // A server's answer can follow on the lines below, as JSON.
         *problem = Some(line.trim_end_matches([' ', ':', '{']).to_string());
     }

@@ -1,0 +1,66 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "IndicatorValues",
+  "title": "Indicator values",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "MeasureReport",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "measure",
+          "path": "measure",
+          "type": "canonical"
+        },
+        {
+          "name": "location_id",
+          "path": "subject.getReferenceKey(Location)",
+          "type": "string"
+        },
+        {
+          "name": "location_name",
+          "path": "subject.display",
+          "type": "string"
+        },
+        {
+          "name": "period_start",
+          "path": "period.start",
+          "type": "dateTime"
+        },
+        {
+          "name": "period_end",
+          "path": "period.end",
+          "type": "dateTime"
+        }
+      ]
+    },
+    {
+      "forEach": "group",
+      "column": [
+        {
+          "name": "value",
+          "path": "measureScore.value",
+          "type": "decimal"
+        },
+        {
+          "name": "numerator",
+          "path": "population.where(code.coding.code = 'numerator').first().count",
+          "type": "integer"
+        },
+        {
+          "name": "denominator",
+          "path": "population.where(code.coding.code = 'denominator').first().count",
+          "type": "integer"
+        }
+      ]
+    }
+  ]
+}
