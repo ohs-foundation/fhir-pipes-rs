@@ -79,6 +79,15 @@ fn files_that_split_did_not_write_are_left_alone() {
         .code(2)
         .stderr(contains("has an export"));
 
+    // A split that failed does not make later files its own.
+    let (bad, out) = (dir.path().join("bad.json"), dir.path().join("out"));
+    fs::write(&bad, "{").unwrap();
+    split(&bad, &out).failure();
+    fs::write(out.join("Patient.ndjson"), own).unwrap();
+    split(&input, &out)
+        .code(2)
+        .stderr(contains("not written by split"));
+
     split(&dir.path().join("none"), &dir.path().join("new"))
         .code(2)
         .stderr(contains("not found"));

@@ -37,7 +37,7 @@ struct TypeState {
 
 pub fn run_split(args: &SplitArgs) -> Result<()> {
     let out = &args.out;
-    let mut state = read_owned(out)?;
+    let earlier = read_owned(out)?;
     let inputs = inputs(&args.input, out)?;
     std::fs::create_dir_all(out)
         .with_context(|| format!("--out {}", out.display()))
@@ -45,11 +45,16 @@ pub fn run_split(args: &SplitArgs) -> Result<()> {
     // Stopped by a signal, the temporary files, which can be patient data,
     // are removed.
     crate::stop::install();
-    state.in_progress = true;
-    write(out, &state)?;
+    write(
+        out,
+        &SplitState {
+            in_progress: true,
+            ..SplitState::default()
+        },
+    )?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    // When this fails the state stays in progress: a file may be in place.
-    let counts = files::split_into(&inputs, out, threads, false)?;
+    let counts =
+        files::split_into(&inputs, out, threads, false).inspect_err(|_| restore(out, &earlier))?;
     let completed_at = format_utc(std::time::SystemTime::now());
     let types = counts.into_iter().map(|(rtype, count)| {
         let state = TypeState {
@@ -64,6 +69,22 @@ pub fn run_split(args: &SplitArgs) -> Result<()> {
         types: types.collect(),
     };
     write(out, &state)
+}
+
+/// After a split that failed: back to the `earlier` state, so that a file put
+/// here later is not taken for a split's. If the split got as far as putting
+/// a file of another type in place, the state stays in progress.
+fn restore(out: &Path, earlier: &SplitState) {
+    let known = |t: &String| earlier.in_progress || earlier.types.contains_key(t);
+    if !files::raw_types(out).is_ok_and(|types| types.iter().all(known)) {
+        return;
+    }
+    // The split's own error is the one to report.
+    let _ = if earlier.in_progress || !earlier.types.is_empty() {
+        write(out, earlier)
+    } else {
+        std::fs::remove_file(out.join(STATE_FILE)).map_err(Into::into)
+    };
 }
 
 fn write(out: &Path, state: &SplitState) -> Result<()> {
