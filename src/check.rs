@@ -24,6 +24,9 @@ pub fn run_check(args: &CheckArgs) -> anyhow::Result<()> {
         ))
         .into());
     }
+    if args.hapi_db {
+        return Ok(check_hapi_db(args)?);
+    }
     let client = FhirClient::new(
         args.auth.auth()?,
         args.retries,
@@ -38,6 +41,24 @@ pub fn run_check(args: &CheckArgs) -> anyhow::Result<()> {
     for t in &args.types {
         can_read(&client, args, t, signed_in)?;
         println!("{t}: can be read");
+    }
+    Ok(())
+}
+
+/// `--hapi-db`: the types are the ones the database has resources of.
+fn check_hapi_db(args: &CheckArgs) -> Result<()> {
+    let (server, counts) = crate::export::check_hapi_db(args.list_types)?;
+    if !args.json {
+        println!("{server}");
+        for (t, n) in counts {
+            println!("{t}: {n}");
+        }
+        return Ok(());
+    }
+    let types: Vec<&str> = counts.iter().map(|(t, _)| t.as_str()).collect();
+    println!("{}", json!({"server": server, "types": types}));
+    for (t, n) in &counts {
+        println!("{}", json!({"type": t, "count": n}));
     }
     Ok(())
 }
