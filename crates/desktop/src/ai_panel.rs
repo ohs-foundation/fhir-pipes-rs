@@ -169,9 +169,9 @@ impl AiPanel {
                 let errors = draft.problems.iter().filter(|p| p.error).count();
                 self.message = match (&draft.view, errors) {
                     (None, _) => Message::Stopped("No view was drafted.".into()),
-                    (Some(_), 0) => {
-                        Message::Good("The draft passed the check. Look at its rows before you save it.".into())
-                    }
+                    (Some(_), 0) => Message::Good(
+                        "The draft passed the check. Look at its rows before you save it.".into(),
+                    ),
                     (Some(_), _) => Message::Stopped(
                         "The draft still has mistakes. Correct them, or ask for less at once."
                             .into(),
