@@ -16,7 +16,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, PromptLevel,
@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::ai_panel::{AiPanel, Drafted};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process;
@@ -113,7 +114,10 @@ pub struct ViewEditor {
     message: Message,
     mode: Mode,
     tests: Entity<TestsPane>,
-    _subscriptions: [Subscription; 3],
+    ai: Entity<AiPanel>,
+    /// The panel for drafting with AI is open.
+    ai_open: bool,
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<Ask> for ViewEditor {}
@@ -141,7 +145,14 @@ impl ViewEditor {
         let table = cx.new(|cx| grid_state(window, cx));
         let file = origin.file().map(Path::to_path_buf);
         let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
+        let ai = cx.new(|cx| AiPanel::new(settings, window, cx));
         let subscriptions = [
+            cx.subscribe_in(&ai, window, |this, _, draft: &Drafted, window, cx| {
+                if this.origin == Origin::Included {
+                    this.edit_copy(cx);
+                }
+                this.take_draft(draft.0.clone(), window, cx);
+            }),
             // The number that failed is on the button that shows them.
             cx.observe(&tests, |_, _, cx| cx.notify()),
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
@@ -164,6 +175,7 @@ impl ViewEditor {
                 Origin::New(_) => String::new(),
                 Origin::File(_) | Origin::Included => text,
             },
+            ai_open: matches!(origin, Origin::New(_)),
             origin,
             editor,
             marks,
@@ -178,6 +190,7 @@ impl ViewEditor {
             message: Message::None,
             mode: Mode::Json,
             tests,
+            ai,
             _subscriptions: subscriptions,
         };
         if let Err(why) = &this.workbench {
@@ -189,6 +202,15 @@ impl ViewEditor {
         }
         this.try_after(Duration::ZERO, cx);
         this
+    }
+
+    /// Puts a view that was made elsewhere in the editor, as one edit that can
+    /// be undone and is not saved.
+    pub fn take_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.replace_all(text, window, cx));
+        self.message = Message::None;
+        self.try_after(PAUSE, cx);
     }
 
     fn text(&self, cx: &Context<Self>) -> String {
@@ -255,6 +277,9 @@ impl ViewEditor {
         if let Some(name) = field(&text, "name").filter(|name| !name.is_empty()) {
             self.name = Some(name);
         }
+        let folder = self.data().cloned();
+        self.ai
+            .update(cx, |ai, cx| ai.set_view(text.clone(), folder, cx));
         let data = match self.data() {
             Some(folder) => Data::Export(folder.clone(), self.sample_size()),
             None => Data::None,
@@ -703,6 +728,15 @@ impl ViewEditor {
             .child(sample)
             .child(div().flex_1().min_w_0().children(self.message.line(cx)))
             .child(muted("Updates as you edit", cx))
+            .child(
+                Button::new("draft-with-ai")
+                    .label("Draft with AI")
+                    .selected(self.ai_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_open = !this.ai_open;
+                        cx.notify();
+                    })),
+            )
     }
 
     fn problem_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -946,6 +980,22 @@ impl Render for ViewEditor {
             .when(!self.problems.is_empty(), |this| {
                 this.child(self.problem_list(cx))
             });
+        let top = div()
+            .h_flex()
+            .items_start()
+            .size_full()
+            .child(div().flex_1().min_w_0().h_full().child(text))
+            .when(self.ai_open, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w(px(340.))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .child(self.ai.clone()),
+                )
+            });
         let page = page().child(self.header(cx));
         if self.mode == Mode::Tests {
             return page
@@ -955,7 +1005,7 @@ impl Render for ViewEditor {
         page.child(self.toolbar(cx)).child(
             div().flex_1().min_h(px(0.)).child(
                 v_resizable("view-and-rows")
-                    .child(resizable_panel().child(text))
+                    .child(resizable_panel().child(top))
                     .child(
                         resizable_panel()
                             .size(px(330.))
@@ -1194,6 +1244,22 @@ mod tests {
             this.tried("{}".into(), trial, cx);
             assert!(this.shown.is_some());
             assert_eq!(this.failed.as_deref(), Some("no"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_is_an_edit_and_an_included_view_becomes_a_copy(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = open(dir.path(), Origin::Included, cx);
+        let draft = VIEW.replace("familly", "family");
+        update(&page, cx, |this, _, cx| {
+            let draft = Drafted(draft.clone());
+            this.ai.update(cx, |_, cx| cx.emit(draft));
+        });
+        cx.run_until_parked();
+        update(&page, cx, |this, _, cx| {
+            assert_eq!(this.text(cx), draft);
+            assert!(matches!(this.origin, Origin::New(_)) && this.changed(cx));
         });
     }
 

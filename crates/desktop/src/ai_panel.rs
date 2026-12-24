@@ -170,7 +170,7 @@ impl AiPanel {
                 self.message = match (&draft.view, errors) {
                     (None, _) => Message::Stopped("No view was drafted.".into()),
                     (Some(_), 0) => {
-                        Message::Good("The draft passed the check. Look at its rows.".into())
+                        Message::Good("The draft passed the check. Look at its rows before you save it.".into())
                     }
                     (Some(_), _) => Message::Stopped(
                         "The draft still has mistakes. Correct them, or ask for less at once."
@@ -263,10 +263,12 @@ impl Render for AiPanel {
         };
         panel
             .child(
-                Textarea::new(&self.request)
-                    .h(px(110.))
-                    .disabled(self.drafting.is_some())
-                    .aria_label("What the table should have"),
+                div().flex_none().child(
+                    Textarea::new(&self.request)
+                        .h(px(96.))
+                        .disabled(self.drafting.is_some())
+                        .aria_label("What the table should have"),
+                ),
             )
             .child(
                 div()

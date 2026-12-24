@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Task, Window, div, px};
 
-use crate::ai::{Choices, Provider, Service};
+use crate::ai::{Choices, Provider, Service, stand_in_address};
 use crate::ui::{Message, body, header, labelled, muted, page, section};
 
 type Choice = SelectState<Vec<&'static str>>;
@@ -230,6 +230,10 @@ fn selected(choice: &Entity<Choice>, cx: &App) -> usize {
 
 /// The API key in the Keychain. macOS may ask the person for permission.
 pub fn saved_key(provider: Provider, cx: &App) -> Task<Result<String, String>> {
+    // A stand-in server never gets the real key.
+    if stand_in_address().is_some() {
+        return Task::ready(Ok("stand-in".into()));
+    }
     let read = cx.read_credentials(provider.keychain_url());
     cx.spawn(async move |_| match read.await {
         Ok(Some((_, key))) => {

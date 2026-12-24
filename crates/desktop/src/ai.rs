@@ -93,9 +93,7 @@ impl Provider {
     }
 
     fn address(self) -> String {
-        // Lets a debug build be tried on a stand-in server.
-        #[cfg(debug_assertions)]
-        if let Ok(address) = std::env::var("FHIR_PIPES_DESKTOP_AI_URL") {
+        if let Some(address) = stand_in_address() {
             return address;
         }
         match self {
@@ -104,6 +102,12 @@ impl Provider {
         }
         .to_string()
     }
+}
+
+/// Where a debug build is to be tried on a stand-in server.
+pub fn stand_in_address() -> Option<String> {
+    let address = std::env::var("FHIR_PIPES_DESKTOP_AI_URL").ok();
+    address.filter(|_| cfg!(debug_assertions))
 }
 
 /// What is chosen for AI help, and its file.
