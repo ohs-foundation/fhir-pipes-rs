@@ -92,6 +92,19 @@ A warehouse can also keep the results of saved queries. Choose them under "Resul
 
 A table or query that you leave out later is not updated any more, but its files stay in the `parquet` folder of the warehouse until you delete them.
 
+### Using the settings and Libraries of an existing warehouse
+
+If you already have a `fhir-pipes.toml`, such as the one behind a dashboard, the app can make the same tables. Choose the file under "Settings of another warehouse". The app then uses:
+
+- its table names, such as `coverage` for the view `IcrCoverage`
+- the column that splits the tables, such as `country`, and the rules that find its value
+- its profile, which adds columns to the table of locations ([profiles.md](profiles.md)). You can also choose a profile on its own.
+- its folders of Libraries
+
+Its server, folder and views are not used, and the form names the other parts that are not, such as hooks. The file is read again at each refresh.
+
+A folder of [Libraries](libraries.md) can also be added by itself, under "Libraries". The app chooses the tables that they read. If they read a view that is not in the app, link the implementation guide that has it. Use only folders you trust: their SQL can read the files on your Mac.
+
 ## OMOP
 
 The OMOP page converts an export to [OMOP CDM v5.4](https://ohdsi.github.io/CommonDataModel/cdm54.html) tables. It shows the rows of each table, the codes that have no OMOP concept, and what was left out.

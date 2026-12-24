@@ -482,8 +482,8 @@ impl WarehouseForm {
                 .child(div().h_flex().child(choose))
                 .child(muted(
                     "A fhir-pipes.toml, to name and split the tables as it does and to use its \
-                     profile and Libraries, or a profile alone. Each refresh reads it again. The \
-                     server, the folder and the views are those above.",
+                     profile and Libraries, or a profile alone. Each refresh reads it again. Its \
+                     server, folder and views are not used",
                     cx,
                 )),
         )
@@ -773,10 +773,10 @@ impl Render for WarehouseForm {
                             })),
                     ),
             ))
+            .child(self.settings_field(cx))
             .child(self.tables_field(cx))
             .child(self.queries_field(cx))
             .child(self.libraries_field(cx))
-            .child(self.settings_field(cx))
             .child(self.check(
                 "to-database",
                 "Also load the tables into PostgreSQL",
@@ -898,6 +898,40 @@ mod tests {
                         .unwrap_err()
                         .contains("reads Immunizations")
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_settings_file_chooses_the_tables_it_needs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::adopted::tests::repository(dir.path());
+        let views = Library::of(dir.path()).views;
+        let warehouses = Warehouses::read(dir.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let servers = vec![Server::default()];
+            WarehouseForm::new(warehouses, None, servers, views, Vec::new(), window, cx)
+        });
+        window
+            .update(cx, |form, window, cx| {
+                for (field, text) in [(&form.name, "Clinic"), (&form.folder, "/data/w")] {
+                    field.update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+                // Patients has a column `country` of its own.
+                assert!(form.chosen.contains("Patients"));
+                form.take_settings(config.clone());
+                assert!(!form.chosen.contains("Patients") && form.locations);
+                let (warehouse, _) = form.entered(cx).unwrap();
+                assert!(warehouse.views.contains(&"Immunizations".to_string()));
+                assert_eq!(warehouse.settings_file, Some(config));
+                assert_eq!(warehouse.libraries, [dir.path().join("analytics")]);
+
+                form.chosen.insert("Patients".into());
+                assert!(form.entered(cx).unwrap_err().contains("column country"));
+                form.chosen.remove("Patients");
+                form.chosen.remove("Immunizations");
+                assert!(form.entered(cx).unwrap_err().contains("read Immunizations"));
             })
             .unwrap();
     }

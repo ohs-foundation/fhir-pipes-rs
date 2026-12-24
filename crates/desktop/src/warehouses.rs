@@ -22,6 +22,8 @@ const CONFIG: &str = "fhir-pipes.toml";
 const DEFINITIONS: &str = "view-definitions";
 /// The folder the saved queries are copied to.
 const QUERIES: &str = "queries";
+/// The copy of the profile it uses.
+const PROFILE: &str = "profile.toml";
 /// The folder of the Libraries that `libraries build` makes of them.
 const LIBRARIES: &str = "query-libraries";
 /// How the folders begin that the `.sql` files of other folders are built in.
@@ -240,9 +242,17 @@ impl Warehouse {
         }
         let adopted = self.adopted()?;
         let text = self.config(server, &adopted)?;
+        let profile = adopted.profile_file().map(|file| {
+            let unread = |e| format!("Could not read {}: {e}", file.display());
+            std::fs::read_to_string(file).map_err(unread)
+        });
+        let profile = profile.transpose()?;
         settings::make_private_dir(&self.folder).map_err(|e| failed(&self.folder, e))?;
         // First, so that the folder is known to be the app's if this stops.
         settings::write_text(&config, &text)?;
+        if let Some(profile) = profile {
+            settings::write_text(&self.folder.join(PROFILE), &profile)?;
+        }
         // Without what was written in it earlier.
         let emptied = |name: &str, kinds: &[&str]| {
             let folder = self.folder.join(name);
@@ -315,6 +325,7 @@ impl Warehouse {
             libraries.push(LIBRARIES.into());
         }
         let mut needed = vec![CONFIG.to_string()];
+        needed.extend(adopted.profile_file().map(|_| PROFILE.to_string()));
         if !self.views.is_empty() {
             needed.push(format!("{DEFINITIONS}/"));
         }
@@ -336,7 +347,10 @@ impl Warehouse {
         let mut config = Config {
             data: ".",
             views: (!self.views.is_empty()).then_some(DEFINITIONS),
-            profile: adopted.profile.as_deref(),
+            profile: match adopted.profile_file() {
+                Some(_) => Some(PROFILE),
+                None => adopted.profile.as_deref(),
+            },
             libraries,
             tables: (!adopted.strip_prefix.is_empty()).then_some(TablesSection {
                 strip_prefix: &adopted.strip_prefix,
@@ -942,6 +956,35 @@ mod tests {
         assert_eq!(
             (rows["everyone"], rows["how_many"], rows["places"]),
             (1, 1, 1)
+        );
+
+        // With the settings and Libraries of another.
+        let config = adopted::tests::repository(dir.path());
+        let other = Warehouse {
+            folder: dir.path().join("other"),
+            views: vec!["Immunizations".into()],
+            queries: Vec::new(),
+            libraries: vec![dir.path().join("analytics")],
+            settings_file: Some(config),
+            ..w.clone()
+        };
+        other.check(&library.views, &queries).unwrap();
+        let mut used = views.clone();
+        used.retain(|view| view.name == "Immunizations");
+        other.prepare(None, &used, &queries).unwrap();
+        build(&other);
+        let call = other.call(None, None, false);
+        let (_run, events) = call.start(Path::new(&program)).unwrap();
+        let (lines, outcome) = collect(&events);
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        // MainShots, without the prefix.
+        assert!(other.contents().unwrap().rows.contains_key("shots"));
+        let split = std::fs::read_dir(other.folder.join("parquet/immunizations")).unwrap();
+        let split: Vec<_> = split.map(|e| e.unwrap().file_name()).collect();
+        let by_country = |name: &OsString| name.to_string_lossy().starts_with("country=");
+        assert!(
+            !split.is_empty() && split.iter().all(by_country),
+            "{split:?}"
         );
         assert!(w.folder.join("catalog.sql").is_file());
 

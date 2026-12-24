@@ -2,7 +2,7 @@
 // ABOUTME: Reads them, and says what the Libraries need and which settings the app does not use.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -82,7 +82,7 @@ impl Adopted {
                     adopted.profile = Some(if profile.starts_with("https://") {
                         profile
                     } else {
-                        folder.join(profile).display().to_string()
+                        joined(folder, &profile).display().to_string()
                     });
                 }
                 "libraries" => {
@@ -93,7 +93,7 @@ impl Adopted {
                         if package {
                             adopted.unused.push(format!("the package {source}"));
                         } else {
-                            adopted.libraries.push(sources_of(folder.join(source)));
+                            adopted.libraries.push(sources_of(joined(folder, &source)));
                         }
                     }
                 }
@@ -106,6 +106,14 @@ impl Adopted {
         let column = partition.column.unwrap_or_else(|| COLUMN.into());
         adopted.partition = Some((column, partition.lookup));
         Ok(adopted)
+    }
+
+    /// The profile, when it is a file on this Mac.
+    pub fn profile_file(&self) -> Option<&Path> {
+        let profile = self.profile.as_deref();
+        profile
+            .filter(|p| !p.starts_with("https://"))
+            .map(Path::new)
     }
 
     /// What a warehouse takes from it, in a sentence.
@@ -155,6 +163,21 @@ pub fn prefixes_in(config: &Path) -> Vec<String> {
     let tables = file.get("tables").cloned();
     let tables = tables.and_then(|tables| tables.try_into::<Tables>().ok());
     tables.map(|tables| tables.strip_prefix).unwrap_or_default()
+}
+
+/// `path` as it is from `folder`, without the `..` of one that is there.
+fn joined(folder: &Path, path: &str) -> PathBuf {
+    let mut joined = folder.to_path_buf();
+    for part in Path::new(path).components() {
+        match part {
+            Component::ParentDir if joined.file_name().is_some() => {
+                joined.pop();
+            }
+            Component::CurDir => {}
+            part => joined.push(part),
+        }
+    }
+    joined
 }
 
 /// The folder that `folder` is built from, when that is the one it is in, as
@@ -328,4 +351,133 @@ fn from_json(json: Value) -> Option<Library> {
         query,
         reads: reads.collect(),
     })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::views::starters;
+
+    /// A folder with a config, a profile and a Library of the included view
+    /// Immunizations. Gives the config's path.
+    pub fn repository(folder: &Path) -> PathBuf {
+        let views = starters();
+        let shots = views.iter().find(|v| v.name == "Immunizations");
+        let shots = shots.and_then(url_of).unwrap();
+        let config = folder.join("warehouse/fhir-pipes.toml");
+        for (path, text) in [
+            (
+                "warehouse/fhir-pipes.toml",
+                r#"
+                data = "../data"
+                views = "../views"
+                profile = "../profile.toml"
+                libraries = ["../analytics/build", "example.analytics#0.1.0"]
+                [server]
+                base = "https://fhir.example.org"
+                [tables]
+                strip_prefix = ["main_"]
+                [[partition.lookup]]
+                key = "location_id"
+                table = "locations"
+                table_key = "id"
+                [[partition.lookup]]
+                key = "campaign_id"
+                table = "campaign_calendar"
+                [push]
+                remote = "r2"
+                bucket = "b"
+                [[hooks]]
+                name = "alert"
+                run = ["true"]
+                "#,
+            ),
+            ("profile.toml", "name = \"test\"\n[location]\n"),
+            ("analytics/MainShots.sql", "SELECT id FROM shots"),
+            (
+                "analytics/MainShots.toml",
+                &format!(
+                    r#"
+                    url = "https://example.org/Library/MainShots"
+                    name = "MainShots"
+                    status = "draft"
+                    kind = "SQLQuery"
+                    [[depends_on]]
+                    label = "shots"
+                    resource = "{shots}|1"
+                    [[depends_on]]
+                    label = "hierarchy"
+                    resource = "{HIERARCHY_URL}"
+                    "#
+                ),
+            ),
+        ] {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        config
+    }
+
+    #[test]
+    fn a_config_gives_its_names_partition_profile_and_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = repository(dir.path());
+        let adopted = Adopted::read(&config).unwrap();
+        assert_eq!(adopted.table("MainShots"), "shots");
+        assert_eq!(adopted.table("Shots"), "shots");
+        let (column, rules) = adopted.partition.clone().unwrap();
+        assert_eq!((column.as_str(), rules.len()), ("country", 2));
+        assert!(adopted.profile_file().unwrap().is_file());
+        assert_eq!(adopted.libraries, [dir.path().join("analytics")]);
+        let about = adopted.about();
+        for part in [
+            "without main_",
+            "country",
+            "[push]",
+            "hooks",
+            "example.analytics",
+        ] {
+            assert!(about.contains(part), "{about}");
+        }
+
+        let profile = Adopted::read(&dir.path().join("profile.toml")).unwrap();
+        assert!(profile.profile.is_some() && profile.partition.is_none());
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, "a = 1").unwrap();
+        assert!(
+            Adopted::read(&other)
+                .unwrap_err()
+                .contains("not a fhir-pipes.toml")
+        );
+    }
+
+    #[test]
+    fn libraries_say_what_they_read_and_make() {
+        let dir = tempfile::tempdir().unwrap();
+        repository(dir.path());
+        let libraries = Libraries::read(&dir.path().join("analytics")).unwrap();
+        assert!(libraries.sources && libraries.hierarchy());
+        assert_eq!(libraries.queries().collect::<Vec<_>>(), ["MainShots"]);
+        let (names, missing) = libraries.views(&starters());
+        assert_eq!((names, missing), (vec!["Immunizations".into()], vec![]));
+        assert_eq!(libraries.views(&[]).1.len(), 1);
+
+        // As `fhir-pipes libraries build` writes them.
+        let built = dir.path().join("built");
+        std::fs::create_dir(&built).unwrap();
+        assert!(
+            Libraries::read(&built)
+                .unwrap_err()
+                .contains("has no SQL on FHIR")
+        );
+        let json = r#"{"resourceType": "Library", "url": "https://example.org/L", "name": "L",
+            "meta": {"profile":
+                ["http://hl7.org/fhir/uv/sql-on-fhir/StructureDefinition/SQLQuery"]},
+            "relatedArtifact": [{"type": "depends-on", "label": "v", "resource": "https://x/V"}]}"#;
+        std::fs::write(built.join("Library-L.json"), json).unwrap();
+        let libraries = Libraries::read(&built).unwrap();
+        assert!(!libraries.sources && !libraries.hierarchy());
+        assert_eq!(libraries.views(&starters()).1, ["https://x/V"]);
+    }
 }
