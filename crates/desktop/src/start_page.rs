@@ -9,12 +9,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Entity, EventEmitter, SharedString, Window, div, px};
 
 use crate::files_form::{self, FilesForm};
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, exports};
 use crate::sample;
 use crate::servers::Store;
 use crate::sources::Sources;
 use crate::ui::{Message, body, card, header, muted, page, section};
-use crate::view_editor::exports;
 use crate::warehouses::Warehouses;
 
 /// What this page leaves to others.

@@ -16,12 +16,14 @@ use jiff::Timestamp;
 use crate::export::{self, Export, Filter};
 use crate::jobs::{Job, Record, duration};
 use crate::jobs_page::JobsPage;
-use crate::process::{self, Event, Outcome, Run};
+use crate::process::{self, Event, Outcome, Run, note_problem, why_failed};
 use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{self, Output, body, choose_path, follow, header, labelled, muted, page};
+use crate::ui::{
+    self, Output, body, choose_path, follow, header, labelled, muted, page, server_names,
+};
 
 /// What the page asks the window for.
 pub enum Ask {
@@ -157,7 +159,7 @@ impl ExportPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let first = (!servers.is_empty()).then(IndexPath::default);
-        let server = cx.new(|cx| SelectState::new(names(&servers), first, window, cx));
+        let server = cx.new(|cx| SelectState::new(server_names(&servers), first, window, cx));
         let mut field = |placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -368,7 +370,7 @@ impl ExportPage {
             .or((!servers.is_empty()).then_some(0))
             .map(|row| IndexPath::default().row(row));
         self.server.update(cx, |server, cx| {
-            server.set_items(names(&servers), window, cx);
+            server.set_items(server_names(&servers), window, cx);
             server.set_selected_index(row, window, cx);
         });
         self.servers = servers;
@@ -554,32 +556,6 @@ fn listed(words: &[String]) -> String {
         [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
         _ => words.join(""),
     }
-}
-
-fn names(servers: &[Server]) -> Vec<SharedString> {
-    servers.iter().map(|s| s.name.clone().into()).collect()
-}
-
-/// How fhir-pipes and its DHIS2 connector begin the message they end with.
-const ENDED_BY: [&str; 2] = ["fhir-pipes: ", "fhir-pipes-dhis2: "];
-
-/// Keeps the line of standard error that best says why a run failed: the
-/// first line of the program's own message, else the last line.
-pub fn note_problem(problem: &mut Option<String>, line: &str) {
-    let ends = |line: &str| ENDED_BY.iter().any(|name| line.starts_with(name));
-    if !line.trim().is_empty() && (!problem.as_deref().is_some_and(ends) || ends(line)) {
-        // A server's answer can follow on the lines below, as JSON.
-        *problem = Some(line.trim_end_matches([' ', ':', '{']).to_string());
-    }
-}
-
-/// Why a run failed: the program's own message, or how it ended without one.
-pub fn why_failed(problem: Option<String>, ended: String) -> String {
-    let Some(problem) = problem else {
-        return ended;
-    };
-    let told = ENDED_BY.iter().find_map(|name| problem.strip_prefix(name));
-    told.map_or(problem.clone(), str::to_string)
 }
 
 fn job_of(export: &Export, id: String, name: String) -> Job {

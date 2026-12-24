@@ -19,11 +19,12 @@ use gpui_kit::{
 };
 
 use crate::conversions::{self, Ask, Found, Problem, Which};
-use crate::jobs::precise_duration;
+use crate::jobs::{counted, precise_duration};
 use crate::process;
-use crate::query_tables::tick;
-use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, output_lines, page, section};
-use crate::view_editor::{counted, first, named, short, strip};
+use crate::ui::{
+    GUTTER, Message, Tone, badge, first, header_marked, muted, named, output_lines, page, section,
+    short, strip, tick,
+};
 
 /// The person wants to go back to the list.
 pub struct Close;
@@ -333,8 +334,11 @@ impl ConversionEditor {
     ) {
         let edits = self.edits(cx);
         let changed = edits.keys().find(|path| {
-            let now = self.which.read(path);
-            now.is_ok_and(|text| text != self.open[*path].saved)
+            match self.which.read(path) {
+                Ok(text) => text != self.open[*path].saved,
+                // It is there, and is not the text that was opened.
+                Err(_) => self.which.has(path),
+            }
         });
         let Some(changed) = changed else {
             if self.write(edits, cx) {

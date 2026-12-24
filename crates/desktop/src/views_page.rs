@@ -9,8 +9,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
-    Task, TestSupportExt as _, Window, div, px,
+    AnyElement, Context, Div, Entity, EventEmitter, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -24,10 +24,10 @@ use crate::settings::make_private_dir;
 use crate::tables::types_in;
 use crate::trial;
 use crate::ui::{
-    Col, Message, Tone, badge, body, card, choose_path, header, header_under, labelled, list_head,
-    list_row, muted, on_enter, page, section,
+    Col, Message, Tone, badge, body, card, choose_folder, choose_path, header, header_under,
+    labelled, list_head, list_row, muted, on_enter, page, section, short,
 };
-use crate::view_editor::{self, Origin, ViewEditor, short};
+use crate::view_editor::{self, Origin, ViewEditor};
 use crate::views::{
     View, Workbench, file_name, files_in, guide_not_used, own_folder, same_names, starters,
 };
@@ -428,20 +428,9 @@ impl ViewsPage {
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
+        choose_folder("Add", window, cx, |this, folder, _, cx| {
+            this.add(folder, cx)
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(folder) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.add(folder, cx));
-            }
-        })
-        .detach();
     }
 
     fn add(&mut self, folder: PathBuf, cx: &mut Context<Self>) {

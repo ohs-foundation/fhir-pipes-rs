@@ -12,8 +12,7 @@ use crate::codes_page::{CodesPage, Finished};
 use crate::queries::{From, Saved, own_folder, saved_in};
 use crate::query_editor::{Close, QueryEditor};
 use crate::query_tables::{ChooseCodes, QueryTables};
-use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
-use crate::view_editor::short;
+use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page, short};
 
 const COLS: [Col; 2] = [Col::new("Name", 0.3), Col::new("SQL", 0.7)];
 
@@ -313,6 +312,16 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "SELECT 2");
+        // One that is not text is not taken for one that is not there.
+        std::fs::write(&file, b"SELECT '\xff'").unwrap();
+        update(&page, cx, |this, window, cx| {
+            editor(this).update(cx, |editor, cx| {
+                editor.save(window, cx);
+                assert!(editor.message.problem().starts_with("Could not save"));
+            });
+        });
+        assert_eq!(std::fs::read(&file).unwrap(), b"SELECT '\xff'");
+        std::fs::write(&file, "SELECT 2").unwrap();
         // Closing asks too, and gives the edit up when told to.
         update(&page, cx, |this, window, cx| {
             assert!(this.changed(cx));
