@@ -10,13 +10,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::cli::QueryArgs;
@@ -45,15 +46,6 @@ struct Tail {
     elapsed_us: f64,
 }
 
-#[derive(Serialize)]
-struct Output<'a> {
-    columns: &'a [Column],
-    rows: Vec<Vec<Box<RawValue>>>,
-    row_count: usize,
-    truncated: bool,
-    elapsed_ms: f64,
-}
-
 /// Why the query failed. The position is where in the SQL the mistake is,
 /// when duckdb says.
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -69,6 +61,7 @@ struct QueryError {
 }
 
 enum Outcome {
+    /// The result as one line of JSON.
     Done(Vec<u8>),
     Failed(QueryError),
 }
@@ -94,13 +87,12 @@ pub fn run(args: &QueryArgs) -> Result<()> {
     };
     let tables = tables(&args.tables).map_err(usage)?;
     let failed = match duckdb(args, &program, &sql, &tables)? {
-        Outcome::Done(out) => {
-            let out = render(&out, args.limit as usize)?;
-            return print(&out);
-        }
+        Outcome::Done(out) => return print(&out),
         Outcome::Failed(e) => e,
     };
-    print(&serde_json::json!({ "error": failed }).to_string())?;
+    print(&serde_json::to_vec(
+        &serde_json::json!({ "error": failed }),
+    )?)?;
     match (failed.line, failed.column) {
         (Some(line), Some(column)) => eprintln!(
             "fhir-pipes: {} error at line {line}, column {column}: {}",
@@ -111,8 +103,11 @@ pub fn run(args: &QueryArgs) -> Result<()> {
     Err(Findings.into())
 }
 
-fn print(line: &str) -> Result<()> {
-    writeln!(std::io::stdout().lock(), "{line}").context("writing the result")
+fn print(line: &[u8]) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(line)
+        .and_then(|()| out.write_all(b"\n"))
+        .context("writing the result")
 }
 
 /// The tables in `dirs`, each with the SQL that reads it from the first: a file
@@ -301,13 +296,13 @@ fn duckdb(
             ..Default::default()
         }));
     };
-    let out = fs::read(&out).context("reading duckdb's output")?;
+    let out = fs::File::open(&out).context("reading duckdb's output")?;
     if status.success() {
-        return Ok(Outcome::Done(out));
+        return render(BufReader::new(out), args.limit as usize).map(Outcome::Done);
     }
     let err = fs::read(&err).context("reading duckdb's errors")?;
     let error = query_error(&String::from_utf8_lossy(&err), sql);
-    if out.is_empty() {
+    if out.metadata().context("reading duckdb's output")?.len() == 0 {
         // A file that is not Parquet, or a duckdb without one of the settings.
         return Err(PipesError::Environment(format!(
             "duckdb could not open the tables: {}",
@@ -362,44 +357,125 @@ fn query_error(stderr: &str, sql: &str) -> QueryError {
     }
 }
 
-/// The result as one line of JSON, from what duckdb printed.
-fn render(out: &[u8], limit: usize) -> Result<String> {
-    let out = std::str::from_utf8(out).context("duckdb's output is not UTF-8")?;
-    let mut lines = out.lines().filter(|l| !l.is_empty());
-    let _ready = lines.next();
-    let head = lines.next().context("duckdb printed no result")?;
+/// The result as one line of JSON, from what duckdb printed. A row is copied
+/// into it as it is read, so that a large result is in memory only once.
+fn render(out: impl BufRead, limit: usize) -> Result<Vec<u8>> {
+    let mut lines = out
+        .lines()
+        .filter(|l| !l.as_ref().is_ok_and(String::is_empty))
+        .map(|l| l.context("reading duckdb's output"));
+    let _ready = lines.next().transpose()?;
+    let head = lines
+        .next()
+        .transpose()?
+        .context("duckdb printed no result")?;
     let head: Head =
-        serde_json::from_str(head).with_context(|| format!("reading duckdb's result: {head}"))?;
-    let tail = lines.next_back().context("duckdb printed no time")?;
-    let tail: Tail =
-        serde_json::from_str(tail).with_context(|| format!("reading duckdb's result: {tail}"))?;
-    let mut rows = Vec::new();
+        serde_json::from_str(&head).with_context(|| format!("reading duckdb's result: {head}"))?;
+
+    let mut result = br#"{"columns":"#.to_vec();
+    serde_json::to_writer(&mut result, &head.columns)?;
+    result.extend(br#","rows":["#);
+    let mut rows = 0;
     let mut truncated = false;
+    // The last line is the time, and not a row.
+    let mut last = lines
+        .next()
+        .transpose()?
+        .context("duckdb printed no time")?;
     for line in lines {
-        if rows.len() == limit {
+        let row = std::mem::replace(&mut last, line?);
+        if rows == limit {
             truncated = true;
-            break;
+            continue;
         }
-        let line = quote_non_finite(line);
-        let mut row: HashMap<String, Box<RawValue>> = serde_json::from_str(&line)
-            .with_context(|| format!("reading a row duckdb printed: {line}"))?;
-        rows.push(
-            head.columns
-                .iter()
-                .map(|c| {
-                    row.remove(&c.name)
-                        .with_context(|| format!("a row without the column {}", c.name))
-                })
-                .collect::<Result<_>>()?,
-        );
+        if rows > 0 {
+            result.push(b',');
+        }
+        add_row(&quote_non_finite(&row), &head.columns, &mut result)
+            .with_context(|| format!("reading a row duckdb printed: {row}"))?;
+        rows += 1;
     }
-    Ok(serde_json::to_string(&Output {
-        columns: &head.columns,
-        row_count: rows.len(),
-        rows,
-        truncated,
-        elapsed_ms: tail.elapsed_us / 1000.0,
-    })?)
+    let tail: Tail =
+        serde_json::from_str(&last).with_context(|| format!("reading duckdb's result: {last}"))?;
+    write!(
+        result,
+        r#"],"row_count":{rows},"truncated":{truncated},"elapsed_ms":{}}}"#,
+        serde_json::to_string(&(tail.elapsed_us / 1000.0))?
+    )?;
+    Ok(result)
+}
+
+/// Adds the values of the JSON object `row` to `result`, as an array.
+fn add_row(row: &str, columns: &[Column], result: &mut Vec<u8>) -> serde_json::Result<()> {
+    result.push(b'[');
+    let mut json = serde_json::Deserializer::from_str(row);
+    Row { columns, result }.deserialize(&mut json)?;
+    json.end()?;
+    result.push(b']');
+    Ok(())
+}
+
+/// Copies the values of an object that has `columns` in their order, as
+/// duckdb prints a row, without a map or a copy of each.
+struct Row<'a> {
+    columns: &'a [Column],
+    result: &'a mut Vec<u8>,
+}
+
+impl<'de> DeserializeSeed<'de> for Row<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<(), D::Error> {
+        json.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Row<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an object with the columns")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut row: M) -> Result<(), M::Error> {
+        for (i, Column { name, .. }) in self.columns.iter().enumerate() {
+            if row.next_key_seed(Name(name))? != Some(true) {
+                return Err(M::Error::custom(format!("no column {name} at its place")));
+            }
+            if i > 0 {
+                self.result.push(b',');
+            }
+            let value: &RawValue = row.next_value()?;
+            self.result.extend(value.get().as_bytes());
+        }
+        match row.next_key::<IgnoredAny>()? {
+            Some(_) => Err(M::Error::custom("more values than columns")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether a key is this name.
+struct Name<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for Name<'_> {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, json: D) -> Result<bool, D::Error> {
+        json.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Name<'_> {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a name")
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<bool, E> {
+        Ok(key == self.0)
+    }
 }
 
 /// `line` with duckdb's bare `NaN`, `Infinity` and `-Infinity`, which JSON
@@ -454,15 +530,32 @@ mod tests {
     fn a_result_keeps_the_columns_order_and_exact_numbers() {
         let out = br#"{"ready":1}
 {"columns":[{"name":"b","type":"BIGINT"},{"name":"a","type":"VARCHAR"}]}
-{"a":"x","b":9007199254740993}
-{"a":null,"b":2}
+{"b":9007199254740993,"a":"x"}
+{"b":2,"a":null}
 {"elapsed_us":1500}
 "#;
         assert_eq!(
-            render(out, 1).unwrap(),
+            String::from_utf8(render(&out[..], 1).unwrap()).unwrap(),
             r#"{"columns":[{"name":"b","type":"BIGINT"},{"name":"a","type":"VARCHAR"}],"rows":[[9007199254740993,"x"]],"row_count":1,"truncated":true,"elapsed_ms":1.5}"#
         );
-        assert!(render(out, 2).unwrap().contains(r#""truncated":false"#));
+        let all = String::from_utf8(render(&out[..], 2).unwrap()).unwrap();
+        assert!(all.contains(
+            r#""rows":[[9007199254740993,"x"],[2,null]],"row_count":2,"truncated":false"#
+        ));
+    }
+
+    #[test]
+    fn a_row_that_does_not_have_the_columns_is_an_error() {
+        let row = |row: &str| {
+            let out = format!(
+                "{{\"ready\":1}}\n{{\"columns\":[{{\"name\":\"a\",\"type\":\"BIGINT\"}}]}}\n{row}\n{{\"elapsed_us\":1}}\n"
+            );
+            render(out.as_bytes(), 9)
+        };
+        assert!(row(r#"{"a":1}"#).is_ok());
+        for wrong in [r#"{"b":1}"#, "{}", r#"{"a":1,"b":2}"#, r#"{"a":1} 2"#] {
+            assert!(row(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
