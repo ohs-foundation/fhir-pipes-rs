@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::process::Call;
+use crate::progress;
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
 use crate::views::View;
@@ -210,6 +211,7 @@ impl Warehouse {
         if full {
             args.push("--full".into());
         }
+        args.extend(progress::args());
         let mut env = server.map_or_else(Vec::new, |(server, secret)| server.env(secret));
         if let (Some(url), Some(_)) = (database, &self.schema) {
             env.push((DATABASE_ENV, url.to_string()));
@@ -493,7 +495,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "refresh --config /data/w/fhir-pipes.toml --only locations,views --full",
+                "refresh --config /data/w/fhir-pipes.toml --only locations,views --full --progress json",
                 "s3cret postgres://db"
             ]
         );

@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::process::Call;
+use crate::progress;
 use crate::servers::{Kind, Server};
 
 /// What the window asks to have downloaded.
@@ -60,6 +61,7 @@ impl Export {
         if self.incremental {
             args.push("--incremental".into());
         }
+        args.extend(progress::args());
         Call::new(args, self.server.env(secret))
     }
 }
@@ -175,7 +177,7 @@ mod tests {
         assert_eq!(
             arguments(&export.call(Some("s3cret"))),
             "export --server https://example.org/fhir --server-kind generic --type Patient --type Encounter \
-             --type Observation --out /data/raw --incremental"
+             --type Observation --out /data/raw --incremental --progress json"
         );
         assert_eq!(
             arguments(&check(&server(), None)),

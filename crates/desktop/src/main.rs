@@ -12,6 +12,7 @@ mod grid;
 mod jobs;
 mod jobs_page;
 mod process;
+mod progress;
 mod queries;
 mod server_form;
 mod servers;
