@@ -33,6 +33,8 @@ pub struct Adopted {
     pub profile: Option<String>,
     /// The folders of Libraries it names.
     pub libraries: Vec<PathBuf>,
+    /// The bucket its tables are uploaded to.
+    pub push: Option<Push>,
     /// The parts that the app does not use.
     pub unused: Vec<String>,
 }
@@ -41,6 +43,41 @@ pub struct Adopted {
 struct Tables {
     #[serde(default)]
     strip_prefix: Vec<String>,
+}
+
+/// `[push]`. How to reach the bucket is not in it, but in rclone's settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Push {
+    pub bucket: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    dirs: Vec<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    /// Patterns of files that are not uploaded, and not deleted in the bucket.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl Push {
+    /// Whether it uploads Location files or map tiles and no other tables.
+    pub fn only_locations(&self) -> bool {
+        let mut dirs = self.dirs.iter().map(|dir| dir.trim_matches('/'));
+        let of_locations =
+            |dir: &str| ["tiles", "parquet/locations", "parquet/location_hierarchy"].contains(&dir);
+        !self.dirs.is_empty() && dirs.all(of_locations)
+    }
+
+    /// The folders and files of it that the app does not make.
+    fn others(&self) -> Vec<&str> {
+        let made = |name: &str| {
+            let first = name.split('/').next().unwrap_or(name);
+            ["parquet", "tiles", "views", "manifest.json", "catalog.sql"].contains(&first)
+        };
+        let all = self.dirs.iter().chain(&self.files).map(String::as_str);
+        all.filter(|name| !made(name)).collect()
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -97,6 +134,15 @@ impl Adopted {
                         }
                     }
                 }
+                "push" => {
+                    let push: Push = value.try_into().map_err(wrong)?;
+                    let others = push.others();
+                    if !others.is_empty() {
+                        let others = others.join(", ");
+                        adopted.unused.push(format!("the upload of {others}"));
+                    }
+                    adopted.push = Some(push);
+                }
                 // The form has its own.
                 "data" | "views" | "server" | "source" | "database" | "catalog" => {}
                 "hooks" => adopted.unused.push("its hooks, which run scripts".into()),
@@ -131,6 +177,9 @@ impl Adopted {
         if let Some(profile) = &self.profile {
             let name = profile.rsplit('/').next().unwrap_or(profile);
             parts.push(format!("the profile {name}"));
+        }
+        if let Some(push) = &self.push {
+            parts.push(format!("the bucket {}", push.bucket));
         }
         let mut about = format!("Used: {}.", parts.join(", "));
         if !self.unused.is_empty() {
@@ -386,7 +435,10 @@ pub mod tests {
                 table = "campaign_calendar"
                 [push]
                 remote = "r2"
-                bucket = "b"
+                bucket = "maps"
+                path = "clinic"
+                files = ["manifest.json", "catalog.json"]
+                exclude = ["*.tmp"]
                 [[hooks]]
                 name = "alert"
                 run = ["true"]
@@ -434,12 +486,22 @@ pub mod tests {
         for part in [
             "without main_",
             "country",
-            "[push]",
+            "the bucket maps",
+            "the upload of catalog.json",
             "hooks",
             "example.analytics",
         ] {
             assert!(about.contains(part), "{about}");
         }
+
+        let push = adopted.push.unwrap();
+        assert!(!push.only_locations());
+        let dirs = |dirs: &[&str]| Push {
+            dirs: dirs.iter().map(ToString::to_string).collect(),
+            ..push.clone()
+        };
+        assert!(dirs(&["parquet/locations", "tiles/"]).only_locations());
+        assert!(!dirs(&["parquet", "tiles"]).only_locations());
 
         let profile = Adopted::read(&dir.path().join("profile.toml")).unwrap();
         assert!(profile.profile.is_some() && profile.partition.is_none());

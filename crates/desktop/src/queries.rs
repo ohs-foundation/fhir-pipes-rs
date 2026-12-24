@@ -781,7 +781,8 @@ mod tests {
         let names = r#"{"name":"id","type":"VARCHAR"},{"name":"partition_key","type":"VARCHAR"},
             {"name":"n","type":"BIGINT"}"#;
         let columns = |rows: &str| {
-            let got = wait(run(&answering(names, rows), dir.path(), "SELECT", 5)).unwrap();
+            let folders = [dir.path().to_path_buf()];
+            let got = wait(run(&answering(names, rows), &folders, "SELECT", 5)).unwrap();
             assert!(got.rows.iter().all(|row| row.len() == got.columns.len()));
             (got.columns.len(), got.rows[0].last().cloned().unwrap())
         };
