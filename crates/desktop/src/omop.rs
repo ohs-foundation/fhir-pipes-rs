@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use crate::process::{self, Call};
 use crate::progress;
-use crate::settings;
+use crate::settings::{self, typed_folder};
 use crate::tables::{Rows, read_rows, types_in};
 use crate::warehouses::{Contents, last_error};
 
@@ -156,7 +156,7 @@ fn vocabulary_suffix(dir: &Path) -> Option<&'static str> {
 }
 
 pub fn is_vocabulary(dir: &str) -> bool {
-    !dir.trim().is_empty() && vocabulary_suffix(Path::new(dir.trim())).is_some()
+    !dir.trim().is_empty() && vocabulary_suffix(&typed_folder(dir)).is_some()
 }
 
 /// What the window asks to have converted.
@@ -174,7 +174,7 @@ impl Conversion {
     /// The conversion for the text typed into the window, or what is wrong
     /// with it.
     pub fn from_fields(input: &str, folders: &Folders, out: &str) -> Result<Conversion, String> {
-        let input = PathBuf::from(input.trim());
+        let input = typed_folder(input);
         if input.as_os_str().is_empty() {
             return Err("Choose the folder of an export.".into());
         }
@@ -184,7 +184,7 @@ impl Conversion {
                         Every row of OMOP belongs to a person, so export Patient too."
                 .into());
         }
-        let vocabulary = PathBuf::from(folders.vocabulary.trim());
+        let vocabulary = typed_folder(&folders.vocabulary);
         if vocabulary.as_os_str().is_empty() {
             return Err("Choose the folder of your OHDSI vocabulary.".into());
         }
@@ -192,10 +192,10 @@ impl Conversion {
             .ok_or_else(|| format!("The vocabulary folder must have {}.", VOCABULARY.join(", ")))?;
         let code_maps = match folders.code_maps.trim() {
             "" => Vec::new(),
-            dir => csv_files(Path::new(dir))?,
+            dir => csv_files(&typed_folder(dir))?,
         };
-        let out = PathBuf::from(out.trim());
-        if !out.is_absolute() {
+        let out = typed_folder(out);
+        if out.as_os_str().is_empty() {
             return Err("Choose a folder for the OMOP tables.".into());
         }
         Ok(Conversion {
@@ -519,7 +519,7 @@ mod tests {
         std::fs::write(dir.path().join("Patient.ndjson"), "").unwrap();
         assert!(wrong(&input, &Folders::default(), "/x").contains("OHDSI"));
         assert!(wrong(&input, &folders(dir.path()), "/x").contains("CONCEPT.csv"));
-        assert!(wrong(&input, &good, "x").contains("for the OMOP tables"));
+        assert!(wrong(&input, &good, " ").contains("for the OMOP tables"));
         let maps = Folders {
             code_maps: input.clone(),
             ..good.clone()
