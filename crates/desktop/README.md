@@ -222,14 +222,13 @@ Save. A view runs on the sample, and a query on the tables.
 ## External sources
 
 An external source is a system whose data is turned into FHIR resources, and not a FHIR
-server. DHIS2 is the only type so far.
+server. It is a DHIS2 server, or another system whose records are already in files.
 
 - The address, sign-in and import settings are in `sources.json`, next to `servers.json`.
   The password or access token is in the Keychain, under
   `fhir-pipes-desktop://source/<id>`, and reaches the command in its environment.
-- An import runs `fhir-pipes dhis2 extract all`, then `fhir-pipes import run` with the
-  mapping package in [examples/import/icr-dhis2](../../examples/import/icr-dhis2), which is
-  built into the app. The records between the two are in a temporary folder that is deleted
+- An import from DHIS2 runs `fhir-pipes dhis2 extract all`, then `fhir-pipes import run`
+  with the conversion chosen on the page. The records between the two are in a temporary folder that is deleted
   afterwards. `fhir-pipes-dhis2` must be next to `fhir-pipes`.
 - Org units become `Location`s, and facilities `Organization`s too. Indicators and their
   values, for the levels and periods chosen, become `Measure`s and `MeasureReport`s.
@@ -238,6 +237,24 @@ server. DHIS2 is the only type so far.
   ones. A folder with files of the same names that no import wrote is refused.
 - The short name is DHIS2's `--instance`. It begins the id of every resource, so keep it
   the same.
+- "Add other system…" is for files of records. An import only runs `fhir-pipes import run`
+  over the folder chosen. It needs no address and no Keychain.
+
+## Conversions
+
+A conversion is an import package ([docs/import.md](../../docs/import.md)). The app has
+icr-dhis2, icr-digit and digit-visits of [examples/import](../../examples/import) built in;
+`build.rs` has the list.
+
+- One that is included cannot be changed. "Edit a copy" writes its files to
+  `conversions/NAME` in the settings folder.
+- "Add folder…" lists a folder where it is, such as one in a Git repository. The list is in
+  `conversions.json`. "Remove from list" leaves the folder.
+- "Check" runs `fhir-pipes import check` and "Run tests" `fhir-pipes import test`, on a
+  temporary copy with the edits that are not saved. A mistake is marked in its file.
+- "Expect these results…" is shown when a test fails. It runs `import test --update`, which
+  writes the results over the files in `expected`.
+- A parameter such as DIGIT's `instance` is changed in a copy's `import.toml`.
 
 ## Tables
 

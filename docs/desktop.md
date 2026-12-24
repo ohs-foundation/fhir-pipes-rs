@@ -42,6 +42,14 @@ Click **Open files…** on Start and choose NDJSON files, Bundles or JSON resour
 
 Open **External sources** and add your DHIS2 server. Its org units, indicators and values are imported as FHIR resources. See [dhis2.md](dhis2.md) for what they become.
 
+### From files of another system
+
+In **External sources**, click **Add other system…** and give it a name. Choose the conversion, the folder with the system's records, and where the FHIR files go. The folder has one NDJSON file for each type of record, and the page lists the names the conversion reads. A conversion for the campaigns, places and products of DIGIT is included.
+
+### Change how records become FHIR
+
+**Conversions** lists the ones that are included, with every file they are made of: maps, code tables, SQL and tests. To change one, open it and click **Edit a copy**. **Check** looks for mistakes, and **Run tests** converts the test records and compares the results with the expected ones. Then choose your copy on the external source's page. **Add folder…** lists a conversion that you have on this Mac. [import.md](import.md) describes the files.
+
 ## Copy to another server
 
 **Copy to a server** sends an export to a second FHIR server. The resources are sent as they are and keep their ids. After an export, **Copy to a server…** on the Exports page opens it with that export.

@@ -1,0 +1,14 @@
+url = "https://icr.healthcampaigns.org/Library/DigitProjectType"
+name = "DigitProjectType"
+status = "draft"
+kind = "SQLQuery"
+description = "The DIGIT project types (MDMS), each with the id of its PlanDefinition and the ICR campaign type of its code."
+
+[[parameter]]
+name = "idPrefix"
+type = "string"
+documentation = "Put before the DIGIT id or code to give each resource its id."
+
+[[depends_on]]
+label = "project_type"
+resource = "https://icr.healthcampaigns.org/ViewDefinition/ProjectType"

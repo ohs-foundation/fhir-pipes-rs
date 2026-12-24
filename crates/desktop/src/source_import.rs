@@ -1,4 +1,4 @@
-// ABOUTME: Makes FHIR resources of the records of an external source, with the import package in the app.
+// ABOUTME: Makes FHIR resources of the records of an external source, with a conversion (an import package).
 // ABOUTME: Records are kept in a private temporary folder; only the resources reach the output folder.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,31 +8,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tempfile::TempDir;
 
+use crate::conversions::Which;
 use crate::process::Call;
 use crate::sources::path_option;
-
-macro_rules! package {
-    ($($path:literal),* $(,)?) => {
-        [$(($path, include_str!(concat!("../../../examples/import/icr-dhis2/", $path)))),*]
-    };
-}
-
-/// The package that maps the records of fhir-pipes-dhis2.
-const PACKAGE: [(&str, &str); 10] = package![
-    "import.toml",
-    "maps/ConceptMap-dhis2-org-unit-kind-to-location-type.json",
-    "maps/ConceptMap-dhis2-org-unit-kind-to-physical-type.json",
-    "maps/ConceptMap-dhis2-value-source-to-report-source.json",
-    "maps/DHIS2IndicatorToICR.map",
-    "maps/DHIS2OrgUnitToICR.map",
-    "maps/DHIS2ValueToICR.map",
-    "models/StructureDefinition-DHIS2Indicator.json",
-    "models/StructureDefinition-DHIS2OrgUnit.json",
-    "models/StructureDefinition-DHIS2Value.json",
-];
-
-/// The types of resource the package makes.
-const TYPES: [&str; 4] = ["Location", "Organization", "Measure", "MeasureReport"];
 
 /// Where `import run` lists the files it wrote.
 const WRITTEN: &str = ".fhir-pipes-import.json";
@@ -40,19 +18,21 @@ const WRITTEN: &str = ".fhir-pipes-import.json";
 /// The folder an import works in, removed when this is dropped.
 pub struct Work {
     dir: Arc<TempDir>,
+    package: PathBuf,
+    records: PathBuf,
     out: PathBuf,
 }
 
 impl Work {
-    pub fn new(out: &Path) -> std::io::Result<Work> {
-        let dir = Arc::new(tempfile::tempdir()?);
-        for (path, text) in PACKAGE {
-            let path = dir.path().join("package").join(path);
-            std::fs::create_dir_all(path.parent().expect("it is in the package"))?;
-            std::fs::write(path, text)?;
-        }
+    /// Converts with `conversion` the records in `records`, or else those
+    /// that a command writes to [`Work::records`] first.
+    pub fn new(conversion: &Which, records: Option<&Path>, out: &Path) -> Result<Work, String> {
+        let dir = tempfile::tempdir().map_err(|e| format!("Could not start: {e}"))?;
+        let written = || dir.path().join("records");
         Ok(Work {
-            dir,
+            package: conversion.folder(dir.path())?,
+            records: records.map_or_else(written, Path::to_path_buf),
+            dir: Arc::new(dir),
             out: out.to_path_buf(),
         })
     }
@@ -62,9 +42,9 @@ impl Work {
         extract.keeping(&self.dir)
     }
 
-    /// Where the records go.
-    pub fn records(&self) -> PathBuf {
-        self.dir.path().join("records")
+    /// Where the records are.
+    pub fn records(&self) -> &Path {
+        &self.records
     }
 
     fn report(&self) -> PathBuf {
@@ -76,8 +56,8 @@ impl Work {
         let args = vec![
             "import".into(),
             "run".into(),
-            path_option("--package", &self.dir.path().join("package")),
-            path_option("--in", &self.records()),
+            path_option("--package", &self.package),
+            path_option("--in", &self.records),
             path_option("--out", &self.out),
             path_option("--report", &self.report()),
             // `in_the_way` has looked for files that are not an import's.
@@ -115,16 +95,16 @@ struct Written {
     files: BTreeSet<String>,
 }
 
-/// The file in `out` that an import would replace though no import wrote it,
-/// such as one of an export from a server.
-pub fn in_the_way(out: &Path) -> Option<String> {
+/// The file in `out` that an import with `conversion` could replace though no
+/// import wrote it, such as one of an export from a server.
+pub fn in_the_way(conversion: &Which, out: &Path) -> Option<String> {
     let written: Written = std::fs::read(out.join(WRITTEN))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    TYPES
+    let types = conversion.writes().into_iter();
+    types
         .map(|name| format!("{name}.ndjson"))
-        .into_iter()
         .find(|file| !written.files.contains(file) && out.join(file).exists())
 }
 
@@ -134,18 +114,14 @@ mod tests {
     use crate::process::Outcome;
     use crate::process::tests::{collect, script};
 
-    #[test]
-    fn the_resources_are_mapped_with_the_whole_package_and_counted() {
-        // Every file of the package but its tests and its README.
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/import/icr-dhis2");
-        let files: usize = ["maps", "models"]
-            .map(|dir| std::fs::read_dir(source.join(dir)).unwrap().count())
-            .iter()
-            .sum();
-        assert_eq!(files + 1, PACKAGE.len());
+    fn dhis2() -> Which {
+        Which::Included(crate::conversions::DHIS2.into())
+    }
 
+    #[test]
+    fn the_resources_are_mapped_with_the_conversion_and_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let work = Work::new(&dir.path().join("out")).unwrap();
+        let work = Work::new(&dhis2(), None, &dir.path().join("out")).unwrap();
         assert!(work.counts().is_empty());
         let program = script(
             dir.path(),
@@ -155,7 +131,10 @@ echo '{"status": "ok", "output": {"Location": 4, "Organization": 2}}' > "$report
         let (_run, events) = work.map().start(&program).unwrap();
         let (lines, outcome) = collect(&events);
         assert_eq!(outcome, Outcome::Succeeded);
-        assert_eq!(lines, ["import.toml", "maps", "models"]);
+        assert_eq!(
+            lines,
+            ["README.md", "import.toml", "maps", "models", "tests"]
+        );
         let counts = [("Location".to_string(), 4), ("Organization".to_string(), 2)];
         assert_eq!(work.counts(), BTreeMap::from(counts));
     }
@@ -163,16 +142,19 @@ echo '{"status": "ok", "output": {"Location": 4, "Organization": 2}}' > "$report
     #[test]
     fn a_file_no_import_wrote_is_in_the_way() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(in_the_way(&dir.path().join("none")), None);
+        assert_eq!(in_the_way(&dhis2(), &dir.path().join("none")), None);
         std::fs::write(dir.path().join("Patient.ndjson"), "").unwrap();
-        assert_eq!(in_the_way(dir.path()), None);
+        assert_eq!(in_the_way(&dhis2(), dir.path()), None);
         std::fs::write(dir.path().join("Location.ndjson"), "").unwrap();
-        assert_eq!(in_the_way(dir.path()).as_deref(), Some("Location.ndjson"));
+        assert_eq!(
+            in_the_way(&dhis2(), dir.path()).as_deref(),
+            Some("Location.ndjson")
+        );
         std::fs::write(
             dir.path().join(WRITTEN),
             r#"{"files": ["Location.ndjson"]}"#,
         )
         .unwrap();
-        assert_eq!(in_the_way(dir.path()), None);
+        assert_eq!(in_the_way(&dhis2(), dir.path()), None);
     }
 }

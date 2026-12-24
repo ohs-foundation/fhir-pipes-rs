@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use super::catalog;
 use super::config::{Hook, Settings};
@@ -15,22 +15,19 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         .push
         .as_ref()
         .context("no [push] section in the config: set remote and bucket")?;
-    let buckets = tools::output(Command::new(&s.rclone).args(["lsd", &format!("{}:", p.remote)]))?;
-    if !buckets
-        .lines()
-        .any(|l| l.split_whitespace().last() == Some(p.bucket.as_str()))
-    {
-        bail!(
-            "bucket {} not found on rclone remote {}",
-            p.bucket,
-            p.remote
-        );
-    }
+    // The bucket itself is listed, not the remote's buckets: a key that is
+    // limited to one bucket may not list them all.
+    let bucket = format!("{}:{}", p.remote, p.bucket);
+    tools::output(Command::new(&s.rclone).args(["lsd", &bucket])).with_context(|| {
+        format!(
+            "cannot read bucket {} on rclone remote {}",
+            p.bucket, p.remote
+        )
+    })?;
     println!(
-        "== push {} → {}:{}{}",
+        "== push {} → {}{}",
         s.data.display(),
-        p.remote,
-        p.bucket,
+        p.target("").trim_end_matches('/'),
         if s.dry_run { " (dry run)" } else { "" }
     );
     for dir in &p.dirs {
@@ -53,8 +50,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         for pattern in &p.exclude {
             cmd.args(["--exclude", pattern]);
         }
-        cmd.arg(&src)
-            .arg(format!("{}:{}/{dir}", p.remote, p.bucket));
+        cmd.arg(&src).arg(p.target(dir));
         tools::run(&mut cmd)?;
         println!("   {dir}/");
     }
@@ -81,15 +77,14 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         if s.dry_run {
             cmd.arg("--dry-run");
         }
-        cmd.arg(&src)
-            .arg(format!("{}:{}/{file}", p.remote, p.bucket));
+        cmd.arg(&src).arg(p.target(file));
         tools::run(&mut cmd)?;
         println!("   {file}");
     }
     // The catalog goes last, once the files its views name are uploaded.
     // catalog.duckdb pointing at the bucket can only be built now: DuckDB reads
     // each table's schema from the files when it creates the view.
-    if let Some(c) = &s.catalog {
+    if let Some(c) = s.catalog.as_ref().filter(|_| p.catalog) {
         let mut files = vec![catalog::SQL_FILE];
         if c.spark.is_some() {
             files.push(catalog::SPARK_FILE);
@@ -116,8 +111,7 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
             if s.dry_run {
                 cmd.arg("--dry-run");
             }
-            cmd.arg(&src)
-                .arg(format!("{}:{}/{file}", p.remote, p.bucket));
+            cmd.arg(&src).arg(p.target(file));
             tools::run(&mut cmd)?;
             println!("   {file}");
         }
