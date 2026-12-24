@@ -146,6 +146,11 @@ another table by the first `[[partition.lookup]]` rule whose `key` column the
 view has. A row without a match goes to `__HIVE_DEFAULT_PARTITION__` (with a warning). A view with a column named like the
 partition column stops the run: set `[partition] column` to another name.
 
+A table's rows are written as the resources are read, so a refresh does not
+hold whole tables in memory. The exception is a resource type with a view that
+writes a lookup table: the rows of all its views are held until the type is
+read, since the lookup table has to be written first.
+
 A view that is removed or renamed leaves its table behind in `parquet/`;
 delete the directory by hand.
 

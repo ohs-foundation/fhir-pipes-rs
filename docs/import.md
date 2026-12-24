@@ -870,4 +870,4 @@ there; check the change before committing it.
 - Each record file is read once per step that reads it, and once per
   library step that runs record views of its type; staged resources and
   Library results are written to disk, not held in memory. A view's rows
-  are held in memory while it runs, as in `refresh`.
+  are held in memory while it runs, unlike in `refresh`.
