@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 const STARTERS: [&str; 12] = [
     include_str!("../views/Patients.json"),
@@ -27,6 +28,8 @@ pub struct View {
     pub name: String,
     pub title: String,
     pub resource: String,
+    /// How many columns its table has.
+    pub columns: usize,
     pub json: String,
     /// It is a file of the person's own.
     pub own: bool,
@@ -39,6 +42,28 @@ struct Definition {
     name: String,
     title: Option<String>,
     resource: String,
+    #[serde(default)]
+    select: Vec<Select>,
+}
+
+/// A part of a view that gives it columns.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Select {
+    #[serde(default)]
+    column: Vec<IgnoredAny>,
+    #[serde(default)]
+    select: Vec<Select>,
+    #[serde(default)]
+    union_all: Vec<Select>,
+}
+
+impl Select {
+    /// The branches of a `unionAll` all have the same columns.
+    fn columns(&self) -> usize {
+        let nested: usize = self.select.iter().map(Select::columns).sum();
+        self.column.len() + nested + self.union_all.first().map_or(0, Select::columns)
+    }
 }
 
 impl View {
@@ -63,6 +88,7 @@ impl View {
             title: d.title.unwrap_or_else(|| d.name.clone()),
             name: d.name,
             resource: d.resource,
+            columns: d.select.iter().map(Select::columns).sum(),
             json,
             own,
         })
@@ -136,6 +162,14 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_are_counted_in_nested_selects_and_once_for_a_union() {
+        let json = r#"{"resourceType":"ViewDefinition","name":"V","resource":"Patient","select":[
+            {"column":[{"name":"a"},{"name":"b"}],"select":[{"column":[{"name":"c"}]}]},
+            {"unionAll":[{"column":[{"name":"d"}]},{"column":[{"name":"d"}]}]}]}"#;
+        assert_eq!(View::parse(json.into(), true).unwrap().columns, 4);
+    }
 
     #[test]
     fn the_persons_own_views_are_added_or_replace_the_apps() {

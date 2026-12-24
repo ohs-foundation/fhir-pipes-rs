@@ -45,7 +45,7 @@ pub(crate) mod config;
 #[cfg(feature = "postgres")]
 mod database;
 mod fhir;
-mod files;
+pub(crate) mod files;
 pub(crate) mod libraries_step;
 mod manifest;
 pub(crate) mod partition;

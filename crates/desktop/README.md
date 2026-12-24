@@ -11,6 +11,11 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
+External sources. Views lists the ViewDefinitions that tables are made from.
+Warehouses and External sources only say what the command line can do for now. The
+app is light or dark as macOS is.
+
 ## Saved servers
 
 | Type | Sign-in |
@@ -41,7 +46,7 @@ types" is on.
 ## Jobs
 
 "Save as job…" keeps the server, types, output folder and "Only what changed"
-under a name. Saving again under the same name updates the job. The Jobs tab runs
+under a name. Saving again under the same name updates the job. The Jobs page runs
 jobs, and lists the last 200 exports with how each ended and how many resources
 its files had.
 
@@ -51,14 +56,24 @@ button is clicked; there is no schedule.
 
 ## Tables
 
-The Tables tab makes one CSV or Parquet file per table from the NDJSON files of an
+The Tables page makes one CSV or Parquet file per table from the NDJSON files of an
 export, with `fhir-pipes views run`. Parquet files have date and timestamp columns.
 Tables are moved into the output folder when all are complete, so stopping leaves
 the earlier ones. "Preview" runs one table on the first 100 resources.
 
 Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
 Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
-views folder" opens it. One with the name of the app's own takes its place.
+views folder" on the Views page opens it. One with the name of the app's own takes its place.
+
+## Look and layout
+
+- `theme.json` has the light and dark themes: colours, type sizes and corners. Every
+  component takes them, so pages use the theme's colours and name none of their own.
+- `src/ui.rs` has what pages are built from: `page`, `header`, `header_under` for a page
+  inside another, `body`, `section`, `card`, `list_head` and `list_row`, `badge`, `muted`,
+  `labelled` and `Message`.
+- `src/shell.rs` has the sidebar. A new page is an entity of its own, with an entry in
+  `Place`.
 
 ## Building
 

@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::export;
 use crate::process::{self, Event, Outcome, Run};
 use crate::servers::{Kind, Server, SignIn, Store, new_id};
-use crate::ui::{Message, choose_path, follow, labelled, output_lines};
+use crate::ui::{Message, body, choose_path, follow, header, labelled, output_lines, page};
 
 type Choice = SelectState<Vec<&'static str>>;
 
@@ -389,15 +389,10 @@ impl Render for ServerForm {
             _ => "FHIR base URL",
         };
         let fields = div()
-            .id("server-fields")
             .v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            // Room for the focus ring, which the scroll area would cut off.
-            .mx(px(-4.))
-            .px_1()
-            .gap_4()
+            .flex_none()
+            .max_w(px(560.))
+            .gap(px(14.))
             .child(labelled("Name", Input::new(&self.name).disabled(busy)))
             .child(labelled("Type", Select::new(&self.kind).disabled(busy)))
             .child(labelled(url_label, Input::new(&self.url).disabled(busy)))
@@ -455,55 +450,51 @@ impl Render for ServerForm {
                             ),
                     )
             });
-        div()
-            .v_flex()
-            .size_full()
-            .gap_4()
-            .child(div().text_lg().child(match &self.saved {
-                Some(saved) => format!("Edit {}", saved.name),
-                None => "Add server".into(),
-            }))
-            .child(fields)
-            .child(self.message.line(cx))
-            .when(!self.lines.is_empty(), |this| {
-                this.child(output_lines("test-line", &self.lines, cx))
+        let title = match &self.saved {
+            Some(saved) => format!("Edit {}", saved.name),
+            None => "Add server".into(),
+        };
+        let header = header(title, "", cx)
+            .when(self.saved.is_some(), |this| {
+                this.child(
+                    Button::new("remove")
+                        .when(self.removing, |this| this.danger())
+                        .label(if self.removing {
+                            "Remove this server and its secret"
+                        } else {
+                            "Remove"
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
+                )
             })
             .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label("Save")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
-                    .child(
-                        Button::new("test")
-                            .label("Test connection")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
-                    )
-                    .child(div().flex_1())
-                    .when(self.saved.is_some(), |this| {
-                        this.child(
-                            Button::new("remove")
-                                .danger()
-                                .label(if self.removing {
-                                    "Remove this server and its secret"
-                                } else {
-                                    "Remove"
-                                })
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
-                        )
-                    }),
+                Button::new("cancel")
+                    .label("Cancel")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
             )
+            .child(
+                Button::new("test")
+                    .label("Test connection")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+            )
+            .child(
+                Button::new("save")
+                    .primary()
+                    .label("Save")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            );
+        page().child(header).child(
+            body()
+                .id("server-form")
+                .overflow_y_scroll()
+                .children(self.message.line(cx))
+                .when(!self.lines.is_empty(), |this| {
+                    this.child(output_lines("test-line", &self.lines, cx).flex_none())
+                })
+                .child(fields),
+        )
     }
 }

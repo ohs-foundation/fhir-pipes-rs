@@ -16,7 +16,7 @@ use crate::jobs::thousands;
 use crate::process::{self, Event, Outcome, Run};
 use crate::server_form::saved_secret;
 use crate::servers::Server;
-use crate::ui::{Message, follow, output_lines};
+use crate::ui::{Message, body, card, follow, header_under, output_lines, page};
 
 /// The page is finished.
 pub enum Picked {
@@ -171,7 +171,7 @@ impl TypePicker {
             .collect()
     }
 
-    fn row(&self, t: &Type, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, t: &Type, first: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let count = match t.count {
             _ if !t.listed && self.types.iter().any(|t| t.listed) => {
                 "not on this server's list".into()
@@ -183,8 +183,13 @@ impl TypePicker {
         let name = t.name.clone();
         div()
             .h_flex()
+            .flex_none()
             .justify_between()
-            .py_1()
+            .px(px(12.))
+            .py(px(6.))
+            .when(!first, |this| {
+                this.border_t_1().border_color(cx.theme().table_row_border)
+            })
             .child(
                 Checkbox::new(SharedString::from(format!("type-{name}")))
                     .label(name.clone())
@@ -213,7 +218,8 @@ impl Render for TypePicker {
         let rows: Vec<_> = self
             .shown(&filter)
             .into_iter()
-            .map(|t| self.row(t, cx))
+            .enumerate()
+            .map(|(i, t)| self.row(t, i == 0, cx))
             .collect();
         let empty = self
             .types
@@ -225,70 +231,56 @@ impl Render for TypePicker {
             1 => "Use 1 type".into(),
             n => format!("Use {n} types"),
         };
-        div()
-            .v_flex()
-            .size_full()
+        let back = Button::new("cancel-types")
+            .ghost()
+            .label("Exports")
+            .accessibility_label("Back to the export")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Cancelled)));
+        let header = header_under(back, "Resource types", self.server_name.clone(), cx).child(
+            Button::new("use-types")
+                .primary()
+                .label(use_label)
+                .disabled(self.chosen.is_empty())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.emit(Picked::Types(this.chosen.iter().cloned().collect()))
+                })),
+        );
+        let filters = div()
+            .h_flex()
+            .flex_none()
             .gap_4()
+            .child(div().w(px(280.)).child(Input::new(&self.filter)))
             .child(
-                div()
-                    .text_lg()
-                    .child(format!("Resource types on {}", self.server_name)),
+                Checkbox::new("show-empty")
+                    .label(if empty > 0 {
+                        format!("Show the {empty} empty types")
+                    } else {
+                        "Show empty types".into()
+                    })
+                    .checked(self.show_empty)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.show_empty = *checked;
+                        cx.notify();
+                    })),
             )
-            .child(
-                div()
-                    .h_flex()
-                    .gap_4()
-                    .child(div().flex_1().child(Input::new(&self.filter)))
-                    .child(
-                        Checkbox::new("show-empty")
-                            .label(if empty > 0 {
-                                format!("Show the {empty} empty types")
-                            } else {
-                                "Show empty types".into()
-                            })
-                            .checked(self.show_empty)
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                this.show_empty = *checked;
-                                cx.notify();
-                            })),
+            .children(self.message.line(cx));
+        page().child(header).child(
+            body()
+                .child(filters)
+                .when(!self.lines.is_empty(), |this| {
+                    this.child(output_lines("type-line", &self.lines, cx).flex_none())
+                })
+                .child(
+                    card(cx).max_w(px(720.)).min_h(px(0.)).child(
+                        div()
+                            .id("types")
+                            .v_flex()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .children(rows),
                     ),
-            )
-            .child(
-                div()
-                    .id("types")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_2()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .children(rows),
-            )
-            .when(!self.lines.is_empty(), |this| {
-                this.child(output_lines("type-line", &self.lines, cx))
-            })
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("use-types")
-                            .primary()
-                            .label(use_label)
-                            .disabled(self.chosen.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.emit(Picked::Types(this.chosen.iter().cloned().collect()))
-                            })),
-                    )
-                    .child(
-                        Button::new("cancel-types")
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Cancelled))),
-                    )
-                    .child(self.message.line(cx)),
-            )
+                ),
+        )
     }
 }
 

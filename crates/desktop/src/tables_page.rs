@@ -14,13 +14,15 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, SharedString, Subscription, Window, div, px};
+use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Window, div, px};
 
 use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
-use crate::settings::make_private_dir;
 use crate::tables::{Format, PreviewWork, Rows, Work, table_made, types_in};
-use crate::ui::{Message, choose_path, follow, labelled, output_lines};
+use crate::ui::{
+    Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under, labelled,
+    list_head, list_row, muted, output_lines, page, section,
+};
 use crate::views::{Library, View};
 
 struct Preview {
@@ -56,6 +58,13 @@ pub struct TablesPage {
     preview: Option<Preview>,
     _input_changed: Subscription,
 }
+
+const COLS: [Col; 4] = [
+    Col::new("Table", 0.4),
+    Col::new("Made from", 0.32),
+    Col::number("Rows", 0.14),
+    Col::new("", 0.14),
+];
 
 impl TablesPage {
     pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -301,109 +310,111 @@ impl TablesPage {
         }
     }
 
-    fn preview_page(&self, preview: &Preview, cx: &Context<Self>) -> gpui_kit::Div {
-        div()
-            .v_flex()
-            .size_full()
-            .gap_4()
-            .child(div().text_lg().child(preview.title.clone()))
-            .child(preview.message.line(cx))
-            .when(!self.lines.is_empty(), |this| {
-                this.child(output_lines("preview-line", &self.lines, cx))
-            })
-            .child(div().flex_1().min_h(px(0.)).when(
-                matches!(preview.message, Message::Info(_)),
-                |this| {
-                    this.child(
-                        DataTable::new(&preview.table).accessibility_label(preview.title.clone()),
-                    )
-                },
-            ))
+    fn preview_page(&self, preview: &Preview, cx: &Context<Self>) -> Div {
+        let back = Button::new("close-preview")
+            .ghost()
+            .label("Tables")
+            .accessibility_label("Back to tables")
+            .disabled(preview.running.is_some())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.preview = None;
+                this.lines.clear();
+                cx.notify();
+            }));
+        page()
+            .child(header_under(back, preview.title.clone(), "", cx))
             .child(
-                div().h_flex().child(
-                    Button::new("close-preview")
-                        .label("Back to tables")
-                        .disabled(preview.running.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.preview = None;
-                            this.lines.clear();
-                            cx.notify();
-                        })),
-                ),
+                body()
+                    .children(preview.message.line(cx))
+                    .when(!self.lines.is_empty(), |this| {
+                        this.child(output_lines("preview-line", &self.lines, cx).flex_none())
+                    })
+                    .child(div().flex_1().min_h(px(0.)).when(
+                        matches!(preview.message, Message::Info(_)),
+                        |this| {
+                            this.child(
+                                DataTable::new(&preview.table)
+                                    .accessibility_label(preview.title.clone()),
+                            )
+                        },
+                    )),
             )
     }
 
     fn view_row(&self, view: &View, cx: &Context<Self>) -> impl IntoElement + use<> {
         let name = view.name.clone();
         let busy = self.running.is_some();
-        let made = self.made.get(&name).map(|rows| match rows {
-            1 => "1 row".to_string(),
-            n => format!("{} rows", thousands(*n)),
-        });
-        let source = if view.own {
-            format!("{}, your view", view.resource)
-        } else {
-            view.resource.clone()
-        };
-        let previewed = view.clone();
-        div()
+        let made = self.made.get(&name).map(|rows| thousands(*rows));
+        let source = div()
             .h_flex()
-            .gap_3()
-            .py_1()
-            .child(
-                Checkbox::new(SharedString::from(format!("view-{name}")))
-                    .label(view.title.clone())
-                    .checked(!self.left_out.contains(&name))
-                    .disabled(busy)
-                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                        if *checked {
-                            this.left_out.remove(&name);
-                        } else {
-                            this.left_out.insert(name.clone());
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
+            .gap_2()
+            .child(view.resource.clone())
+            .when(view.own, |this| {
+                this.child(badge("Your view", Tone::Plain, cx))
+            });
+        let previewed = view.clone();
+        let label = view.title.clone();
+        let check = Checkbox::new(SharedString::from(format!("view-{name}")))
+            .label(label)
+            .checked(!self.left_out.contains(&name))
+            .disabled(busy)
+            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                if *checked {
+                    this.left_out.remove(&name);
+                } else {
+                    this.left_out.insert(name.clone());
+                }
+                cx.notify();
+            }));
+        let preview = Button::new(SharedString::from(format!("preview-{}", view.name)))
+            .small()
+            .label("Preview")
+            .disabled(busy)
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_preview(&previewed, window, cx)),
+            );
+        list_row(
+            &COLS,
+            [
+                check.into_any_element(),
+                source.into_any_element(),
+                made.unwrap_or_default().into_any_element(),
                 div()
-                    .flex_1()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(source),
-            )
-            .children(made.map(|rows| div().text_sm().child(rows)))
-            .child(
-                Button::new(SharedString::from(format!("preview-{}", view.name)))
-                    .small()
-                    .label("Preview")
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_preview(&previewed, window, cx)
-                    })),
-            )
+                    .h_flex()
+                    .justify_end()
+                    .child(preview)
+                    .into_any_element(),
+            ],
+            cx,
+        )
     }
 
-    fn view_list(&self, cx: &Context<Self>) -> gpui_kit::Div {
+    fn view_list(&self, cx: &Context<Self>) -> Div {
         let (found, missing): (Vec<&View>, Vec<&View>) =
             self.library.views.iter().partition(|v| self.found(v));
-        let muted = cx.theme().muted_foreground;
-        let note = |text: String| div().pt_2().text_sm().text_color(muted).child(text);
-        let mut list = div()
-            .v_flex()
-            .children(found.iter().map(|view| self.view_row(view, cx)));
+        let mut list = div().v_flex().flex_none().gap(px(8.));
+        if !found.is_empty() {
+            list = list.child(
+                card(cx)
+                    .child(list_head(&COLS, cx))
+                    .children(found.iter().map(|view| self.view_row(view, cx))),
+            );
+        }
         if let Err(why) = &self.types {
             list = list.child(div().text_color(cx.theme().danger).child(why.clone()));
         } else if self.looked_at.is_empty() {
-            list = list.child(note(
-                "Choose the folder of an export to see the tables it can make.".into(),
+            list = list.child(muted(
+                "Choose the folder of an export to see the tables it can make.",
+                cx,
             ));
         } else if !missing.is_empty() {
             let resources: BTreeSet<&str> = missing.iter().map(|v| v.resource.as_str()).collect();
             let resources: Vec<&str> = resources.into_iter().collect();
-            list = list.child(note(format!(
-                "Other tables need types this folder has no file of: {}.",
-                resources.join(", ")
-            )));
+            let resources = resources.join(", ");
+            list = list.child(muted(
+                format!("Other tables need types this folder has no file of: {resources}."),
+                cx,
+            ));
         }
         list.children(self.library.problems.iter().map(|why| {
             div()
@@ -411,16 +422,6 @@ impl TablesPage {
                 .text_color(cx.theme().danger)
                 .child(why.clone())
         }))
-    }
-
-    fn open_views_folder(&mut self, cx: &mut Context<Self>) {
-        match make_private_dir(&self.views_dir) {
-            Ok(()) => cx.open_with_system(&self.views_dir),
-            Err(e) => {
-                self.message = Message::Problem(format!("Could not make the folder: {e}").into());
-                cx.notify();
-            }
-        }
     }
 
     fn folder_field(
@@ -444,7 +445,7 @@ impl TablesPage {
         )
     }
 
-    fn list_page(&self, cx: &Context<Self>) -> gpui_kit::Div {
+    fn list_page(&self, cx: &Context<Self>) -> Div {
         let busy = self.running.is_some();
         let button = if busy {
             Button::new("stop-tables")
@@ -463,83 +464,76 @@ impl TablesPage {
                 .label("Create tables")
                 .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
         };
+        let made = matches!(self.message, Message::Good(_));
         let out = PathBuf::from(self.out.read(cx).value().trim());
-        div()
-            .v_flex()
-            .size_full()
-            .gap_4()
-            .child(self.folder_field("Export folder", "choose-export", &self.input, cx))
-            .child(
-                div()
-                    .h_flex()
-                    .justify_between()
-                    .child(div().text_sm().child("Tables"))
-                    .child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("look-again")
-                                    .small()
-                                    .label("Refresh")
-                                    .disabled(busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.look(window, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("views-folder")
-                                    .small()
-                                    .label("Your views folder")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_views_folder(cx)),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("views")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_2()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .child(self.view_list(cx)),
-            )
-            .child(self.folder_field("Output folder", "choose-tables", &self.out, cx))
+        let header = header("Tables", "CSV or Parquet files made from an export", cx)
+            .when(made, |this| {
+                this.child(
+                    Button::new("show-tables")
+                        .label("Show in Finder")
+                        .on_click(move |_, _, cx| cx.open_with_system(&out)),
+                )
+            })
+            .child(button);
+        let folders = div()
+            .h_flex()
+            .flex_none()
+            .items_end()
+            .gap(px(14.))
+            .child(div().flex_1().min_w_0().child(self.folder_field(
+                "Export folder",
+                "choose-export",
+                &self.input,
+                cx,
+            )))
+            .child(div().flex_1().min_w_0().child(self.folder_field(
+                "Output folder",
+                "choose-tables",
+                &self.out,
+                cx,
+            )))
             .child(labelled(
                 "Format",
                 div()
-                    .w(px(200.))
+                    .w(px(130.))
                     .child(Select::new(&self.format).disabled(busy)),
-            ))
-            .when(!self.lines.is_empty(), |this| {
-                this.child(
-                    output_lines("table-line", &self.lines, cx)
-                        .id("table-lines")
-                        .max_h(px(160.))
-                        .overflow_y_scroll(),
-                )
-            })
+            ));
+        let title = div()
+            .h_flex()
+            .flex_none()
+            .gap_2()
+            .child(section("Tables to make"))
+            .children(self.message.line(cx))
+            .child(div().flex_1())
             .child(
-                div()
-                    .h_flex()
-                    .gap_3()
-                    .child(button)
-                    .child(self.message.line(cx))
-                    .child(div().flex_1())
-                    .when(matches!(self.message, Message::Good(_)), |this| {
-                        this.child(
-                            Button::new("show-tables")
-                                .label("Show in Finder")
-                                .on_click(move |_, _, cx| cx.open_with_system(&out)),
-                        )
-                    }),
-            )
+                Button::new("look-again")
+                    .small()
+                    .label("Refresh")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.look(window, cx))),
+            );
+        page().child(header).child(
+            body()
+                .child(folders)
+                .child(title)
+                .when(!self.lines.is_empty(), |this| {
+                    this.child(
+                        output_lines("table-line", &self.lines, cx)
+                            .flex_none()
+                            .id("table-lines")
+                            .max_h(px(160.))
+                            .overflow_y_scroll(),
+                    )
+                })
+                .child(
+                    div()
+                        .id("views")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .child(self.view_list(cx)),
+                ),
+        )
     }
 }
 

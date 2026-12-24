@@ -1,7 +1,7 @@
-// ABOUTME: The app's window: the export page, and tabs for the saved jobs and the tables.
+// ABOUTME: The page that exports resources from a server to files, and saves what was filled in as a job.
 // ABOUTME: Everything it does to FHIR data goes through the fhir-pipes subprocess.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,31 +10,30 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, ScrollHandle, SharedString, Window, div, px,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Window,
+    div, px,
 };
 use jiff::Timestamp;
 
 use crate::export::{self, Export};
 use crate::jobs::{Job, Record, duration};
-use crate::jobs_page::{Ask, JobsPage};
+use crate::jobs_page::JobsPage;
 use crate::process::{self, Event, Outcome, Run};
-use crate::server_form::{Done, ServerForm, saved_secret};
-use crate::servers::{Server, Store, new_id};
-use crate::tables_page::TablesPage;
+use crate::server_form::saved_secret;
+use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{choose_path, follow, labelled};
+use crate::ui::{body, choose_path, follow, header, labelled, page};
 
-/// The app's version as the footer shows it, such as 0.1.
-const VERSION: &str = concat!(
-    "Version ",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR")
-);
+/// What the page asks the window for.
+pub enum Ask {
+    /// To change this server, or to add one.
+    Server(Option<Server>),
+    /// To make tables from the export in this folder.
+    Tables(PathBuf),
+}
 
 enum Status {
     Idle,
@@ -49,25 +48,6 @@ enum Status {
     Ended(Outcome, u64, PathBuf),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Export,
-    Jobs,
-    Tables,
-}
-
-impl Page {
-    const ALL: [Page; 3] = [Page::Export, Page::Jobs, Page::Tables];
-
-    fn title(self) -> &'static str {
-        match self {
-            Page::Export => "Export",
-            Page::Jobs => "Jobs",
-            Page::Tables => "Tables",
-        }
-    }
-}
-
 /// The export that is running, for its record in the history.
 struct Started {
     export: Export,
@@ -79,14 +59,9 @@ struct Started {
     problem: Option<String>,
 }
 
-pub struct ExportWindow {
-    page: Page,
-    /// `None` when the settings file could not be read; it is then not
-    /// written over.
-    store: Option<Store>,
+pub struct ExportPage {
+    servers: Vec<Server>,
     server: Entity<SelectState<Vec<SharedString>>>,
-    /// Shown in place of the export while a server is added or changed.
-    form: Option<Entity<ServerForm>>,
     /// Shown in place of the export while its resource types are chosen.
     picker: Option<Entity<TypePicker>>,
     types: Entity<InputState>,
@@ -97,7 +72,6 @@ pub struct ExportWindow {
     /// Where a name is typed while the fields are saved as a job.
     job_name: Option<Entity<InputState>>,
     jobs: Entity<JobsPage>,
-    tables: Entity<TablesPage>,
     run: Option<Run>,
     started: Option<Started>,
     status: Status,
@@ -108,41 +82,23 @@ pub struct ExportWindow {
     log_focus: FocusHandle,
 }
 
-impl ExportWindow {
-    /// With the servers saved in `settings`.
-    pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (store, status) = match Store::read(settings) {
-            Ok(store) => (Some(store), Status::Idle),
-            Err(why) => (None, Status::Invalid(why.into())),
-        };
-        let first = store
-            .as_ref()
-            .filter(|s| !s.servers.is_empty())
-            .map(|_| IndexPath::default());
-        let names = store.as_ref().map(names).unwrap_or_default();
-        let server = cx.new(|cx| SelectState::new(names, first, window, cx));
-        let jobs = cx.new(|_| {
-            let mut jobs = JobsPage::new(settings);
-            jobs.set_servers(store.as_ref().map_or(&[], |s| &s.servers));
-            jobs
-        });
-        cx.subscribe_in(&jobs, window, |this, _, ask: &Ask, window, cx| match ask {
-            Ask::Run(job) => {
-                this.open_job(job, window, cx);
-                this.start(cx);
-            }
-            Ask::Open(job) => this.open_job(job, window, cx),
-        })
-        .detach();
-        let tables = cx.new(|cx| TablesPage::new(settings, window, cx));
+impl EventEmitter<Ask> for ExportPage {}
+
+impl ExportPage {
+    pub fn new(
+        servers: Vec<Server>,
+        jobs: Entity<JobsPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let first = (!servers.is_empty()).then(IndexPath::default);
+        let server = cx.new(|cx| SelectState::new(names(&servers), first, window, cx));
         let mut field = |placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
-        ExportWindow {
-            page: Page::Export,
-            store,
+        ExportPage {
+            servers,
             server,
-            form: None,
             picker: None,
             types: field("Patient, Encounter, Observation"),
             out: field("Folder for the NDJSON files"),
@@ -150,10 +106,9 @@ impl ExportWindow {
             job: None,
             job_name: None,
             jobs,
-            tables,
             run: None,
             started: None,
-            status,
+            status: Status::Idle,
             lines: Vec::new(),
             log_scroll: ScrollHandle::new(),
             log_focus: cx.focus_handle(),
@@ -162,26 +117,7 @@ impl ExportWindow {
 
     fn selected(&self, cx: &Context<Self>) -> Option<&Server> {
         let row = self.server.read(cx).selected_index(cx)?.row;
-        self.store.as_ref()?.servers.get(row)
-    }
-
-    fn open_form(&mut self, saved: Option<Server>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        let form = cx.new(|cx| ServerForm::new(store, saved, window, cx));
-        cx.subscribe_in(&form, window, |this, _, done: &Done, window, cx| {
-            match done {
-                Done::Saved(store, id) => this.set_store(store.clone(), Some(id), window, cx),
-                Done::Removed(store) => this.set_store(store.clone(), None, window, cx),
-                Done::Cancelled => {}
-            }
-            this.form = None;
-            cx.notify();
-        })
-        .detach();
-        self.form = Some(form);
-        cx.notify();
+        self.servers.get(row)
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,10 +141,16 @@ impl ExportWindow {
         cx.notify();
     }
 
-    /// Fills the export page's fields from `job` and shows them.
-    fn open_job(&mut self, job: &Job, window: &mut Window, cx: &mut Context<Self>) {
-        let servers = self.store.as_ref().map_or(&[][..], |s| &s.servers);
-        let row = servers
+    /// Fills the fields from `job` and starts it.
+    pub fn run_job(&mut self, job: &Job, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_job(job, window, cx);
+        self.start(cx);
+    }
+
+    /// Fills the fields from `job`.
+    pub fn open_job(&mut self, job: &Job, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self
+            .servers
             .iter()
             .position(|s| s.id == job.server)
             .map(|row| IndexPath::default().row(row));
@@ -223,7 +165,7 @@ impl ExportWindow {
         self.job_name = None;
         self.status = Status::Idle;
         self.lines.clear();
-        self.page = Page::Export;
+        self.picker = None;
         cx.notify();
     }
 
@@ -281,40 +223,46 @@ impl ExportWindow {
             Ok(id) => {
                 self.job = Some(id);
                 self.job_name = None;
-                Status::Saved(format!("Saved {name}. It is on the Jobs tab.").into())
+                Status::Saved(format!("Saved {name}. It is on the Jobs page.").into())
             }
             Err(why) => Status::Invalid(why.into()),
         };
         cx.notify();
     }
 
-    /// Lists `store`'s servers, with the one of `id` selected, else the first.
-    fn set_store(
+    /// Offers `servers`, with the one of `selected` selected, else the one
+    /// that was, else the first.
+    pub fn set_servers(
         &mut self,
-        store: Store,
-        id: Option<&str>,
+        servers: Vec<Server>,
+        selected: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let row = id
-            .and_then(|id| store.servers.iter().position(|s| s.id == id))
-            .or((!store.servers.is_empty()).then_some(0))
+        let before = self.selected(cx).map(|s| s.id.clone());
+        let row = selected
+            .or(before.as_deref())
+            .and_then(|id| servers.iter().position(|s| s.id == id))
+            .or((!servers.is_empty()).then_some(0))
             .map(|row| IndexPath::default().row(row));
         self.server.update(cx, |server, cx| {
-            server.set_items(names(&store), window, cx);
+            server.set_items(names(&servers), window, cx);
             server.set_selected_index(row, window, cx);
         });
-        self.jobs.update(cx, |jobs, cx| {
-            jobs.set_servers(&store.servers);
-            cx.notify();
-        });
-        self.store = Some(store);
-        self.status = Status::Idle;
+        self.servers = servers;
+        if !self.running() {
+            self.status = Status::Idle;
+        }
+        cx.notify();
+    }
+
+    fn running(&self) -> bool {
+        self.run.is_some() || matches!(self.status, Status::SigningIn)
     }
 
     /// Reads the selected server's secret, if it has one, then exports.
     fn start(&mut self, cx: &mut Context<Self>) {
-        if self.run.is_some() || matches!(self.status, Status::SigningIn) {
+        if self.running() {
             return;
         }
         let export = match self.fields(cx) {
@@ -423,14 +371,6 @@ impl ExportWindow {
         self.status = Status::Ended(outcome, seconds, out);
     }
 
-    /// Shows the tables that can be made from the export in `out`.
-    fn make_tables(&mut self, out: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.tables
-            .update(cx, |tables, cx| tables.use_export(out, window, cx));
-        self.page = Page::Tables;
-        cx.notify();
-    }
-
     /// Copies every line of the output; part of it can be selected instead.
     fn copy_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
@@ -472,12 +412,8 @@ impl ExportWindow {
     }
 }
 
-fn names(store: &Store) -> Vec<SharedString> {
-    store
-        .servers
-        .iter()
-        .map(|s| s.name.clone().into())
-        .collect()
+fn names(servers: &[Server]) -> Vec<SharedString> {
+    servers.iter().map(|s| s.name.clone().into()).collect()
 }
 
 /// How fhir-pipes begins the message it ends with.
@@ -504,55 +440,13 @@ fn job_of(export: &Export, id: String, name: String) -> Job {
     }
 }
 
-impl Render for ExportWindow {
+impl Render for ExportPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A form takes the whole window until it is saved or cancelled.
-        let form = match (&self.form, &self.picker) {
-            (Some(form), _) => Some(form.clone().into_any_element()),
-            (None, Some(picker)) => Some(picker.clone().into_any_element()),
-            (None, None) => None,
-        };
-        let tabs = form.is_none().then(|| {
-            TabBar::new("pages")
-                .underline()
-                .selected_index(self.page as usize)
-                .on_click(cx.listener(|this, index: &usize, window, cx| {
-                    this.page = Page::ALL[*index];
-                    if this.page == Page::Tables {
-                        this.tables.update(cx, |t, cx| t.shown(window, cx));
-                    }
-                    cx.notify();
-                }))
-                .children(Page::ALL.map(|page| Tab::new().label(page.title())))
-        });
-        let content = form.unwrap_or_else(|| match self.page {
-            Page::Export => self.export_page(cx),
-            Page::Jobs => self.jobs.clone().into_any_element(),
-            Page::Tables => self.tables.clone().into_any_element(),
-        });
-        let theme = cx.theme();
-        div()
-            .v_flex()
-            .size_full()
-            .p_5()
-            .gap_4()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(div().text_xl().font_semibold().child("FHIR Pipes"))
-            .children(tabs)
-            .child(div().v_flex().flex_1().min_h(px(0.)).child(content))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(VERSION),
-            )
-    }
-}
-
-impl ExportWindow {
-    fn export_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.run.is_some() || matches!(self.status, Status::SigningIn);
+        // The type picker takes the page until it is closed.
+        if let Some(picker) = &self.picker {
+            return page().child(picker.clone());
+        }
+        let running = self.running();
         let selected = self.selected(cx).cloned();
         let exported = match &self.status {
             Status::Ended(Outcome::Succeeded, _, out) => Some(out.clone()),
@@ -578,222 +472,185 @@ impl ExportWindow {
                 .disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
-        div()
-            .v_flex()
-            .size_full()
-            .gap_4()
-            .child(labelled(
-                "Server",
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(
-                        Select::new(&self.server)
-                            .placeholder("No servers yet")
-                            .disabled(
-                                running || self.store.as_ref().is_none_or(|s| s.servers.is_empty()),
-                            ),
-                    )
-                    .children(selected.map(|server| {
-                        Button::new("edit-server")
-                            .label("Edit…")
-                            .disabled(running)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_form(Some(server.clone()), window, cx)
-                            }))
-                    }))
-                    .child(
-                        Button::new("add-server")
-                            .label("Add server…")
-                            .disabled(running || self.store.is_none())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
-                            ),
-                    ),
-            ))
-            .child(labelled(
-                "Resource types",
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(Input::new(&self.types).disabled(running))
-                    .child(
-                        Button::new("choose-types")
-                            .label("Choose…")
-                            .disabled(running)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_picker(window, cx)),
-                            ),
-                    ),
-            ))
-            .child(labelled(
-                "Output folder",
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(Input::new(&self.out).disabled(running))
-                    .child(
-                        Button::new("choose")
-                            .label("Choose…")
-                            .disabled(running)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                choose_path(&this.out, true, window, cx)
-                            })),
-                    ),
-            ))
-            .child(
-                Checkbox::new("incremental")
-                    .label("Only what changed since the last export")
-                    .checked(self.incremental)
-                    .disabled(running)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.incremental = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .h_flex()
-                    .gap_3()
-                    .child(button)
-                    .when(!running && self.job_name.is_none(), |this| {
-                        this.child(
-                            Button::new("name-job").label("Save as job…").on_click(
-                                cx.listener(|this, _, window, cx| this.name_job(window, cx)),
-                            ),
-                        )
-                    })
-                    .child(self.status_line(cx))
-                    .child(div().flex_1())
-                    .children(exported.map(|out| {
-                        Button::new("make-tables")
-                            .label("Make tables…")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.make_tables(&out, window, cx)
-                            }))
-                    }))
-                    .children((!self.lines.is_empty()).then(|| self.copy_button(cx))),
-            )
-            .children(self.job_name.as_ref().map(|name| {
-                labelled(
-                    "Job name",
+        let header = header("Exports", "Get resources from a server as NDJSON files", cx)
+            .when(!running && self.job_name.is_none(), |this| {
+                this.child(
+                    Button::new("name-job")
+                        .label("Save as job…")
+                        .on_click(cx.listener(|this, _, window, cx| this.name_job(window, cx))),
+                )
+            })
+            .child(button);
+        let fields =
+            div()
+                .v_flex()
+                .flex_none()
+                .gap(px(14.))
+                .max_w(px(720.))
+                .child(labelled(
+                    "Server",
                     div()
                         .h_flex()
                         .gap_2()
-                        .child(Input::new(name))
                         .child(
-                            Button::new("save-job")
-                                .primary()
-                                .label("Save job")
-                                .on_click(cx.listener(|this, _, _, cx| this.save_job(cx))),
+                            Select::new(&self.server)
+                                .placeholder("No servers yet")
+                                .disabled(running || self.servers.is_empty()),
                         )
+                        .children(selected.map(|server| {
+                            Button::new("edit-server")
+                                .label("Edit…")
+                                .disabled(running)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(Ask::Server(Some(server.clone())));
+                                }))
+                        }))
                         .child(
-                            Button::new("cancel-job")
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            Button::new("add-server")
+                                .label("Add server…")
+                                .disabled(running)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Server(None)))),
+                        ),
+                ))
+                .child(labelled(
+                    "Resource types",
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(Input::new(&self.types).disabled(running))
+                        .child(
+                            Button::new("choose-types")
+                                .label("Choose…")
+                                .disabled(running)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_picker(window, cx)),
+                                ),
+                        ),
+                ))
+                .child(labelled(
+                    "Output folder",
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(Input::new(&self.out).disabled(running))
+                        .child(
+                            Button::new("choose")
+                                .label("Choose…")
+                                .disabled(running)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    choose_path(&this.out, true, window, cx)
+                                })),
+                        ),
+                ))
+                .child(
+                    Checkbox::new("incremental")
+                        .label("Only what changed since the last export")
+                        .checked(self.incremental)
+                        .disabled(running)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.incremental = *checked;
+                            cx.notify();
+                        })),
+                )
+                .children(self.job_name.as_ref().map(|name| {
+                    labelled(
+                        "Job name",
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(Input::new(name))
+                            .child(
+                                Button::new("save-job")
+                                    .primary()
+                                    .label("Save job")
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_job(cx))),
+                            )
+                            .child(Button::new("cancel-job").label("Cancel").on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.job_name = None;
                                     this.status = Status::Idle;
                                     cx.notify();
-                                })),
-                        ),
-                )
+                                }),
+                            )),
+                    )
+                }));
+        let ending = div()
+            .h_flex()
+            .flex_none()
+            .gap_3()
+            .child(self.status_line(cx))
+            .child(div().flex_1())
+            .children(exported.map(|out| {
+                Button::new("make-tables")
+                    .label("Make tables…")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Tables(out.clone()))))
             }))
-            .child(
-                div()
-                    .id("output")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.log_scroll)
-                    .track_focus(&self.log_focus)
-                    .p_3()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_sm()
-                    .children(self.lines.iter().enumerate().map(|(i, line)| {
-                        Label::new(line.clone()).id(("line", i)).selectable(true)
-                    })),
-            )
-            .into_any_element()
+            .children((!self.lines.is_empty()).then(|| self.copy_button(cx)));
+        let output = div()
+            .id("output")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .track_scroll(&self.log_scroll)
+            .track_focus(&self.log_focus)
+            .p_3()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().muted)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(cx.theme().mono_font_size)
+            .children(
+                self.lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| Label::new(line.clone()).id(("line", i)).selectable(true)),
+            );
+        page().child(header).child(
+            body()
+                .child(fields)
+                .child(ending)
+                .when(!self.lines.is_empty(), |this| this.child(output)),
+        )
+    }
+}
+
+#[cfg(test)]
+impl ExportPage {
+    pub fn server_name(&self, cx: &Context<Self>) -> Option<String> {
+        self.selected(cx).map(|s| s.name.clone())
+    }
+
+    pub fn fill(
+        &mut self,
+        types: &'static str,
+        out: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.types
+            .update(cx, |field, cx| field.set_value(types, window, cx));
+        self.out
+            .update(cx, |field, cx| field.set_value(out, window, cx));
+    }
+
+    /// Why nothing was started.
+    pub fn problem_shown(&self) -> &str {
+        match &self.status {
+            Status::Invalid(why) => why,
+            _ => "",
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use gpui_kit::component::Root;
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{MouseButton, TestAppContext, point};
-
-    /// Adds a server through the form. The test platform has no Keychain, so
-    /// starting the export then stops at the missing secret.
-    #[gpui_kit::test]
-    fn an_added_server_is_saved_without_its_secret_and_selected(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(gpui_kit::init);
-        let mut view = None;
-        let window = cx.add_window(|window, cx| {
-            let v = cx.new(|cx| ExportWindow::new(dir.path(), window, cx));
-            view = Some(v.clone());
-            Root::new(v, window, cx)
-        });
-        let view = view.unwrap();
-        let click = |label: &'static str, cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.render_frame(cx);
-                let button = window.find_by_label(label).bounds().center();
-                window.pointer_down(button, MouseButton::Left, cx);
-                window.pointer_up(button, MouseButton::Left, cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-        };
-        click("Add server…", cx);
-        let form = view.read_with(cx, |v, _| v.form.clone()).unwrap();
-        click("Save", cx);
-        form.read_with(cx, |f, _| assert_eq!(f.problem_shown(), "Enter a name."));
-        cx.update_window(window.into(), |_, window, cx| {
-            form.update(cx, |f, cx| {
-                f.fill("Clinic", "https://example.org/fhir", "s3cret", window, cx)
-            });
-        })
-        .unwrap();
-        click("Save", cx);
-
-        let file = std::fs::read_to_string(dir.path().join("servers.json")).unwrap();
-        assert!(
-            file.contains("Clinic") && file.contains("\"token\""),
-            "{file}"
-        );
-        assert!(!file.contains("s3cret"), "{file}");
-        cx.update_window(window.into(), |_, window, cx| {
-            view.update(cx, |v, cx| {
-                assert!(v.form.is_none());
-                assert_eq!(v.selected(cx).unwrap().name, "Clinic");
-                v.types
-                    .update(cx, |t, cx| t.set_value("Patient", window, cx));
-                v.out
-                    .update(cx, |o, cx| o.set_value("/nonexistent", window, cx));
-            });
-        })
-        .unwrap();
-        click("Start export", cx);
-        view.read_with(cx, |v, _| {
-            assert!(v.run.is_none());
-            assert!(matches!(&v.status, Status::Invalid(why) if why.contains("no secret")));
-        });
-
-        click("Edit…", cx);
-        click("Remove", cx);
-        click("Remove this server and its secret", cx);
-        assert!(Store::read(dir.path()).unwrap().servers.is_empty());
-        view.read_with(cx, |v, cx| {
-            assert!(v.server.read(cx).selected_index(cx).is_none())
-        });
-    }
 
     /// A saved job keeps its fields, and a run of it is recorded as its own
     /// until the fields are changed.
@@ -805,10 +662,9 @@ mod tests {
             name: "Clinic".into(),
             ..Server::default()
         };
-        let store = Store::read(dir.path()).unwrap().with(clinic);
-        store.write().unwrap();
         cx.update(gpui_kit::init);
-        let window = cx.add_window(|window, cx| ExportWindow::new(dir.path(), window, cx));
+        let jobs = cx.new(|_| JobsPage::new(dir.path()));
+        let window = cx.add_window(|window, cx| ExportPage::new(vec![clinic], jobs, window, cx));
         window
             .update(cx, |v, window, cx| {
                 v.name_job(window, cx);
@@ -866,7 +722,8 @@ mod tests {
         cx.update(gpui_kit::init);
         let window = cx.add_window(|window, cx| {
             let view = cx.new(|cx| {
-                let mut view = ExportWindow::new(Path::new("/nonexistent"), window, cx);
+                let jobs = cx.new(|_| JobsPage::new(Path::new("/nonexistent")));
+                let mut view = ExportPage::new(Vec::new(), jobs, window, cx);
                 view.lines = vec!["Patient: 825 resources".into(), "No issues found.".into()];
                 view
             });
