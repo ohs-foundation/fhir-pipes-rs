@@ -409,6 +409,10 @@ async fn stream_ndjson(
         }
         next = next_line(&mut lines, name)?;
     }
+    // Blank lines and carriage returns were not counted above.
+    if let Some(size) = size {
+        progress.read_to(0, size, size);
+    }
     Ok(total)
 }
 

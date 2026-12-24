@@ -177,11 +177,17 @@ fn views_run_counts_the_resources_and_names_each_table() {
 /// The rows go to stdout, which the events must stay out of.
 #[test]
 fn views_run_to_stdout_keeps_the_events_on_stderr() {
+    // With carriage returns, which are part of the file's size.
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Observation.ndjson");
+    let text = std::fs::read_to_string(fixtures().join("raw/Observation.ndjson")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    std::fs::write(&input, lines.join("\r\n") + "\r\n").unwrap();
     let run = fhir_pipes()
         .args(["views", "run", "--output", "ndjson", "--progress", "json"])
         .arg(fixtures().join("views/Binary-IcrObs.json"))
         .arg("--input")
-        .arg(fixtures().join("raw/Observation.ndjson"))
+        .arg(&input)
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&run.get_output().stdout).into_owned();
