@@ -5,11 +5,12 @@ use std::path::Path;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, TestSupportExt as _, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, div, px};
 
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::servers_page::{ServersChanged, ServersPage};
+use crate::settings_page::{OpenSettings, SettingsPage};
 use crate::sources_page::{MakeTables, SourcesPage};
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
@@ -35,17 +36,19 @@ enum Place {
     Tables,
     Warehouses,
     Sources,
+    Settings,
 }
 
 impl Place {
     /// The sidebar's groups, in order.
-    const GROUPS: [(&'static str, &'static [Place]); 3] = [
+    const GROUPS: [(&'static str, &'static [Place]); 4] = [
         ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
         (
             "Analysis",
             &[Place::Views, Place::Tables, Place::Warehouses],
         ),
         ("Other systems", &[Place::Sources]),
+        ("App", &[Place::Settings]),
     ];
 
     fn title(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Place {
             Place::Tables => "Tables",
             Place::Warehouses => "Warehouses",
             Place::Sources => "External sources",
+            Place::Settings => "Settings",
         }
     }
 }
@@ -70,6 +74,7 @@ pub struct Shell {
     tables: Entity<TablesPage>,
     warehouses: Entity<WarehousesPage>,
     sources: Entity<SourcesPage>,
+    settings: Entity<SettingsPage>,
     /// The export page asked for the server form, and is shown again when
     /// it closes.
     back_to_exports: bool,
@@ -131,6 +136,13 @@ impl Shell {
                 .update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
+        let shell = cx.weak_entity();
+        App::on_action(cx, move |_: &OpenSettings, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                this.place = Place::Settings;
+                cx.notify();
+            });
+        });
         let sources = cx.new(|_| SourcesPage::new(settings));
         cx.subscribe_in(&sources, window, |this, _, MakeTables(out), window, cx| {
             this.make_tables(out, window, cx)
@@ -144,6 +156,7 @@ impl Shell {
             views,
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
+            settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
             back_to_exports: false,
         }
@@ -231,6 +244,7 @@ impl Shell {
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Warehouses => self.warehouses.clone().into_any_element(),
             Place::Sources => self.sources.clone().into_any_element(),
+            Place::Settings => self.settings.clone().into_any_element(),
         }
     }
 
