@@ -8,6 +8,7 @@ mod grid;
 mod jobs;
 mod jobs_page;
 mod process;
+mod progress;
 mod server_form;
 mod servers;
 mod servers_page;
