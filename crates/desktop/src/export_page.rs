@@ -381,6 +381,7 @@ impl ExportPage {
         };
         let secret = saved_secret(&export.server, cx);
         self.job_name = None;
+        self.output.clear();
         self.status = Status::SigningIn;
         self.jobs.update(cx, |jobs, cx| jobs.set_busy(true, cx));
         cx.notify();
