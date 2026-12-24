@@ -305,6 +305,10 @@ impl ExportPage {
                 .default_value(name)
         });
         field.update(cx, |field, cx| field.focus(window, cx));
+        // It ends with the field, which is dropped once the job is saved.
+        ui::on_enter(&[&field], window, cx, |this, _, cx| this.save_job(cx))
+            .into_iter()
+            .for_each(|enter| enter.detach());
         self.job_name = Some(field);
         self.status = Status::Idle;
         cx.notify();
