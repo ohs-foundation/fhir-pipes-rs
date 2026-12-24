@@ -1,4 +1,4 @@
-// ABOUTME: The form that adds or changes a warehouse: its source, folder, tables and database.
+// ABOUTME: The form that adds or changes a warehouse: its source, folder, tables, queries and database.
 // ABOUTME: The database's connection string goes to the Keychain, the rest to the settings file.
 
 use std::collections::BTreeSet;
@@ -11,12 +11,15 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
+    Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div,
+    px, relative,
 };
 
 use crate::checks::{self, Checks, count_badge};
+use crate::queries::Saved;
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
+use crate::stored::{self, Needs};
 use crate::ui::{Message, body, bulk_note, choose_path, header, labelled, muted, on_enter, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
@@ -44,6 +47,9 @@ pub struct WarehouseForm {
     bulk: bool,
     folder: Entity<InputState>,
     chosen: BTreeSet<String>,
+    /// The saved queries, and what each needs, or why it cannot be used.
+    queries: Vec<(Saved, Result<Needs, String>)>,
+    chosen_queries: BTreeSet<String>,
     locations: bool,
     to_database: bool,
     schema: Entity<InputState>,
@@ -65,6 +71,7 @@ impl WarehouseForm {
         saved: Option<Warehouse>,
         servers: Vec<Server>,
         views: Vec<View>,
+        queries: Vec<Saved>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -127,7 +134,11 @@ impl WarehouseForm {
         cx.observe(&checks, |_, _, cx| cx.notify()).detach();
         let texts: Vec<String> = views.iter().map(|view| view.json.clone()).collect();
         checks.update(cx, |checks, cx| checks.check(texts, cx));
+        let needs = |query: &Saved| Needs::with_all(&query.name(), &views, &queries);
+        let needs: Vec<_> = queries.iter().map(needs).collect();
         WarehouseForm {
+            queries: queries.into_iter().zip(needs).collect(),
+            chosen_queries: w.into_iter().flat_map(|w| w.queries.clone()).collect(),
             checks,
             warehouses,
             id: w.map_or_else(new_id, |w| w.id.clone()),
@@ -185,12 +196,30 @@ impl WarehouseForm {
                 .filter(|v| self.chosen.contains(&v.name))
                 .map(|v| v.name.clone())
                 .collect(),
+            queries: {
+                let names = self.queries.iter().map(|(query, _)| query.name());
+                names
+                    .filter(|name| self.chosen_queries.contains(name))
+                    .collect()
+            },
             locations: self.locations,
             schema: self.to_database.then(|| text(&self.schema)),
             not_loaded: self.not_loaded.iter().cloned().collect(),
             only_changes: self.only_changes,
         }
         .checked()?;
+        let saved: Vec<Saved> = self
+            .queries
+            .iter()
+            .map(|(query, _)| query.clone())
+            .collect();
+        stored::check(
+            &warehouse.queries.iter().cloned().collect(),
+            &warehouse.views.iter().cloned().collect(),
+            warehouse.locations,
+            &self.views,
+            &saved,
+        )?;
         if !self.to_database {
             return Ok((warehouse, None));
         }
@@ -331,6 +360,57 @@ impl WarehouseForm {
             }))
     }
 
+    /// Chooses a query, with the tables it needs, or leaves it out.
+    fn choose_query(&mut self, name: &str, chosen: bool) {
+        if !chosen {
+            self.chosen_queries.remove(name);
+            return;
+        }
+        self.chosen_queries.insert(name.to_string());
+        let needs = self.queries.iter().find(|(query, _)| query.name() == name);
+        if let Some((_, Ok(needs))) = needs {
+            self.chosen.extend(needs.views.iter().cloned());
+            self.chosen_queries.extend(needs.queries.iter().cloned());
+            self.locations |= needs.hierarchy;
+        }
+    }
+
+    fn queries_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let queries = self.queries.iter().map(|(query, needs)| {
+            let name = query.name();
+            let about = match needs {
+                Ok(needs) if needs == &Needs::default() => String::new(),
+                Ok(needs) => format!("reads {}", needs.list()),
+                Err(why) => why.clone(),
+            };
+            let check = self.check(
+                format!("query-{name}"),
+                name.clone(),
+                self.chosen_queries.contains(&name),
+                cx,
+                move |this, checked| this.choose_query(&name, checked),
+            );
+            div()
+                .h_flex()
+                .gap_2()
+                .child(check)
+                .child(muted(about, cx).flex_1().min_w_0().truncate())
+        });
+        let none = "Queries that you save on the Queries page can be chosen here. Each refresh \
+                    then runs them and keeps their results as tables.";
+        let about = "Each refresh runs these over the tables above, and keeps the result of each \
+                     as a table with its name.";
+        let about = if self.queries.is_empty() { none } else { about };
+        labelled(
+            "Results of saved queries",
+            div()
+                .v_flex()
+                .gap_2()
+                .children(queries)
+                .child(muted(about, cx)),
+        )
+    }
+
     fn tables_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let views = self.views.iter().map(|view| {
             let name = view.name.clone();
@@ -353,15 +433,30 @@ impl WarehouseForm {
         });
         labelled(
             "Tables",
-            div().v_flex().gap_2().children(views).child(self.check(
-                "locations",
-                "Locations with boundaries, and their hierarchy",
-                self.locations,
-                cx,
-                |this, checked| this.locations = checked,
-            )),
+            div()
+                .v_flex()
+                .gap_2()
+                .child(columns(views))
+                .child(self.check(
+                    "locations",
+                    "Locations with boundaries, and their hierarchy",
+                    self.locations,
+                    cx,
+                    |this, checked| this.locations = checked,
+                )),
         )
     }
+}
+
+/// The fields in two columns, which are read across.
+fn columns(fields: impl Iterator<Item = Div>) -> Div {
+    let fields = fields.map(|field| field.w(relative(0.48)).min_w_0());
+    div()
+        .h_flex()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
+        .children(fields)
 }
 
 impl WarehouseForm {
@@ -411,6 +506,12 @@ impl WarehouseForm {
                         .gap_x_4()
                         .gap_y_2()
                         .children(tables),
+                ))
+            })
+            .when(!self.chosen_queries.is_empty(), |this| {
+                this.child(muted(
+                    "The results of saved queries are always loaded, and replaced on each refresh.",
+                    cx,
                 ))
             })
             .child(self.check(
@@ -466,6 +567,7 @@ impl Render for WarehouseForm {
                     ),
             ))
             .child(self.tables_field(cx))
+            .child(self.queries_field(cx))
             .child(self.check(
                 "to-database",
                 "Also load the tables into PostgreSQL",
@@ -519,7 +621,15 @@ mod tests {
         };
         cx.update(gpui_kit::init);
         let window = cx.add_window(|window, cx| {
-            WarehouseForm::new(warehouses, None, vec![server], views, window, cx)
+            WarehouseForm::new(
+                warehouses,
+                None,
+                vec![server],
+                views,
+                Vec::new(),
+                window,
+                cx,
+            )
         });
         window
             .update(cx, |form, window, cx| {
@@ -542,6 +652,43 @@ mod tests {
                 let (warehouse, connection) = form.entered(cx).unwrap();
                 assert_eq!(warehouse.schema.as_deref(), Some("public"));
                 assert!(connection.is_some());
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_query_is_chosen_with_the_tables_it_reads(cx: &mut TestAppContext) {
+        use crate::queries::{own_folder, save, saved_in};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = own_folder(dir.path());
+        let views = Library::of(dir.path()).views;
+        for (name, read) in [("Shots", "immunizations"), ("Fewer", "shots")] {
+            let path = folder.join(format!("{name}.sql"));
+            let sql = format!("SELECT * FROM {read}");
+            save(&path, &sql, &views, Some(&[read.to_string()].into())).unwrap();
+        }
+        let queries = saved_in(&folder).unwrap();
+        let warehouses = Warehouses::read(dir.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let servers = vec![Server::default()];
+            WarehouseForm::new(warehouses, None, servers, views, queries, window, cx)
+        });
+        window
+            .update(cx, |form, window, cx| {
+                for (field, text) in [(&form.name, "Clinic"), (&form.folder, "/data/w")] {
+                    field.update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+                form.choose_query("Fewer", true);
+                let (warehouse, _) = form.entered(cx).unwrap();
+                assert_eq!(warehouse.queries, ["Fewer", "Shots"]);
+                assert!(warehouse.views.contains(&"Immunizations".to_string()));
+                form.chosen.remove("Immunizations");
+                assert!(
+                    form.entered(cx)
+                        .unwrap_err()
+                        .contains("reads Immunizations")
+                );
             })
             .unwrap();
     }
