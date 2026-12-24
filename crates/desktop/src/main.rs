@@ -57,6 +57,8 @@ mod transfer_page;
 mod trial;
 mod type_picker;
 mod ui;
+mod upload;
+mod upload_fields;
 mod view_editor;
 mod views;
 mod views_page;

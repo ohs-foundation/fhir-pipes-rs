@@ -315,6 +315,19 @@ partition for tables that the warehouse does not have are left out.
   tables.
 - A refresh runs only when its button is clicked; there is no schedule.
 
+### Upload to a bucket
+
+The upload is the `push` step of `fhir-pipes refresh`, which runs `rclone`.
+
+- The app writes `[push]` in the warehouse's config, and gives rclone the bucket's address and
+  key in `RCLONE_CONFIG_FHIRPIPES_…` variables. The person's own rclone settings are not used.
+- rclone is looked for next to `fhir-pipes`, on the `PATH`, and where Homebrew puts it.
+- The preview is `--only push --dry-run`. Until the first upload, a refresh runs without
+  `--push`.
+- `exclude` keeps rclone from deleting Portolan's files in `parquet/locations/`.
+- Two warehouses cannot use the same folder of a bucket: each would delete what the other
+  uploaded.
+
 ## OMOP
 
 The OMOP page converts an export, or files from this Mac, to

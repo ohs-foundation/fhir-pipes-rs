@@ -123,10 +123,23 @@ If you already have a `fhir-pipes.toml`, such as the one behind a dashboard, the
 - the column that splits the tables, such as `country`, and the rules that find its value
 - its profile, which adds columns to the table of locations ([profiles.md](profiles.md)). You can also choose a profile on its own.
 - its folders of Libraries
+- the bucket and folder it uploads to, and the files it leaves out of the upload. Enter the service and the access key yourself; nothing is uploaded before you have seen a preview and clicked **Upload to …**
 
 Its server, folder and views are not used, and the form names the other parts that are not, such as hooks. The file is read again at each refresh.
 
 A folder of [Libraries](libraries.md) can also be added by itself, under "Libraries". The app chooses the tables that they read. If they read a view that is not in the app, link the implementation guide that has it. Use only folders you trust: their SQL can read the files on your Mac.
+
+### Upload to an S3 or R2 bucket
+
+A warehouse can be uploaded to a bucket on Amazon S3, Cloudflare R2 or another S3-compatible service, for example for dashboards that read their data from there. This needs [rclone](https://rclone.org), which `brew install rclone` installs.
+
+1. In the warehouse's form, turn on "Also upload to an S3 or R2 bucket". Choose what to upload, and enter the bucket, a folder in it if you want one, and an access key. The secret key is kept in the macOS Keychain.
+2. In the list of warehouses, click **Preview upload**. It says how many files would be sent and which ones in the bucket would be deleted, and changes nothing.
+3. Click **Upload to …**. From then on, each refresh ends with an upload.
+
+The tables can hold patients' data, so use a private bucket for them. For a public bucket, choose "Only Location files and map tiles". One warehouse has one upload.
+
+An upload makes the folders `parquet`, `tiles` and `views` in the bucket the same as the warehouse's: a file there that the warehouse does not have is deleted. The rest of the bucket is left alone, and so are the catalog files that Portolan keeps between the Location files. If you change the bucket, its folder or what to upload, the next upload needs a preview again.
 
 ## OMOP
 
