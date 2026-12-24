@@ -326,6 +326,7 @@ table = "locations"
 [push]
 remote = "r2"               # rclone remote
 bucket = "warehouse"
+path = "clinic"             # folder in the bucket (default: its root)
 [[hooks]]
 name = "alert"
 on = "failure"              # "success" (the default), "failure" or "always"
@@ -358,4 +359,9 @@ applies to success hooks only.
 ### Push
 
 `--push` runs `rclone sync` for the `dirs` and `files` in `[push]` to
-`<remote>:<bucket>`; `--dry-run` shows what it would upload.
+`<remote>:<bucket>`, or to the folder `path` in it; `--dry-run` shows what it
+would upload. A file in one of the `dirs` that the warehouse does not have is
+deleted from the bucket, unless `exclude` names it. The rest of the bucket is
+left alone. `--only push` uploads what the last refresh made. `catalog = false`
+leaves out `catalog.sql` and the other files of `[catalog]`, which name every
+table.

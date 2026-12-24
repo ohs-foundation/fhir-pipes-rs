@@ -268,6 +268,42 @@ fn a_dry_run_push_skips_a_catalog_file_not_built_yet() {
         .stdout(has("catalog.duckdb (would be built and uploaded)"));
 }
 
+/// `path` is a folder in the bucket: nothing is written outside it. With
+/// `catalog = false` the catalog, which names every table, stays behind.
+#[test]
+#[cfg(unix)]
+fn a_push_goes_to_a_folder_of_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mirror, log) = (dir.path().join("mirror"), dir.path().join("rclone.log"));
+    let rclone = fake_rclone(dir.path());
+    let push = |more: &str| {
+        let (_root, config) = setup(
+            NOWHERE,
+            &format!(
+                "\n[tools]\nrclone = '{}'\n\n[push]\nremote = \"r\"\nbucket = \"bkt\"\n{more}\n\n[catalog]\n",
+                rclone.display()
+            ),
+        );
+        let mut run = cmd(&config);
+        run.args(["--only", "manifest,catalog", "--push"]);
+        run.env("MIRROR", &mirror).env("LOG", &log).assert()
+    };
+    push("path = \"/clinics/a/\"\ndirs = [\"parquet/locations\"]\ncatalog = false").success();
+    let calls = fs::read_to_string(&log).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(
+        calls,
+        [
+            "lsd r:bkt",
+            "sync r:bkt/clinics/a/parquet/locations",
+            "copyto r:bkt/clinics/a/manifest.json",
+        ]
+    );
+    push("path = \"clinics/../a\"")
+        .failure()
+        .stderr(has("not a folder in the bucket"));
+}
+
 /// A relative --data, and a table named after a SQL keyword.
 #[test]
 fn the_catalog_takes_a_relative_data_dir_and_keyword_table_names() {
