@@ -522,11 +522,7 @@ mod tests {
                     page.on_event(Event::Err(line.into()), cx);
                 }
                 page.on_event(Event::Ended(Outcome::Failed("exit status: 1".into())), cx);
-                assert!(
-                    page.message
-                        .problem()
-                        .ends_with("a second: HTTP 401")
-                );
+                assert!(page.message.problem().ends_with("a second: HTTP 401"));
                 assert!(page.source.last.is_none());
 
                 begin(page, Step::Stopping);
