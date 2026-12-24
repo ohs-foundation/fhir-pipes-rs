@@ -27,7 +27,7 @@ use crate::ui::{Message, body, bulk_note, choose_path, header, labelled, muted, 
 use crate::upload_fields::UploadFields;
 use crate::view_editor::short;
 use crate::views::View;
-use crate::warehouses::{Source, Warehouse, Warehouses};
+use crate::warehouses::{self, Source, Warehouse, Warehouses};
 
 /// The tables a new warehouse starts with.
 const FIRST_VIEWS: [&str; 3] = ["Patients", "Encounters", "Conditions"];
@@ -59,6 +59,11 @@ pub struct WarehouseForm {
     libraries: Vec<(PathBuf, Result<Libraries, String>)>,
     settings_file: Option<(PathBuf, Result<Adopted, String>)>,
     locations: bool,
+    tiles: bool,
+    /// The countries to make map tiles for, as typed.
+    tile_countries: Entity<InputState>,
+    /// Those of the Locations that were made last.
+    countries: Vec<String>,
     to_database: bool,
     schema: Entity<InputState>,
     /// The chosen views whose tables are not loaded into the database.
@@ -122,6 +127,12 @@ impl WarehouseForm {
             },
             true,
         );
+        let tiles = w.and_then(|w| w.tiles.as_ref());
+        let tile_countries = field(
+            tiles.map_or(String::new(), |countries| countries.join(", ")),
+            "Every country",
+            false,
+        );
         let schema = field(schema.unwrap_or_else(|| "public".into()), "", false);
         let (row, files) = match w.map(|w| &w.source) {
             Some(Source::Files(files)) => (Some(servers.len()), files.clone()),
@@ -137,7 +148,7 @@ impl WarehouseForm {
             None => FIRST_VIEWS.map(String::from).into(),
         };
         let upload = UploadFields::new(w.and_then(|w| w.upload.as_ref()), window, cx);
-        let mut inputs = vec![&name, &folder, &schema, &connection];
+        let mut inputs = vec![&name, &folder, &schema, &connection, &tile_countries];
         inputs.extend(upload.inputs());
         let mut subscriptions = on_enter(&inputs, window, cx, Self::save_checked);
         subscriptions.push(
@@ -183,6 +194,9 @@ impl WarehouseForm {
             folder,
             chosen,
             locations: w.is_some_and(|w| w.locations),
+            tiles: w.is_some_and(|w| w.tiles.is_some()),
+            tile_countries,
+            countries: w.map_or_else(Vec::new, |w| warehouses::countries(&w.folder)),
             to_database,
             not_loaded: w.map_or_else(BTreeSet::new, |w| w.not_loaded.iter().cloned().collect()),
             only_changes: w.is_some_and(|w| w.only_changes),
@@ -238,6 +252,11 @@ impl WarehouseForm {
             libraries: self.libraries.iter().map(|(f, _)| f.clone()).collect(),
             settings_file: self.settings_file.as_ref().map(|(f, _)| f.clone()),
             locations: self.locations,
+            tiles: (self.locations && self.tiles).then(|| {
+                let typed = text(&self.tile_countries);
+                let codes = typed.split([',', ' ']).filter(|code| !code.is_empty());
+                codes.map(str::to_string).collect()
+            }),
             schema: self.to_database.then(|| text(&self.schema)),
             not_loaded: self.not_loaded.iter().cloned().collect(),
             only_changes: self.only_changes,
@@ -417,6 +436,13 @@ impl WarehouseForm {
                 self.add_libraries(folder);
             }
             // Not in place of what was entered.
+            if let Some(countries) = adopted.tiles.as_ref().filter(|_| !self.tiles) {
+                let countries = countries.join(", ");
+                self.tile_countries
+                    .update(cx, |field, cx| field.set_value(countries, window, cx));
+                self.locations = true;
+                self.tiles = true;
+            }
             if let Some(push) = adopted.push.as_ref().filter(|_| !self.to_bucket) {
                 self.upload.take(push, window, cx);
                 self.to_bucket = true;
@@ -659,8 +685,42 @@ impl WarehouseForm {
                     self.locations,
                     cx,
                     |this, checked| this.locations = checked,
-                )),
+                ))
+                .children(self.locations.then(|| self.tiles_fields(cx))),
         )
+    }
+
+    /// Whether the locations become map tiles, and of which countries.
+    fn tiles_fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let known = match self.countries.as_slice() {
+            [] => "Codes as your locations have them, such as NGA, SLE.".into(),
+            codes => format!("The locations have {}.", codes.join(", ")),
+        };
+        div()
+            .v_flex()
+            .gap_2()
+            .pl(px(24.))
+            .child(self.check(
+                "tiles",
+                "Also make map tiles of them",
+                self.tiles,
+                cx,
+                |this, checked| this.tiles = checked,
+            ))
+            .when(self.tiles, |this| {
+                this.child(labelled(
+                    "Countries",
+                    Input::new(&self.tile_countries).disabled(self.busy),
+                ))
+                .child(muted(
+                    format!(
+                        "{known} The tiles are PMTiles files in the folder tiles, of the \
+                         administrative boundaries, facilities, settlements and catchments that \
+                         the locations have."
+                    ),
+                    cx,
+                ))
+            })
     }
 }
 
@@ -970,7 +1030,7 @@ mod tests {
                 // Patients has a column `country` of its own.
                 assert!(form.chosen.contains("Patients"));
                 form.take_settings(config.clone(), window, cx);
-                assert!(!form.chosen.contains("Patients") && form.locations);
+                assert!(!form.chosen.contains("Patients") && form.locations && form.tiles);
                 // It fills in the bucket, which still needs a service and a key.
                 let upload = form.upload.entered(cx);
                 assert!(form.to_bucket && !upload.started);
@@ -980,6 +1040,7 @@ mod tests {
                 let (warehouse, _) = form.entered(cx).unwrap();
                 assert!(warehouse.views.contains(&"Immunizations".to_string()));
                 assert_eq!(warehouse.settings_file, Some(config));
+                assert_eq!(warehouse.tiles, Some(vec!["NGA".into(), "SLE".into()]));
                 assert_eq!(warehouse.libraries, [dir.path().join("analytics")]);
 
                 form.chosen.insert("Patients".into());
