@@ -13,7 +13,7 @@ use crate::process::Call;
 use crate::sources::path_option;
 
 /// Where `import run` lists the files it wrote.
-const WRITTEN: &str = ".fhir-pipes-import.json";
+pub const WRITTEN: &str = ".fhir-pipes-import.json";
 
 /// The folder an import works in, removed when this is dropped.
 pub struct Work {
@@ -98,12 +98,17 @@ struct Written {
 /// The file in `out` that an import with `conversion` could replace though no
 /// import wrote it, such as one of an export from a server.
 pub fn in_the_way(conversion: &Which, out: &Path) -> Option<String> {
+    in_the_way_of(conversion.writes(), out)
+}
+
+/// As `in_the_way`, for an import that writes these types of resource.
+pub fn in_the_way_of(types: impl IntoIterator<Item = String>, out: &Path) -> Option<String> {
     let written: Written = std::fs::read(out.join(WRITTEN))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let types = conversion.writes().into_iter();
     types
+        .into_iter()
         .map(|name| format!("{name}.ndjson"))
         .find(|file| !written.files.contains(file) && out.join(file).exists())
 }
