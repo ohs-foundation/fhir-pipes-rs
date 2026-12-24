@@ -8,6 +8,9 @@ It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
+[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
+inside; [macos/README.md](macos/README.md) says how, and how to sign it.
+
 ## Saved servers
 
 | Type | Sign-in |

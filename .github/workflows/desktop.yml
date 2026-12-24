@@ -1,0 +1,68 @@
+name: desktop
+# The desktop app (crates/desktop) is a workspace of its own, for macOS only,
+# so ci.yml does not build it. This tests it and builds "FHIR Pipes.app" with
+# fhir-pipes inside. The app is kept as an artifact of the run; it is not
+# signed for other Macs and no release has it (crates/desktop/macos/README.md).
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'crates/desktop/**'
+      - 'Cargo.lock'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  schedule:
+    - cron: '0 5 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+        working-directory: crates/desktop
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: crates/desktop
+      - run: cargo test --locked
+        working-directory: crates/desktop
+  bundle:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/desktop
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The x86_64 programs run under Rosetta, which the script's own check of
+      # them needs.
+      - if: matrix.target == 'x86_64-apple-darwin'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - run: crates/desktop/macos/bundle.sh --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FHIR-Pipes-${{ matrix.target }}
+          path: crates/desktop/target/macos/*.zip
+          if-no-files-found: error
