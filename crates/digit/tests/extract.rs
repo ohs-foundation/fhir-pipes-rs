@@ -107,7 +107,10 @@ fn projects_are_those_of_the_campaigns_and_all_under_them() {
         .assert()
         .success()
         .stdout(says("DIGITProject: 4"));
-    assert_eq!(ids(dir.path(), "DIGITProject"), ["P-1", "P-2", "P-3", "P-9"]);
+    assert_eq!(
+        ids(dir.path(), "DIGITProject"),
+        ["P-1", "P-2", "P-3", "P-9"]
+    );
 }
 
 #[test]
