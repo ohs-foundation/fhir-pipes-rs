@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::export;
 use crate::process::{self, Event, Outcome, Run};
 use crate::servers::{Kind, Server, SignIn, Store, new_id};
-use crate::ui::{Message, body, choose_path, follow, header, labelled, output_lines, page};
+use crate::ui::{Message, body, choose_path, follow, header, labelled, muted, output_lines, page};
 
 type Choice = SelectState<Vec<&'static str>>;
 
@@ -182,6 +182,9 @@ impl ServerForm {
         };
         let secret = self.secret.read(cx).value().trim().to_string();
         if !secret.is_empty() {
+            if let Some(why) = server.secret_problem(&secret) {
+                return Err(why.into());
+            }
             return Ok((server, Some(secret)));
         }
         if self.keeps_secret(&server) {
@@ -395,7 +398,9 @@ impl Render for ServerForm {
             .gap(px(14.))
             .child(labelled("Name", Input::new(&self.name).disabled(busy)))
             .child(labelled("Type", Select::new(&self.kind).disabled(busy)))
-            .child(labelled(url_label, Input::new(&self.url).disabled(busy)))
+            .when(server.asks_url(), |this| {
+                this.child(labelled(url_label, Input::new(&self.url).disabled(busy)))
+            })
             .when(server.kind.sign_ins().len() > 1, |this| {
                 this.child(labelled(
                     "Sign-in",
@@ -412,6 +417,14 @@ impl Render for ServerForm {
                     .secret_label()
                     .map(|label| labelled(label, Input::new(&self.secret).disabled(busy))),
             )
+            .when(server.kind == Kind::HapiDatabase, |this| {
+                this.child(muted(
+                    "Such as postgres://user:password@host:5432/hapi. Resources are read from \
+                     the server's database, which is faster than its API. The database is not \
+                     changed.",
+                    cx,
+                ))
+            })
             .when(server.sign_in == SignIn::ClientKey, |this| {
                 this.child(self.key_file_field("Private key file (PEM)", cx))
                     .child(labelled("Key ID", Input::new(&self.key_id).disabled(busy)))

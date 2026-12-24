@@ -307,21 +307,33 @@ impl FhirClient {
         (got, sent.get())
     }
 
-    /// GET with `Prefer: respond-async`, the Bulk Data kick-off. Retried as
+    /// The Bulk Data kick-off: a GET, or a POST of `body`, FHIR JSON, with
+    /// `Prefer: respond-async`. Retried as
     /// `get` is, except a 429, which comes back as an `Exchange` like the
     /// 202 (with its headers, for `Content-Location`): a server that runs
     /// one export at a time (Aidbox) answers 429 until the other one ends,
     /// and the caller waits that out against its own deadline. Every
     /// attempt and the waits between them end by `deadline`, as in
     /// `exchange_by`; no attempt starts after it.
-    pub fn get_async(
+    pub fn start_async(
         &self,
         url: &str,
+        body: Option<&[u8]>,
         deadline: Option<Instant>,
     ) -> std::result::Result<Exchange, FetchError> {
         self.retrying_by(
             Attempt::Authorized,
-            || self.fhir_get(url).header("prefer", "respond-async"),
+            || {
+                let request = match body {
+                    Some(body) => self
+                        .http
+                        .post(url)
+                        .header(CONTENT_TYPE, "application/fhir+json")
+                        .body(body.to_vec()),
+                    None => self.fhir_get(url),
+                };
+                request.header("prefer", "respond-async")
+            },
             |status| status == 429,
             deadline,
             |r| exchanged(r, self.body_limit),
@@ -471,7 +483,7 @@ mod tests {
         );
         let c = client(1);
         assert_eq!(
-            c.get_async(&server.url_str("/fhir/$export"), None)
+            c.start_async(&server.url_str("/fhir/$export"), None, None)
                 .unwrap()
                 .status,
             202

@@ -91,14 +91,19 @@ and counted on stderr; the run does not fail.
 |---|---|---|
 | `--server-kind generic\|hapi\|medplum\|aidbox` | `generic` | search parameters the server needs. v0.6.0 and later |
 | `--incremental` | off | only what changed since the last run into `--out`, merged by id |
-| `--bulk` | off | system-level Bulk Data `$export` instead of search |
+| `--since WHEN`, `--until WHEN` | | only resources last updated from, or before, a date or instant |
+| `--patient ID` (repeat) | | only these patients' resources (FHIR R4 Patient compartment) |
+| `--group ID` | | only the resources of the patients in a Group |
+| `--bulk` | off | Bulk Data `$export` instead of search |
 | `--bulk-timeout SECS` | 14400 | wait for the export, then cancel it; also per-file download limit |
 | `--hapi-db` | off | read HAPI's PostgreSQL database; URL only from `FHIR_PIPES_HAPI_DATABASE_URL` |
 | `--concurrency N` | 4 | search requests in flight; with `--bulk`, files downloaded at once; unused with `--hapi-db` |
 | `--report FILE` | | the run's report as JSON |
 
 Output: `DIR/<TYPE>.ndjson` per type and `DIR/.export-state.json`. Files are
-replaced only when the type's download completes.
+replaced only when the type's download completes. A filtered export (`--since`,
+`--until`, `--patient`, `--group`) needs a directory of its own, writes no state
+and cannot be combined with `--incremental` or `--hapi-db`.
 
 ## extract, transform locations, run, inspect
 

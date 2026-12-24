@@ -18,11 +18,12 @@ dark as macOS is.
 | Type | Sign-in |
 |---|---|
 | Any FHIR R4 server, HAPI FHIR | None, token, username and password, client ID and secret, or client ID and private key (SMART Backend Services) |
+| HAPI FHIR database | A PostgreSQL connection string. Resources are read from the server's database in place of its API |
 | Medplum | Client ID and secret; the token URL is `/oauth2/token` on the same server |
 | Aidbox | Client ID and secret, sent as HTTP Basic |
 | Google Cloud Healthcare | A key file, or gcloud's application default credentials |
 
-- The token, password or client secret is in the macOS Keychain, under
+- The token, password, client secret or connection string is in the macOS Keychain, under
   `fhir-pipes-desktop://<id>`. A rebuilt app is another program to the
   Keychain, so macOS asks once more whether it may read the item.
 - The rest is in `~/Library/Application Support/FHIR Pipes/servers.json`, or
@@ -30,7 +31,9 @@ dark as macOS is.
   path is saved.
 - An export gets the credentials in its environment, not in its arguments. The
   `FHIR_PIPES_*` credentials the app was started with are not passed on.
-- "Test connection" runs `fhir-pipes check`.
+- "Test connection" runs `fhir-pipes check`, with `--hapi-db` for a HAPI FHIR database.
+- A warehouse from a HAPI FHIR database cannot have the table of locations with
+  boundaries.
 
 ## Resource types
 
@@ -63,6 +66,13 @@ the text, and rows from before an error stay until it is fixed. Clicking a row s
 resource it came from. The file changes only on Save, which asks first if another
 program has changed it. Included views are changed by editing a copy, which is then used
 in their place.
+
+Under Tests are the view's tests: a few resources each, and the rows the view should make
+of them. They run after each edit, and a failed one shows the expected rows beside the
+view's. "Keep as test…" on a row's resource starts one from real data, with only the
+fields the view's paths name, and warns that what is left can still identify a person.
+They are saved in `tests` beside the view, in a file of the same name, in the format
+[`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
 `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.

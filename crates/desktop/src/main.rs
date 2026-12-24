@@ -3,6 +3,7 @@
 
 mod ai;
 mod ai_panel;
+mod cases;
 mod draft;
 mod export;
 mod export_page;
@@ -21,6 +22,7 @@ mod sources_page;
 mod style;
 mod tables;
 mod tables_page;
+mod tests_pane;
 mod trial;
 mod type_picker;
 mod ui;

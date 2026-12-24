@@ -135,6 +135,63 @@ fn drop_schema(url: &str, s: &str) {
 }
 
 #[test]
+fn check_counts_what_is_not_deleted_and_needs_the_privileges() {
+    let Some(url) = url() else { return };
+    let s = unique("check");
+    let mut setup = hapi8_schema(&s);
+    setup.push(format!(
+        "INSERT INTO {s}.hfj_resource VALUES \
+         (1, 'Patient', 'a', 1, now(), NULL), (2, 'Patient', 'b', 1, now(), NULL), \
+         (3, 'Patient', 'c', 2, now(), now()), (4, 'Observation', 'o', 1, now(), NULL)"
+    ));
+    let role = format!("{s}_ro");
+    setup.extend([
+        format!("CREATE ROLE {role} LOGIN PASSWORD 'ro'"),
+        format!("GRANT USAGE ON SCHEMA {s} TO {role}"),
+        format!("GRANT SELECT ON {s}.hfj_resource, {s}.hfj_tag_def, {s}.hfj_res_tag TO {role}"),
+    ]);
+    sql(&url, &setup);
+    let check = |db: &str, args: &[&str]| {
+        Command::cargo_bin("fhir-pipes")
+            .unwrap()
+            .env("FHIR_PIPES_HAPI_DATABASE_URL", db)
+            .args(["check", "--hapi-db"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let list = check(&url_for(&url, &s, None), &["--list-types", "--json"]);
+    let limited = check(&url_for(&url, &s, Some((&role, "ro"))), &[]);
+    let plain = check(&url_for(&url, &s, None), &[]);
+    let empty = check(&url_for(&url, "pg_catalog", None), &[]);
+    drop_schema(&url, &s);
+    sql(&url, &[format!("DROP ROLE {role}")]);
+
+    assert!(list.status.success(), "{}", text(&list.stderr));
+    let out = text(&list.stdout);
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["types"], json!(["Observation", "Patient"]));
+    assert_eq!(
+        lines[1..],
+        [
+            json!({"type": "Observation", "count": 1}),
+            json!({"type": "Patient", "count": 2})
+        ]
+    );
+    assert!(text(&plain.stdout).starts_with("HAPI database: schema "));
+    assert_eq!(limited.status.code(), Some(1));
+    let why = text(&limited.stderr);
+    assert!(
+        why.contains("permission denied") && why.contains("hfj_res_ver"),
+        "{why}"
+    );
+    assert_eq!(empty.status.code(), Some(1));
+}
+
+#[test]
 fn reads_current_versions_then_changes_and_deletions() {
     let Some(url) = url() else { return };
     let s = unique("hapi8");
