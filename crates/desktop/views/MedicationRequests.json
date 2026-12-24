@@ -1,0 +1,76 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "MedicationRequests",
+  "title": "Medication requests",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "MedicationRequest",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "intent",
+          "path": "intent",
+          "type": "code"
+        },
+        {
+          "name": "medication",
+          "path": "medication.ofType(CodeableConcept).text",
+          "type": "string"
+        },
+        {
+          "name": "medication_code",
+          "path": "medication.ofType(CodeableConcept).coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "medication_system",
+          "path": "medication.ofType(CodeableConcept).coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "medication_display",
+          "path": "medication.ofType(CodeableConcept).coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "medication_id",
+          "path": "medication.ofType(Reference).getReferenceKey(Medication)",
+          "type": "string"
+        },
+        {
+          "name": "authored_at",
+          "path": "authoredOn",
+          "type": "dateTime"
+        },
+        {
+          "name": "dosage",
+          "path": "dosageInstruction.first().text",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

@@ -528,6 +528,15 @@ pub struct CheckArgs {
     /// Resource type to ask for one resource of; repeat for several
     #[arg(long = "type", value_name = "TYPE", default_value = "Patient")]
     pub types: Vec<String>,
+    /// List the resource types the server can be searched for, with how many
+    /// resources of each it has, in place of asking for one of --type
+    #[arg(long, conflicts_with = "types")]
+    pub list_types: bool,
+    /// With --list-types: write JSON, one object per line. The first describes
+    /// the server and names every type; then one follows per type, as its
+    /// count arrives
+    #[arg(long, requires = "list_types")]
+    pub json: bool,
     /// Attempts per request
     #[arg(long, default_value_t = 1)]
     pub retries: usize,

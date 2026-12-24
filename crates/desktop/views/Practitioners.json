@@ -1,0 +1,46 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Practitioners",
+  "title": "Practitioners",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Practitioner",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "active",
+          "path": "active",
+          "type": "boolean"
+        },
+        {
+          "name": "family_name",
+          "path": "name.first().family",
+          "type": "string"
+        },
+        {
+          "name": "given_name",
+          "path": "name.first().given.first()",
+          "type": "string"
+        },
+        {
+          "name": "gender",
+          "path": "gender",
+          "type": "code"
+        },
+        {
+          "name": "qualification",
+          "path": "qualification.first().code.text",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

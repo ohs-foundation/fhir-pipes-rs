@@ -1,0 +1,81 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "LocationList",
+  "title": "Locations",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Location",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "path": "name",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "type",
+          "path": "type.first().text",
+          "type": "string"
+        },
+        {
+          "name": "type_code",
+          "path": "type.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "type_system",
+          "path": "type.first().coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "type_display",
+          "path": "type.first().coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "part_of_id",
+          "path": "partOf.getReferenceKey(Location)",
+          "type": "string"
+        },
+        {
+          "name": "organization_id",
+          "path": "managingOrganization.getReferenceKey(Organization)",
+          "type": "string"
+        },
+        {
+          "name": "latitude",
+          "path": "position.latitude",
+          "type": "decimal"
+        },
+        {
+          "name": "longitude",
+          "path": "position.longitude",
+          "type": "decimal"
+        },
+        {
+          "name": "city",
+          "path": "address.city",
+          "type": "string"
+        },
+        {
+          "name": "country",
+          "path": "address.country",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}
