@@ -213,7 +213,10 @@ impl Digit {
             };
             let mut new = 0;
             for row in rows {
-                if row["id"].as_str().is_none_or(|id| seen.insert(id.to_string())) {
+                if row["id"]
+                    .as_str()
+                    .is_none_or(|id| seen.insert(id.to_string()))
+                {
                     new += 1;
                     each(row)?;
                 }
