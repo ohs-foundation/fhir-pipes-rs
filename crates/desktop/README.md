@@ -51,6 +51,22 @@ Jobs are in `jobs.json` and past exports in `history.json`, next to
 `servers.json`. They hold no secrets and no resources. A job is run only when its
 button is clicked; there is no schedule.
 
+## Views
+
+The Views page lists the ViewDefinitions the app comes with and the person's own, which
+are the JSON files in `views` in the settings folder and in folders they add
+(`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each.
+
+Opening a view shows its JSON. After each edit it is checked again and run on the first
+500 resources of an export's folder, with the time the run took. Mistakes are marked in
+the text, and rows from before an error stay until it is fixed. Clicking a row shows the
+resource it came from. The file changes only on Save, which asks first if another
+program has changed it. Included views are changed by editing a copy, which is then used
+in their place.
+
+`src/trial.rs` does the checking and running, on private temporary files that are
+deleted afterwards.
+
 ## Tables
 
 The Tables page makes one CSV or Parquet file per table from the NDJSON files of an
@@ -63,8 +79,9 @@ resources on this Mac, or folders of them, with `fhir-pipes split`. The files ar
 copied and not changed.
 
 Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
-Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
-views folder" on the Views page opens it. One with the name of the app's own takes its place.
+The person's own
+views, from the Views page, are listed too; one with the name of the app's own takes its
+place.
 
 ## Warehouses
 

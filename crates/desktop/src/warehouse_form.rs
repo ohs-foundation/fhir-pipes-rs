@@ -397,7 +397,7 @@ mod tests {
     fn a_new_warehouse_needs_a_folder_and_a_connection_string(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let warehouses = Warehouses::read(dir.path()).unwrap();
-        let views = Library::read(dir.path()).views;
+        let views = Library::of(dir.path()).views;
         let server = Server {
             id: "s1".into(),
             name: "Test".into(),

@@ -175,27 +175,32 @@ impl PreviewWork {
     }
 
     pub fn rows(&self) -> Result<Rows, csv::Error> {
-        let mut reader = csv::Reader::from_path(self.dir.path().join("out.csv"))?;
-        let columns = reader.headers()?.iter().map(str::to_string).collect();
-        let mut rows = Vec::new();
-        let mut more = false;
-        for record in reader.records() {
-            let record = record?;
-            if rows.len() == PREVIEW_ROWS {
-                more = true;
-                break;
-            }
-            rows.push(record.iter().map(str::to_string).collect());
-        }
-        Ok(Rows {
-            columns,
-            rows,
-            more,
-        })
+        read_rows(&self.dir.path().join("out.csv"), PREVIEW_ROWS)
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+/// The first `most` rows of a CSV table.
+pub fn read_rows(file: &Path, most: usize) -> Result<Rows, csv::Error> {
+    let mut reader = csv::Reader::from_path(file)?;
+    let columns = reader.headers()?.iter().map(str::to_string).collect();
+    let mut rows = Vec::new();
+    let mut more = false;
+    for record in reader.records() {
+        let record = record?;
+        if rows.len() == most {
+            more = true;
+            break;
+        }
+        rows.push(record.iter().map(str::to_string).collect());
+    }
+    Ok(Rows {
+        columns,
+        rows,
+        more,
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rows {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
@@ -208,10 +213,10 @@ mod tests {
     use super::*;
     use crate::process::Outcome;
     use crate::process::tests::{collect, script};
-    use crate::views::Library;
+    use crate::views::starters;
 
     fn patients() -> View {
-        Library::read(Path::new("/nonexistent")).views[0].clone()
+        starters()[0].clone()
     }
 
     #[test]

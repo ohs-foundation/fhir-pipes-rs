@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn the_folder_gets_a_config_without_secrets() {
         let dir = tempfile::tempdir().unwrap();
-        let library = Library::read(&dir.path().join("none"));
+        let library = Library::of(&dir.path().join("none"));
         let views: Vec<&View> = library.views.iter().take(1).collect();
         let w = warehouse(&dir.path().join("w"));
         w.prepare(Some(&server()), &views).unwrap();
@@ -568,7 +568,7 @@ mod tests {
         let resources = r#"{"resourceType":"Patient","id":"p1"}
             {"resourceType":"Location","id":"l1","name":"Clinic","position":{"longitude":32.5,"latitude":0.3}}"#;
         std::fs::write(&input, resources).unwrap();
-        let library = Library::read(&dir.path().join("none"));
+        let library = Library::of(&dir.path().join("none"));
         let views: Vec<&View> = library.views.iter().collect();
         let w = Warehouse {
             source: Source::Files(vec![input]),

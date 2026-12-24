@@ -1,121 +1,708 @@
-// ABOUTME: The page that lists the ViewDefinitions: the app's own and the ones in the person's views folder.
-// ABOUTME: Tables are made from them on the tables page.
+// ABOUTME: The page that lists the views by folder, with what is wrong with each, and opens and starts them.
+// ABOUTME: One is written in view_editor.rs; tables are made from them on the tables page.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, SharedString, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
+    Task, TestSupportExt as _, Window, div, px,
+};
+use serde_json::json;
 
+use crate::process;
 use crate::settings::make_private_dir;
-use crate::ui::{Col, body, card, header, list_head, list_row, muted, page, section};
-use crate::views::{Library, View};
+use crate::trial::{self, Data, Problem};
+use crate::ui::{
+    Col, Message, Tone, badge, body, card, header, header_under, labelled, list_head, list_row,
+    muted, page,
+};
+use crate::view_editor::{self, Origin, ViewEditor, short};
+use crate::views::{View, Workbench, file_name, files_in, own_folder, starters};
 
-pub struct ViewsPage {
-    dir: PathBuf,
-    library: Library,
-    problem: Option<SharedString>,
+/// The person wants the table of the view with this name, from this export.
+pub struct Build(pub String, pub Option<PathBuf>);
+
+/// What the folder list has chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Shelf {
+    All,
+    Folder(PathBuf),
+    Included,
 }
 
-const COLS: [Col; 4] = [
-    Col::new("Name", 0.28),
-    Col::new("Title", 0.36),
-    Col::new("Reads", 0.24),
-    Col::number("Columns", 0.12),
+/// A view in the list.
+struct Entry {
+    shelf: Shelf,
+    origin: Origin,
+    name: String,
+    json: String,
+    view: Result<View, String>,
+}
+
+/// The fields of a view that is being started.
+struct NewView {
+    name: Entity<InputState>,
+    resource: Entity<InputState>,
+    folder: PathBuf,
+    message: Message,
+}
+
+pub struct ViewsPage {
+    settings: PathBuf,
+    /// The person's folders, their own one first.
+    folders: Vec<PathBuf>,
+    entries: Vec<Entry>,
+    shelf: Shelf,
+    find: Option<Entity<InputState>>,
+    /// What is wrong with each text that was checked.
+    checks: HashMap<String, Vec<Problem>>,
+    /// Checks the ones that were not yet.
+    checking: Option<Task<()>>,
+    new: Option<NewView>,
+    editor: Option<(Entity<ViewEditor>, Subscription)>,
+    problems: Vec<String>,
+    message: Message,
+}
+
+impl EventEmitter<Build> for ViewsPage {}
+
+const COLS: [Col; 5] = [
+    Col::new("Name", 0.26),
+    Col::new("Title", 0.25),
+    Col::new("Reads", 0.19),
+    Col::number("Columns", 0.17),
+    Col::new("Checks", 0.13),
 ];
 
 impl ViewsPage {
     pub fn new(settings: &Path) -> Self {
-        let dir = settings.join("views");
         ViewsPage {
-            library: Library::read(&dir),
-            dir,
-            problem: None,
+            settings: settings.to_path_buf(),
+            folders: Vec::new(),
+            entries: Vec::new(),
+            shelf: Shelf::All,
+            find: None,
+            checks: HashMap::new(),
+            checking: None,
+            new: None,
+            editor: None,
+            problems: Vec::new(),
+            message: Message::None,
         }
     }
 
     /// The page was opened: files may have changed since.
-    pub fn shown(&mut self, cx: &mut Context<Self>) {
-        self.library = Library::read(&self.dir);
+    pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.get_or_insert_with(|| {
+            let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a view"));
+            cx.observe(&find, |_, _, cx| cx.notify()).detach();
+            find
+        });
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.shown(window, cx));
+        }
+        self.look(cx);
+    }
+
+    /// Reads the folders again.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.problems.clear();
+        self.folders = vec![own_folder(&self.settings)];
+        match Workbench::read(&self.settings) {
+            Ok(workbench) => self.folders.extend(workbench.saved.folders),
+            Err(why) => self.problems.push(why),
+        }
+        self.entries.clear();
+        for folder in &self.folders {
+            match files_in(folder) {
+                Ok(files) => self.entries.extend(files.into_iter().map(|file| Entry {
+                    shelf: Shelf::Folder(folder.clone()),
+                    name: file.name(),
+                    origin: Origin::File(file.path),
+                    json: file.json,
+                    view: file.view,
+                })),
+                Err(why) => self.problems.push(why),
+            }
+        }
+        let replaced = |view: &View| {
+            let same = |e: &Entry| e.name.eq_ignore_ascii_case(&view.name);
+            self.entries.iter().any(same)
+        };
+        let included: Vec<Entry> = starters()
+            .into_iter()
+            .filter(|view| !replaced(view))
+            .map(|view| Entry {
+                shelf: Shelf::Included,
+                origin: Origin::Included,
+                name: view.name.clone(),
+                json: view.json.clone(),
+                view: Ok(view),
+            })
+            .collect();
+        self.entries.extend(included);
+        if let Shelf::Folder(folder) = &self.shelf
+            && !self.folders.contains(folder)
+        {
+            self.shelf = Shelf::All;
+        }
+        self.check(cx);
         cx.notify();
     }
 
-    fn open_folder(&mut self, cx: &mut Context<Self>) {
-        match make_private_dir(&self.dir) {
-            Ok(()) => cx.open_with_system(&self.dir),
+    /// Checks the views whose text was not checked yet, one after another.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let mut texts: Vec<String> = self.entries.iter().map(|e| e.json.clone()).collect();
+        self.checks.retain(|text, _| texts.contains(text));
+        texts.retain(|text| !self.checks.contains_key(text));
+        self.checking = (!texts.is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                for text in texts {
+                    let trial = trial::run(process::program(), text.clone(), Data::None, None);
+                    let trial = cx.background_executor().spawn(trial).await;
+                    let checked = this.update(cx, |this, cx| {
+                        this.checks.insert(text, trial.problems);
+                        cx.notify();
+                    });
+                    if checked.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
+    fn open(&mut self, origin: Origin, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = Message::None;
+        let settings = self.settings.clone();
+        let editor = cx.new(|cx| ViewEditor::new(&settings, origin, text, window, cx));
+        let asks = cx.subscribe(&editor, |this, _, ask: &view_editor::Ask, cx| match ask {
+            view_editor::Ask::Close => {
+                this.editor = None;
+                this.look(cx);
+            }
+            view_editor::Ask::Build(name, data) => cx.emit(Build(name.clone(), data.clone())),
+        });
+        self.editor = Some((editor, asks));
+        cx.notify();
+    }
+
+    /// Does `then` once no edit would be lost by it.
+    pub fn leave(
+        &mut self,
+        then: impl FnOnce(&mut Window, &mut gpui_kit::App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.editor {
+            Some((editor, _)) => editor.update(cx, |editor, cx| {
+                editor.leave(|_, window, cx| then(window, cx), window, cx)
+            }),
+            None => then(window, cx),
+        }
+    }
+
+    /// Whether a view has edits that are not saved.
+    pub fn changed(&self, cx: &mut Context<Self>) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|(editor, _)| editor.update(cx, |editor, cx| editor.changed(cx)))
+    }
+
+    fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut field = |placeholder: &'static str| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        self.new = Some(NewView {
+            name: field("BloodPressures"),
+            resource: field("Observation"),
+            folder: match &self.shelf {
+                Shelf::Folder(folder) => folder.clone(),
+                Shelf::All | Shelf::Included => own_folder(&self.settings),
+            },
+            message: Message::None,
+        });
+        cx.notify();
+    }
+
+    /// Opens the view that the fields describe. Its file is made when it is
+    /// saved.
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.new else {
+            return;
+        };
+        let name = new.name.read(cx).value().trim().to_string();
+        let resource = new.resource.read(cx).value().trim().to_string();
+        let file = new.folder.join(format!("{name}.json"));
+        let text = first_text(&name, &resource);
+        let problem = if name.is_empty() {
+            Some("Enter a name.".to_string())
+        } else if resource.is_empty() {
+            Some("Enter the type of resource it reads.".to_string())
+        } else if let Err(why) = View::parse(text.clone(), true) {
+            Some(why)
+        } else if file.exists() {
+            Some(format!("{} is already there.", short(&file)))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            new.message = Message::Problem(problem.into());
+            cx.notify();
+            return;
+        }
+        self.new = None;
+        self.open(Origin::New(file), text, window, cx);
+    }
+
+    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.add(folder, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn add(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if !self.folders.contains(&folder) {
+            let added = folder.clone();
+            self.change(|folders| folders.push(added));
+        }
+        self.shelf = Shelf::Folder(folder);
+        self.look(cx);
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Vec<PathBuf>)) {
+        let changed = Workbench::read(&self.settings)
+            .and_then(|mut workbench| workbench.change(|saved| change(&mut saved.folders)));
+        self.message = match changed {
+            Ok(()) => Message::None,
+            Err(why) => Message::Problem(why.into()),
+        };
+    }
+
+    fn open_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let made = match folder == own_folder(&self.settings) {
+            true => make_private_dir(folder),
+            false => Ok(()),
+        };
+        match made {
+            Ok(()) => cx.open_with_system(folder),
             Err(e) => {
-                self.problem = Some(format!("Could not make the folder: {e}").into());
+                self.message = Message::Problem(format!("Could not make the folder: {e}").into())
+            }
+        }
+        cx.notify();
+    }
+
+    fn folder_name(&self, folder: &Path) -> String {
+        match folder == own_folder(&self.settings) {
+            true => "Your views".to_string(),
+            false => file_name(folder),
+        }
+    }
+
+    fn shelves(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let count = |shelf: &Shelf| self.entries.iter().filter(|e| e.shelf == *shelf).count();
+        let folders = self.folders.iter().map(|folder| {
+            let shelf = Shelf::Folder(folder.clone());
+            (self.folder_name(folder), count(&shelf), shelf)
+        });
+        let shelves = std::iter::once(("All views".to_string(), self.entries.len(), Shelf::All))
+            .chain(folders)
+            .chain([(
+                "Included".to_string(),
+                count(&Shelf::Included),
+                Shelf::Included,
+            )])
+            .enumerate()
+            .map(|(i, (name, count, shelf))| self.shelf_entry(i, name, count, shelf, cx));
+        div()
+            .id("folders")
+            .v_flex()
+            .flex_none()
+            .w(px(204.))
+            .h_full()
+            .p(px(10.))
+            .gap(px(2.))
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .overflow_y_scroll()
+            .children(shelves)
+            .child(
+                div().h_flex().pt(px(6.)).child(
+                    Button::new("add-folder")
+                        .ghost()
+                        .small()
+                        .label("Add folder…")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
+                ),
+            )
+    }
+
+    fn shelf_entry(
+        &self,
+        i: usize,
+        name: String,
+        count: usize,
+        shelf: Shelf,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let chosen = shelf == self.shelf;
+        div()
+            .id(("folder", i))
+            .role(gpui_kit::Role::Tab)
+            .aria_label(name.clone())
+            .aria_selected(chosen)
+            .h_flex()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(theme.radius)
+            .tab_index(0)
+            .focus_visible(|this| this.bg(theme.list_hover))
+            .when(chosen, |this| this.bg(theme.list_active).font_semibold())
+            .when(!chosen, |this| this.hover(|this| this.bg(theme.list_hover)))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(muted(count.to_string(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.shelf = shelf.clone();
                 cx.notify();
+            }))
+            .test_support()
+    }
+
+    /// The badge that says what a check found.
+    fn checked(&self, entry: &Entry, cx: &Context<Self>) -> Div {
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        match self.checks.get(&entry.json) {
+            None => muted("Checking…", cx),
+            Some(problems) => {
+                let errors = problems.iter().filter(|p| p.error).count();
+                match (errors, problems.len() - errors) {
+                    (0, 0) if entry.view.is_ok() => badge("OK", Tone::Good, cx),
+                    (0, 0) => badge("Can't be used", Tone::Problem, cx),
+                    (0, warnings) => badge(count(warnings, "warning"), Tone::Warning, cx),
+                    (errors, _) => badge(count(errors, "error"), Tone::Problem, cx),
+                }
             }
         }
     }
 
-    fn list(
-        &self,
-        title: &'static str,
-        note: impl Into<SharedString>,
-        views: &[&View],
-        cx: &Context<Self>,
-    ) -> Div {
-        let rows = views.iter().map(|view| {
-            list_row(
-                &COLS,
-                [
-                    div()
-                        .font_semibold()
-                        .child(view.name.clone())
-                        .into_any_element(),
-                    view.title.clone().into_any_element(),
-                    view.resource.clone().into_any_element(),
-                    view.columns.to_string().into_any_element(),
-                ],
+    fn row(&self, i: usize, entry: &Entry, cx: &Context<Self>) -> AnyElement {
+        let (title, reads, columns) = match &entry.view {
+            Ok(view) => (
+                view.title.clone(),
+                view.resource.clone(),
+                view.columns.to_string(),
+            ),
+            Err(why) => (why.clone(), String::new(), String::new()),
+        };
+        let danger = cx.theme().danger;
+        let hover = cx.theme().list_hover;
+        let label = format!("Open {}", entry.name);
+        list_row(
+            &COLS,
+            [
+                div()
+                    .font_semibold()
+                    .truncate()
+                    .child(entry.name.clone())
+                    .into_any_element(),
+                div()
+                    .truncate()
+                    .when(entry.view.is_err(), |this| this.text_color(danger))
+                    .child(title)
+                    .into_any_element(),
+                div().truncate().child(reads).into_any_element(),
+                columns.into_any_element(),
+                div()
+                    .h_flex()
+                    .child(self.checked(entry, cx))
+                    .into_any_element(),
+            ],
+            cx,
+        )
+        .id(("view", i))
+        .role(gpui_kit::Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(move |this| this.bg(hover))
+        .focus_visible(move |this| this.bg(hover))
+        .on_click(cx.listener({
+            let (origin, json) = (entry.origin.clone(), entry.json.clone());
+            move |this, _, window, cx| this.open(origin.clone(), json.clone(), window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+    }
+
+    fn list_page(&self, cx: &Context<Self>) -> Div {
+        let wanted = self
+            .find
+            .as_ref()
+            .map(|find| find.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let found = |entry: &&Entry| {
+            let title = entry.view.as_ref().map(|v| (&v.title, &v.resource));
+            (self.shelf == Shelf::All || entry.shelf == self.shelf)
+                && (entry.name.to_lowercase().contains(&wanted)
+                    || title.is_ok_and(|(title, resource)| {
+                        title.to_lowercase().contains(&wanted)
+                            || resource.to_lowercase().contains(&wanted)
+                    }))
+        };
+        let rows: Vec<AnyElement> = self
+            .entries
+            .iter()
+            .filter(found)
+            .enumerate()
+            .map(|(i, entry)| self.row(i, entry, cx))
+            .collect();
+        let about = match &self.shelf {
+            Shelf::Folder(folder) => Some(self.about_folder(folder, cx)),
+            Shelf::Included => Some(div().child(muted(
+                "These come with the app. Open one to see it, or to edit a copy.",
                 cx,
-            )
+            ))),
+            Shelf::All => None,
+        };
+        let danger = cx.theme().danger;
+        let problems = self.problems.iter().map(|why| {
+            div()
+                .text_color(danger)
+                .child(SharedString::from(why.clone()))
         });
-        div()
-            .v_flex()
-            .gap(px(6.))
+        let list = if rows.is_empty() {
+            let why = match wanted.is_empty() {
+                true => "There are no views in this folder yet.",
+                false => "No view has that in its name, title or resource type.",
+            };
+            muted(why, cx)
+        } else {
+            card(cx)
+                .flex_none()
+                .child(list_head(&COLS, cx))
+                .children(rows)
+        };
+        page()
+            .child(
+                header("Views", "SQL-on-FHIR ViewDefinitions", cx)
+                    .children(
+                        self.find
+                            .as_ref()
+                            .map(|find| div().w(px(220.)).child(Input::new(find))),
+                    )
+                    .child(
+                        Button::new("new-view")
+                            .primary()
+                            .label("New view…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_new(window, cx)),
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .h_flex()
-                    .gap_2()
-                    .child(section(title))
-                    .child(muted(note, cx)),
+                    .items_start()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.shelves(cx))
+                    .child(
+                        body()
+                            .id("views")
+                            .h_full()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .children(self.message.line(cx))
+                            .children(problems)
+                            .children(about)
+                            .child(list),
+                    ),
             )
-            .child(card(cx).child(list_head(&COLS, cx)).children(rows))
     }
-}
 
-impl Render for ViewsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (own, starters): (Vec<&View>, Vec<&View>) =
-            self.library.views.iter().partition(|v| v.own);
-        let danger = cx.theme().danger;
-        let problems = self
-            .library
-            .problems
-            .iter()
-            .map(|why| SharedString::from(why.clone()))
-            .chain(self.problem.clone())
-            .map(|why| div().text_color(danger).child(why));
+    /// Where a folder is, and what can be done with it.
+    fn about_folder(&self, folder: &Path, cx: &Context<Self>) -> Div {
+        let shown = folder.to_path_buf();
+        let removed = folder.to_path_buf();
+        div()
+            .h_flex()
+            .gap(px(8.))
+            .child(muted(short(folder), cx).flex_1().min_w_0().truncate())
+            .child(
+                Button::new("open-folder")
+                    .small()
+                    .label("Show in Finder")
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_folder(&shown, cx))),
+            )
+            .when(folder != own_folder(&self.settings), |this| {
+                this.child(
+                    Button::new("remove-folder")
+                        .small()
+                        .label("Remove from list")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(|folders| folders.retain(|f| *f != removed));
+                            this.look(cx);
+                        })),
+                )
+            })
+    }
+
+    fn new_page(&self, new: &NewView, cx: &Context<Self>) -> Div {
+        let close = cx.listener(|this, _, _, cx| {
+            this.new = None;
+            cx.notify();
+        });
+        let back = Button::new("close-new-view")
+            .link()
+            .label("Views")
+            .accessibility_label("Back to views")
+            .on_click(close);
         page()
             .child(
-                header("Views", "SQL-on-FHIR ViewDefinitions", cx).child(
-                    Button::new("open-views")
-                        .label("Your views folder")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
+                header_under(back, "New view", "", cx).child(
+                    Button::new("create-view")
+                        .primary()
+                        .label("Create")
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                 ),
             )
             .child(
                 body()
-                    .id("views")
-                    .overflow_y_scroll()
-                    .children(problems)
-                    .when(!own.is_empty(), |this| {
-                        this.child(self.list("Yours", self.dir.display().to_string(), &own, cx))
+                    .max_w(px(520.))
+                    .child(labelled("Name", Input::new(&new.name)))
+                    .child(muted(
+                        "Letters, digits and _. It names the file and the table.",
+                        cx,
+                    ))
+                    .child(labelled("One row per", Input::new(&new.resource)))
+                    .child(muted(
+                        "A FHIR resource type, such as Patient or Observation.",
+                        cx,
+                    ))
+                    .when(self.folders.len() > 1, |this| {
+                        this.child(labelled(
+                            "Folder",
+                            div().h_flex().flex_wrap().gap(px(6.)).children(
+                                self.folders.iter().enumerate().map(|(i, folder)| {
+                                    let chosen = folder.clone();
+                                    Button::new(("new-in", i))
+                                        .small()
+                                        .label(self.folder_name(folder))
+                                        .toggled(*folder == new.folder)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(new) = &mut this.new {
+                                                new.folder = chosen.clone();
+                                            }
+                                            cx.notify();
+                                        }))
+                                }),
+                            ),
+                        ))
                     })
-                    .child(self.list("Included", "Come with the app", &starters, cx)),
+                    .children(new.message.line(cx)),
             )
+    }
+}
+
+/// The view that a new file starts with.
+fn first_text(name: &str, resource: &str) -> String {
+    let view = json!({
+        "resourceType": "ViewDefinition",
+        "name": name,
+        "status": "draft",
+        "resource": resource,
+        "select": [{"column": [
+            {"name": "id", "path": "getResourceKey()", "type": "string"}
+        ]}]
+    });
+    format!("{view:#}\n")
+}
+
+impl Render for ViewsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match (&self.editor, &self.new) {
+            (Some((editor, _)), _) => editor.clone().into_any_element(),
+            (None, Some(new)) => self.new_page(new, cx).into_any_element(),
+            (None, None) => self.list_page(cx).into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn views_are_listed_by_folder_and_new_ones_are_checked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let added = dir.path().join("team");
+        std::fs::create_dir(&added).unwrap();
+        std::fs::write(added.join("a.json"), first_text("Patients", "Patient")).unwrap();
+        std::fs::write(added.join("b.json"), r#"{"resourceType": "ViewDefinition""#).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, _| ViewsPage::new(dir.path()));
+        window
+            .update(cx, |page, window, cx| {
+                page.shown(window, cx);
+                assert_eq!(page.entries.len(), starters().len());
+                page.add(added.clone(), cx);
+                assert_eq!(page.shelf, Shelf::Folder(added.clone()));
+                let names: Vec<&str> = page.entries.iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names[..2], ["Patients", "b.json"]);
+                // The person's is listed in place of the included one.
+                assert_eq!(page.entries.len(), starters().len() + 1);
+
+                page.start_new(window, cx);
+                let fill = |page: &ViewsPage,
+                            name: &str,
+                            window: &mut Window,
+                            cx: &mut Context<ViewsPage>| {
+                    let new = page.new.as_ref().unwrap();
+                    for (field, value) in [(&new.name, name), (&new.resource, "Observation")] {
+                        let value = value.to_string();
+                        field.update(cx, |f, cx| f.set_value(value, window, cx));
+                    }
+                };
+                for (name, why) in [
+                    ("", "Enter a name"),
+                    ("a b", "only letters"),
+                    ("a", "already there"),
+                ] {
+                    fill(page, name, window, cx);
+                    page.create(window, cx);
+                    let problem = page.new.as_ref().unwrap().message.problem();
+                    assert!(problem.contains(why), "{problem}");
+                }
+                fill(page, "Pressures", window, cx);
+                page.create(window, cx);
+                assert!(page.new.is_none() && page.editor.is_some());
+                assert!(page.changed(cx));
+                assert!(!added.join("Pressures.json").exists());
+
+                page.change(|folders| folders.clear());
+                page.look(cx);
+                assert_eq!(page.shelf, Shelf::All);
+                assert!(added.join("a.json").exists());
+            })
+            .unwrap();
     }
 }
