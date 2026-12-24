@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use fhir_pipes_sof::{CompiledView, ViewDefinition, ViewResult, execute_views_parallel};
+use fhir_pipes_sof::{
+    ColumnInfo, CompiledView, ViewDefinition, ViewResult, execute_views_parallel,
+};
 use fhir_pipes_sof_lint::{Severity, validate_structure};
 use serde_json::Value;
 
@@ -239,6 +241,29 @@ impl<'a> ViewRows<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Each view's columns, in the order of the views, compiling those that
+    /// have not run yet.
+    pub fn columns(&mut self) -> Result<Vec<Vec<ColumnInfo>>> {
+        self.views
+            .iter()
+            .zip(&mut self.compiled)
+            .map(|((name, view), slot)| {
+                Ok(compiled(slot, view, name, self.position)?
+                    .columns()
+                    .to_vec())
+            })
+            .collect()
+    }
+
+    /// Take each view's rows since the last call, in the order of the views,
+    /// so that they are not kept.
+    pub fn take(&mut self) -> Vec<Vec<Vec<Value>>> {
+        self.results
+            .iter_mut()
+            .map(|r| r.take().map(|r| r.data).unwrap_or_default())
+            .collect()
     }
 
     /// Each view's rows, in the order of the views. A view that never ran

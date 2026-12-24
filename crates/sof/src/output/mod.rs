@@ -16,7 +16,7 @@ pub use ndjson::{JsonArrayWriter, NdjsonWriter};
 mod parquet_writer;
 
 #[cfg(feature = "parquet")]
-pub use parquet_writer::{ParquetWriter, TemporalEncoding};
+pub use parquet_writer::{ParquetFile, ParquetWriter, TemporalEncoding};
 
 use std::io::Write;
 
