@@ -462,13 +462,12 @@ fn metrics_has_the_spec_names() {
     let s = start_api(&config, &[]);
     let id = s.start_run(r#"{"only": ["views"]}"#);
     s.finished(&id);
-    // The run is cleared a moment after its record says it has ended.
-    let started = Instant::now();
+    // The record says the run ended a moment before the metrics do.
+    let deadline = Instant::now() + Duration::from_secs(10);
     let text = loop {
         let (status, text) = s.get("/metrics");
         assert_eq!(status, 200);
-        if text.contains("fhir_pipes_run_running 0") || started.elapsed() > Duration::from_secs(10)
-        {
+        if text.contains("fhir_pipes_run_running 0") || Instant::now() > deadline {
             break text;
         }
         std::thread::sleep(Duration::from_millis(20));

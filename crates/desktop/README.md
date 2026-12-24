@@ -1,11 +1,17 @@
 # fhir-pipes-desktop
 
-A window for `fhir-pipes export`: a saved server, resource types, output folder,
-Start, Stop, and the output as it arrives. It is a prototype and is not released.
+A window for `fhir-pipes`. It downloads FHIR resources from a saved server, keeps
+exports as jobs to run again, and makes tables from what was downloaded. It is a
+prototype and is not released.
 
 It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
+
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
+External sources. Views lists the ViewDefinitions that tables are made from.
+External sources only says what the command line can do for now. The app is light or
+dark as macOS is.
 
 ## Saved servers
 
@@ -24,8 +30,62 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
   path is saved.
 - An export gets the credentials in its environment, not in its arguments. The
   `FHIR_PIPES_*` credentials the app was started with are not passed on.
-- "Test connection" runs `fhir-pipes check`, so `fhir-pipes` must have that
-  command.
+- "Test connection" runs `fhir-pipes check`.
+
+## Resource types
+
+Types can be typed, or chosen from the server's own list with "Choose…" next to
+them. The list is `fhir-pipes check --list-types --json`, so `fhir-pipes` must be
+new enough to have those options. It appears at once, and the counts fill in as
+the server answers. Types with no resources are hidden until "Show the empty
+types" is on.
+
+## Jobs
+
+"Save as job…" keeps the server, types, output folder and "Only what changed"
+under a name. Saving again under the same name updates the job. The Jobs page runs
+jobs, and lists the last 200 exports with how each ended and how many resources
+its files had.
+
+Jobs are in `jobs.json` and past exports in `history.json`, next to
+`servers.json`. They hold no secrets and no resources. A job is run only when its
+button is clicked; there is no schedule.
+
+## Tables
+
+The Tables page makes one CSV or Parquet file per table from the NDJSON files of an
+export, with `fhir-pipes views run`. Parquet files have date and timestamp columns.
+Tables are moved into the output folder when all are complete, so stopping leaves
+the earlier ones. "Preview" runs one table on the first 100 resources.
+
+Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
+Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
+views folder" on the Views page opens it. One with the name of the app's own takes its place.
+
+## Warehouses
+
+A warehouse is a folder of Parquet tables that is kept up to date from a saved server,
+or from NDJSON and Bundle files. "Refresh" runs `fhir-pipes refresh`: it gets what
+changed since the last one and updates the tables. "Download all again" starts over.
+The tables can also be loaded into PostgreSQL; each refresh then replaces the tables
+of the same names in the schema.
+
+- The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
+  each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
+- The list is in `warehouses.json`, next to `servers.json`. The PostgreSQL connection
+  string is in the Keychain. Removing a warehouse leaves its folder and its database
+  tables.
+- A refresh runs only when its button is clicked; there is no schedule.
+
+## Look and layout
+
+- `theme.json` has the light and dark themes: colours, type sizes and corners. Every
+  component takes them, so pages use the theme's colours and name none of their own.
+- `src/ui.rs` has what pages are built from: `page`, `header`, `header_under` for a page
+  inside another, `body`, `section`, `card`, `list_head` and `list_row`, `badge`, `muted`,
+  `labelled` and `Message`.
+- `src/shell.rs` has the sidebar. A new page is an entity of its own, with an entry in
+  `Place`.
 
 ## Building
 

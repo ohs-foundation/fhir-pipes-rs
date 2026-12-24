@@ -13,6 +13,10 @@ async-channel = "2"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+jiff = { version = "1", features = ["serde"] }
+csv = "1"
+tempfile = "3"
+toml = "1"
 
 [features]
 # Lets a script click, type and take screenshots in a debug build's window
@@ -21,7 +25,6 @@ driver = ["gpui-kit/driver"]
 
 [dev-dependencies]
 gpui-kit = { version = "1", features = ["test-support"] }
-tempfile = "3"
 
 # A workspace of its own: GPUI's dependencies stay out of the Cargo.lock that
 # fhir-pipes is built, tested and audited from.

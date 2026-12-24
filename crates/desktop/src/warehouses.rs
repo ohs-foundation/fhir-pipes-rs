@@ -1,0 +1,608 @@
+// ABOUTME: Saved warehouses: a folder of Parquet tables that `fhir-pipes refresh` keeps up to date.
+// ABOUTME: Each run writes the folder's fhir-pipes.toml, which also works without this app.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::process::Call;
+use crate::servers::{Server, SignIn};
+use crate::settings;
+use crate::views::View;
+
+const CONFIG: &str = "fhir-pipes.toml";
+/// The folder the views are copied to; `views` is the one refresh writes.
+const DEFINITIONS: &str = "view-definitions";
+/// The first line of a config this app wrote, and may replace.
+const MARKER: &str = "# Written by the FHIR Pipes app, which replaces this file on each refresh.";
+const DATABASE_ENV: &str = "FHIR_PIPES_DATABASE_URL";
+
+/// Where a warehouse's resources come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    /// The id of a saved server, which may since have been removed.
+    Server(String),
+    /// NDJSON, Bundle and JSON files, or folders of them.
+    Files(Vec<PathBuf>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warehouse {
+    pub id: String,
+    pub name: String,
+    pub source: Source,
+    pub folder: PathBuf,
+    /// The names of the views its tables are made with.
+    pub views: Vec<String>,
+    /// Also make the Location table, with its hierarchy.
+    #[serde(default)]
+    pub locations: bool,
+    /// The PostgreSQL schema the tables are loaded into, if they are. The
+    /// connection string is in the Keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+}
+
+impl Warehouse {
+    /// The address its connection string has in the Keychain.
+    pub fn keychain_url(&self) -> String {
+        format!("fhir-pipes-desktop://warehouse-{}", self.id)
+    }
+
+    /// The warehouse with surrounding spaces removed, or what is wrong with it.
+    pub fn checked(mut self) -> Result<Warehouse, String> {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            return Err("Enter a name.".into());
+        }
+        if self.folder.as_os_str().is_empty() {
+            return Err("Choose a folder for the tables.".into());
+        }
+        // The config names it as `.`, and the files relative to it.
+        if !self.folder.is_absolute() {
+            return Err("The folder must be a full path, such as /Users/me/warehouse.".into());
+        }
+        if let Source::Files(files) = &self.source {
+            if files.is_empty() {
+                return Err("Choose the files to read.".into());
+            }
+            if files.iter().any(|f| self.folder.starts_with(f)) {
+                return Err("The tables cannot go inside the folder that is read.".into());
+            }
+        }
+        if self.views.is_empty() && !self.locations {
+            return Err("Choose at least one table.".into());
+        }
+        if let Some(schema) = &mut self.schema {
+            *schema = schema.trim().to_string();
+            if schema.is_empty() {
+                return Err("Enter the database schema, such as public.".into());
+            }
+        }
+        Ok(self)
+    }
+
+    /// The steps of `refresh` it runs, with the ones that follow from them.
+    fn steps(&self) -> &'static str {
+        match (self.views.is_empty(), self.locations) {
+            (false, true) => "locations,views",
+            (true, _) => "locations",
+            (false, false) => "views",
+        }
+    }
+
+    /// Writes the config and the views into the folder. `server` is the one
+    /// `source` names, and `views` are the ones `self.views` names.
+    pub fn prepare(&self, server: Option<&Server>, views: &[&View]) -> Result<(), String> {
+        let config = self.folder.join(CONFIG);
+        let failed =
+            |path: &Path, e: std::io::Error| format!("Could not write {}: {e}", path.display());
+        match std::fs::read_to_string(&config) {
+            Ok(text) if !text.starts_with(MARKER) => {
+                return Err(format!(
+                    "{} was not written by this app. Choose another folder.",
+                    config.display()
+                ));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not read {}: {e}", config.display()));
+            }
+            _ => {}
+        }
+        let text = self.config(server)?;
+        settings::make_private_dir(&self.folder).map_err(|e| failed(&self.folder, e))?;
+        // First, so that the folder is known to be the app's if this stops.
+        settings::write_text(&config, &text)?;
+        let definitions = self.folder.join(DEFINITIONS);
+        settings::make_private_dir(&definitions).map_err(|e| failed(&definitions, e))?;
+        let entries = std::fs::read_dir(&definitions).map_err(|e| failed(&definitions, e))?;
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.extension().is_some_and(|e| e == "json") {
+                std::fs::remove_file(&path).map_err(|e| failed(&path, e))?;
+            }
+        }
+        for view in views {
+            let path = definitions.join(format!("{}.json", view.name));
+            settings::write_text(&path, &view.json)?;
+        }
+        Ok(())
+    }
+
+    fn config(&self, server: Option<&Server>) -> Result<String, String> {
+        let mut variables = Vec::new();
+        let mut config = Config {
+            data: ".",
+            views: (!self.views.is_empty()).then_some(DEFINITIONS),
+            source: None,
+            server: None,
+            partition: PartitionSection {
+                column: "partition_key",
+            },
+            // It names no program, so the tables can be queried with any DuckDB.
+            catalog: CatalogSection {},
+            database: None,
+        };
+        match &self.source {
+            Source::Files(files) => config.source = Some(SourceSection { files }),
+            Source::Server(_) => {
+                let server = server.ok_or("Its server was removed. Choose another.")?;
+                // The rest of its sign-in is not a config setting.
+                variables.extend(server.env(None).into_iter().map(|(name, _)| name).filter(
+                    |name| {
+                        matches!(
+                            *name,
+                            "FHIR_PIPES_TOKEN"
+                                | "FHIR_PIPES_PASSWORD"
+                                | "FHIR_PIPES_CLIENT_ID"
+                                | "FHIR_PIPES_CLIENT_SECRET"
+                                | "GOOGLE_APPLICATION_CREDENTIALS"
+                        )
+                    },
+                ));
+                config.server = Some(ServerSection::of(server));
+            }
+        }
+        if let Some(schema) = &self.schema {
+            variables.push(DATABASE_ENV);
+            config.database = Some(DatabaseSection {
+                url_env: DATABASE_ENV,
+                schema,
+            });
+        }
+        let mut text = format!(
+            "{MARKER}\n# To refresh from a terminal or on a server, copy this file and {DEFINITIONS}/, then run:\n\
+             #   fhir-pipes refresh --config {CONFIG} --only {}\n",
+            self.steps()
+        );
+        if !variables.is_empty() {
+            text += &format!("# It needs these variables: {}\n", variables.join(", "));
+        }
+        text.push('\n');
+        text += &toml::to_string(&config).map_err(|e| e.to_string())?;
+        Ok(text)
+    }
+
+    /// The refresh, once `prepare` has written its files. `full` downloads
+    /// every resource again instead of what changed.
+    pub fn call(
+        &self,
+        server: Option<(&Server, Option<&str>)>,
+        database: Option<&str>,
+        full: bool,
+    ) -> Call {
+        let mut args: Vec<OsString> = vec![
+            "refresh".into(),
+            "--config".into(),
+            self.folder.join(CONFIG).into(),
+            "--only".into(),
+            self.steps().into(),
+        ];
+        if full {
+            args.push("--full".into());
+        }
+        let mut env = server.map_or_else(Vec::new, |(server, secret)| server.env(secret));
+        if let (Some(url), Some(_)) = (database, &self.schema) {
+            env.push((DATABASE_ENV, url.to_string()));
+        }
+        Call::new(args, env)
+    }
+
+    /// What the folder's tables hold, once a refresh has finished.
+    pub fn contents(&self) -> Option<Contents> {
+        let manifest = std::fs::read(self.folder.join("manifest.json")).ok()?;
+        let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
+        Some(Contents {
+            refreshed_at: manifest.refreshed_at,
+            rows: manifest
+                .tables
+                .into_iter()
+                .map(|(name, table)| (name, table.rows))
+                .collect(),
+        })
+    }
+
+    /// Why the last refresh failed, as it recorded it.
+    pub fn last_error(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct LastRun {
+            error: Option<String>,
+        }
+        let run = std::fs::read(self.folder.join("last-run.json")).ok()?;
+        serde_json::from_slice::<LastRun>(&run).ok()?.error
+    }
+}
+
+/// The tables of a warehouse and how many rows each has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contents {
+    pub refreshed_at: Timestamp,
+    pub rows: BTreeMap<String, u64>,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    refreshed_at: Timestamp,
+    tables: BTreeMap<String, TableRows>,
+}
+
+#[derive(Deserialize)]
+struct TableRows {
+    rows: u64,
+}
+
+#[derive(Serialize)]
+struct Config<'a> {
+    data: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    views: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<SourceSection<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<ServerSection<'a>>,
+    partition: PartitionSection<'a>,
+    catalog: CatalogSection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database: Option<DatabaseSection<'a>>,
+}
+
+#[derive(Serialize)]
+struct SourceSection<'a> {
+    files: &'a [PathBuf],
+}
+
+/// Every table has this column. The default, `country`, is a column of its
+/// own in a view of locations, which refresh refuses.
+#[derive(Serialize)]
+struct PartitionSection<'a> {
+    column: &'a str,
+}
+
+#[derive(Serialize)]
+struct CatalogSection {}
+
+#[derive(Serialize)]
+struct DatabaseSection<'a> {
+    url_env: &'a str,
+    schema: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+struct ServerSection<'a> {
+    base: &'a str,
+    /// The folder in raw/ of its downloads. Not the server's own name, which
+    /// can be changed: everything would be downloaded again.
+    name: &'a str,
+    kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_auth: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    scope: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    client_key_id: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    google_auth: bool,
+}
+
+impl<'a> ServerSection<'a> {
+    fn of(server: &'a Server) -> Self {
+        let signs = |s: SignIn| server.sign_in == s;
+        ServerSection {
+            base: &server.url,
+            name: "server",
+            kind: server.kind.flag(),
+            username: signs(SignIn::Password).then_some(&server.account),
+            token_url: (signs(SignIn::ClientSecret) || signs(SignIn::ClientKey))
+                .then(|| server.token_endpoint()),
+            token_auth: server.token_basic.then_some("basic"),
+            scope: &server.scope,
+            client_key: signs(SignIn::ClientKey).then_some(&server.key_file),
+            client_key_id: &server.key_id,
+            google_auth: signs(SignIn::Google),
+        }
+    }
+}
+
+/// The saved warehouses, in the order they were added, and their file.
+#[derive(Debug, Clone)]
+pub struct Warehouses {
+    path: PathBuf,
+    pub warehouses: Vec<Warehouse>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct WarehousesFile {
+    warehouses: Vec<Warehouse>,
+}
+
+impl Warehouses {
+    /// Reads `warehouses.json` in `dir`; without one there are none yet.
+    pub fn read(dir: &Path) -> Result<Warehouses, String> {
+        let path = dir.join("warehouses.json");
+        let WarehousesFile { warehouses } = settings::read(&path)?;
+        Ok(Warehouses { path, warehouses })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Warehouse> {
+        self.warehouses.iter().find(|w| w.id == id)
+    }
+
+    /// Adds `warehouse`, or puts it in place of the one with its id. When the
+    /// file cannot be written nothing changes.
+    pub fn save(&mut self, warehouse: Warehouse) -> Result<(), String> {
+        let others = || self.warehouses.iter().filter(|w| w.id != warehouse.id);
+        if others().any(|w| w.name.eq_ignore_ascii_case(&warehouse.name)) {
+            return Err(format!("There is already a warehouse {}.", warehouse.name));
+        }
+        if let Some(other) = others().find(|w| w.folder == warehouse.folder) {
+            return Err(format!("{} already uses that folder.", other.name));
+        }
+        let mut warehouses = self.warehouses.clone();
+        match warehouses.iter_mut().find(|w| w.id == warehouse.id) {
+            Some(saved) => *saved = warehouse,
+            None => warehouses.push(warehouse),
+        }
+        self.replace(warehouses)
+    }
+
+    /// Forgets the warehouse; its folder is left as it is.
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        let mut warehouses = self.warehouses.clone();
+        warehouses.retain(|w| w.id != id);
+        self.replace(warehouses)
+    }
+
+    fn replace(&mut self, warehouses: Vec<Warehouse>) -> Result<(), String> {
+        let file = WarehousesFile { warehouses };
+        settings::write(&self.path, &file)?;
+        self.warehouses = file.warehouses;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::Outcome;
+    use crate::process::tests::{collect, script};
+    use crate::servers::Kind;
+    use crate::views::Library;
+
+    fn warehouse(folder: &Path) -> Warehouse {
+        Warehouse {
+            id: "w1".into(),
+            name: "Clinic".into(),
+            source: Source::Server("s1".into()),
+            folder: folder.to_path_buf(),
+            views: vec!["Patients".into()],
+            locations: false,
+            schema: Some("fhir".into()),
+        }
+    }
+
+    fn server() -> Server {
+        Server {
+            url: "https://api.medplum.com/fhir/R4".into(),
+            kind: Kind::Medplum,
+            sign_in: SignIn::ClientSecret,
+            account: "client-1".into(),
+            ..Server::default()
+        }
+    }
+
+    #[test]
+    fn the_folder_gets_a_config_without_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::read(&dir.path().join("none"));
+        let views: Vec<&View> = library.views.iter().take(1).collect();
+        let w = warehouse(&dir.path().join("w"));
+        w.prepare(Some(&server()), &views).unwrap();
+        let text = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
+        assert!(text.contains("# It needs these variables: FHIR_PIPES_CLIENT_ID, FHIR_PIPES_CLIENT_SECRET, FHIR_PIPES_DATABASE_URL\n"), "{text}");
+        assert!(text.contains("https://api.medplum.com/oauth2/token"));
+        let config: toml::Table = text.parse().unwrap();
+        assert_eq!(config["data"].as_str(), Some("."));
+        assert_eq!(config["server"]["kind"].as_str(), Some("medplum"));
+        assert_eq!(config["database"]["schema"].as_str(), Some("fhir"));
+        assert!(w.folder.join("view-definitions/Patients.json").is_file());
+
+        // A view no longer chosen is removed, and the config replaced.
+        w.prepare(Some(&server()), &[]).unwrap();
+        assert!(!w.folder.join("view-definitions/Patients.json").exists());
+        assert!(w.prepare(None, &[]).unwrap_err().contains("removed"));
+    }
+
+    #[test]
+    fn a_config_from_elsewhere_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG), "data = \".\"\n").unwrap();
+        let err = warehouse(dir.path()).prepare(Some(&server()), &[]);
+        assert!(err.unwrap_err().contains("not written by this app"));
+        assert!(!dir.path().join(DEFINITIONS).exists());
+    }
+
+    #[test]
+    fn the_refresh_gets_the_secrets_in_its_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            r#"echo "$*"; echo "$FHIR_PIPES_CLIENT_SECRET $FHIR_PIPES_DATABASE_URL""#,
+        );
+        let w = Warehouse {
+            locations: true,
+            ..warehouse(Path::new("/data/w"))
+        };
+        let call = w.call(
+            Some((&server(), Some("s3cret"))),
+            Some("postgres://db"),
+            true,
+        );
+        let (_run, events) = call.start(&program).unwrap();
+        let (lines, outcome) = collect(&events);
+        assert_eq!(outcome, Outcome::Succeeded);
+        assert_eq!(
+            lines,
+            [
+                "refresh --config /data/w/fhir-pipes.toml --only locations,views --full",
+                "s3cret postgres://db"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_wrong_is_named() {
+        let w = warehouse(Path::new("/data/w"));
+        let wrong = |w: Warehouse| w.checked().unwrap_err();
+        assert!(
+            wrong(Warehouse {
+                views: vec![],
+                ..w.clone()
+            })
+            .contains("one table")
+        );
+        assert!(
+            wrong(Warehouse {
+                folder: "w".into(),
+                ..w.clone()
+            })
+            .contains("full path")
+        );
+        assert!(
+            wrong(Warehouse {
+                schema: Some(" ".into()),
+                ..w.clone()
+            })
+            .contains("schema")
+        );
+        let files = |f: &str| Source::Files(vec![f.into()]);
+        assert!(
+            wrong(Warehouse {
+                source: files("/data"),
+                ..w.clone()
+            })
+            .contains("inside")
+        );
+        assert!(
+            Warehouse {
+                source: files("/in"),
+                ..w
+            }
+            .checked()
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn names_and_folders_are_used_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut all = Warehouses::read(dir.path()).unwrap();
+        let first = warehouse(Path::new("/data/w"));
+        all.save(first.clone()).unwrap();
+        let second = |name: &str, folder: &str| Warehouse {
+            id: "w2".into(),
+            name: name.into(),
+            folder: folder.into(),
+            ..first.clone()
+        };
+        assert!(all.save(second("clinic", "/data/x")).is_err());
+        assert!(all.save(second("Other", "/data/w")).is_err());
+        all.save(second("Other", "/data/x")).unwrap();
+        all.remove("w1").unwrap();
+        let read = Warehouses::read(dir.path()).unwrap();
+        assert_eq!(read.warehouses, [second("Other", "/data/x")]);
+    }
+
+    #[test]
+    fn the_manifest_gives_the_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = warehouse(dir.path());
+        assert_eq!(w.contents(), None);
+        let manifest = r#"{"refreshed_at": "2026-12-24T10:00:00+00:00", "server": null,
+            "tables": {"patients": {"rows": 12}}}"#;
+        std::fs::write(dir.path().join("manifest.json"), manifest).unwrap();
+        let contents = w.contents().unwrap();
+        assert_eq!(
+            contents.rows,
+            BTreeMap::from([("patients".to_string(), 12)])
+        );
+    }
+
+    /// Runs the real program, when `$FHIR_PIPES_BIN` names one.
+    #[test]
+    fn a_refresh_from_files_makes_the_tables() {
+        let Some(program) = std::env::var_os("FHIR_PIPES_BIN") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.ndjson");
+        let resources = r#"{"resourceType":"Patient","id":"p1"}
+            {"resourceType":"Location","id":"l1","name":"Clinic","position":{"longitude":32.5,"latitude":0.3}}"#;
+        std::fs::write(&input, resources).unwrap();
+        let library = Library::read(&dir.path().join("none"));
+        let views: Vec<&View> = library.views.iter().collect();
+        let w = Warehouse {
+            source: Source::Files(vec![input]),
+            views: views.iter().map(|v| v.name.clone()).collect(),
+            schema: None,
+            locations: true,
+            ..warehouse(&dir.path().join("w"))
+        };
+        w.prepare(None, &views).unwrap();
+        let (_run, events) = w
+            .call(None, None, false)
+            .start(Path::new(&program))
+            .unwrap();
+        let (lines, outcome) = collect(&events);
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        let rows = w.contents().unwrap().rows;
+        assert_eq!((rows["patients"], rows["locations"]), (1, 1), "{rows:?}");
+        assert!(w.folder.join("catalog.sql").is_file());
+
+        // A failed run says why.
+        let gone = Warehouse {
+            source: Source::Files(vec![dir.path().join("gone")]),
+            ..w
+        };
+        gone.prepare(None, &views).unwrap();
+        let (_run, events) = gone
+            .call(None, None, false)
+            .start(Path::new(&program))
+            .unwrap();
+        let (lines, outcome) = collect(&events);
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(
+            gone.last_error().unwrap().contains("not found"),
+            "{lines:#?}"
+        );
+    }
+}

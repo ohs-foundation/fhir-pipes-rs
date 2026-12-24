@@ -53,6 +53,12 @@ reached, or refuses the credentials or the type:
 fhir-pipes check --server https://fhir.example.org/fhir --type Patient --type Encounter
 ```
 
+With `--list-types` it lists the resource types the server says can be
+searched, with how many resources of each it has. A type the server gives no
+count for says `no count`. `--json` writes the list as JSON, one object per
+line: first the server and all its types, then each type with its count
+(`null` for none) as it arrives.
+
 `--server-kind` (in `refresh` also `FHIR_PIPES_SERVER_KIND` or `server.kind`)
 adds the search parameters some servers need:
 

@@ -81,16 +81,19 @@ pub(super) fn defined_variables(path: &str) -> Option<Vec<String>> {
 /// (comments, a delimited name). `None` when the path does not parse.
 pub fn calls_any(path: &str, names: &[&str]) -> Option<bool> {
     let ast = octofhir_fhirpath::parse_ast(path).ok()?;
-    let mut found = false;
-    visit(&ast, &mut |node| {
-        let name = match node {
-            ExpressionNode::MethodCall(m) => &m.method,
-            ExpressionNode::FunctionCall(f) => &f.name,
-            _ => return,
-        };
-        found |= names.contains(&name.as_str());
+    let called = called_functions(&ast);
+    Some(called.iter().any(|name| names.contains(&name.as_str())))
+}
+
+/// The names of the functions a parsed path calls, as functions or methods.
+pub(super) fn called_functions(ast: &ExpressionNode) -> Vec<String> {
+    let mut called = Vec::new();
+    visit(ast, &mut |node| match node {
+        ExpressionNode::MethodCall(m) => called.push(m.method.clone()),
+        ExpressionNode::FunctionCall(f) => called.push(f.name.clone()),
+        _ => {}
     });
-    Some(found)
+    called
 }
 
 /// Call `f` on `node` and every node below it.

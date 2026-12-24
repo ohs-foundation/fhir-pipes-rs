@@ -1,0 +1,91 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Encounters",
+  "title": "Encounters",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Encounter",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "class_code",
+          "path": "class.code",
+          "type": "code"
+        },
+        {
+          "name": "type",
+          "path": "type.first().text",
+          "type": "string"
+        },
+        {
+          "name": "type_code",
+          "path": "type.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "type_system",
+          "path": "type.first().coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "type_display",
+          "path": "type.first().coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "started_at",
+          "path": "period.start",
+          "type": "dateTime"
+        },
+        {
+          "name": "ended_at",
+          "path": "period.end",
+          "type": "dateTime"
+        },
+        {
+          "name": "reason",
+          "path": "reasonCode.first().text",
+          "type": "string"
+        },
+        {
+          "name": "reason_code",
+          "path": "reasonCode.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "reason_system",
+          "path": "reasonCode.first().coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "reason_display",
+          "path": "reasonCode.first().coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "organization_id",
+          "path": "serviceProvider.getReferenceKey(Organization)",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

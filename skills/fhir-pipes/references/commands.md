@@ -74,7 +74,8 @@ All `views` subcommands work offline on files, except `run --db`.
   the SELECT for a view (PostgreSQL by default), or `--ddl` for a CREATE TABLE.
 - `views validate VIEW [--json|--sarif]`: structure checks; exit 1 on an error.
 - `views lint VIEW [--shareable] [--allow-fn NAME] [--package hl7.fhir.r4.core [--version V]] [--json|--sarif]`:
-  FHIRPath checks; exit 1 on an error.
+  FHIRPath checks; exit 1 on an error. JSON findings have `code`, `severity`,
+  `message`, the `pointer` of the value, and its `line` and `column`.
 - `views test MANIFEST`: SQL-on-FHIR test-case files (a file or directory);
   exit 1 on any failure.
 

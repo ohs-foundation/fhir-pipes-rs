@@ -25,6 +25,18 @@ A type that takes a while prints how many resources have arrived, at most every 
 
 On Unix, SIGTERM or Ctrl-C stops a run once the requests in progress have ended. It removes its partial files, prints `stopped by signal` and exits 1. Types completed before the stop stay updated. A second signal exits at once and can leave partial files (`.<TYPE>…`) in `OUT`; they can hold patient data.
 
+## From files
+
+`split` writes the same files as `export`, from resources you already have. `views run`, `sync` and the desktop app read them unchanged.
+
+```sh
+fhir-pipes split --input synthea/fhir --input "more/*.ndjson" --out raw/
+```
+
+- `--input` is an NDJSON file, a Bundle, a JSON resource or array, a directory of such files, or a glob pattern; repeat it for several. `.gz` is read as gzip.
+- A Bundle is replaced by its entries. A resource found twice (same type and id) is kept once: the one with the later `meta.lastUpdated`, else the one read last.
+- `OUT/.split-state.json` records what was written. A later split into the same directory replaces those files and removes the types that are gone. A directory with an export or with other NDJSON files is refused.
+
 ## Incremental downloads
 
 `OUT/.export-state.json` records the greatest `meta.lastUpdated` downloaded for each type. With `--incremental`, a type that has one is searched with `_lastUpdated=ge<that time>` and merged into its file by id. A `_lastUpdated` search cannot see deleted resources, so after the merge the server's count is compared with the file's, and a type whose counts differ is downloaded in full. `refresh` exports this way unless given `--full`. The saved time is the greatest `meta.lastUpdated`, capped at five minutes before the server's clock when the search began (when the response has a usable HTTP `Date`), so a resource updated during a run is fetched by the next one.

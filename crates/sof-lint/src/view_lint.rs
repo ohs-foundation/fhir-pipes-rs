@@ -18,6 +18,7 @@ use crate::provider::FhirSchemaProvider;
 /// is kept available but is not part of the default lint flow.
 pub fn lint(view: &ViewDefinition, provider: &FhirSchemaProvider) -> Vec<Finding> {
     let mut findings = crate::structure::validate_structure(view);
+    findings.extend(crate::paths::lint_paths(view));
     findings.extend(lint_view(view, provider));
     findings
 }
@@ -56,6 +57,9 @@ pub fn lint_sql(sql: &str, provider: &FhirSchemaProvider) -> Vec<Finding> {
                     _ => Severity::Warning,
                 },
                 location: None,
+                pointer: None,
+                span: None,
+                replacement: None,
                 help_url,
             }
         })

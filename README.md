@@ -144,6 +144,7 @@ Run `fhir-pipes <command> --help` for every option.
 | `serve` | Run refreshes over HTTP or on a schedule; notify destinations; run approved SQLQuery Libraries (Unix only) | [serve.md](docs/serve.md) |
 | `views run`, `sql`, `validate`, `lint`, `test` | Run ViewDefinitions over local files or PostgreSQL, generate SQL, check them | [views.md](docs/views.md) |
 | `export` | Download resources as NDJSON by search, Bulk Data `$export` or from a HAPI database | [export.md](docs/export.md) |
+| `split` | Turn NDJSON, Bundle and JSON files into one NDJSON file per type | [export.md](docs/export.md#from-files) |
 | `sync` | Copy what `export` downloaded to a second FHIR server | [sync.md](docs/sync.md) |
 | `extract`, `transform locations`, `run`, `inspect` | Snapshot Locations and Organizations; turn them into GeoParquet | [locations.md](docs/locations.md) |
 | `diff`, `load` | Edited GeoJSON or GeoParquet to changed resources; send NDJSON to a server with version checks | [locations.md](docs/locations.md), [qgis.md](docs/qgis.md) |

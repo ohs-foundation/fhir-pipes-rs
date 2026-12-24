@@ -4,17 +4,17 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
+    App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, px,
 };
 
-use crate::export::{self, Event, Outcome, Run};
+use crate::export;
+use crate::process::{self, Event, Outcome, Run};
 use crate::servers::{Kind, Server, SignIn, Store, new_id};
-use crate::window::labelled;
+use crate::ui::{Message, body, choose_path, follow, header, labelled, output_lines, page};
 
 type Choice = SelectState<Vec<&'static str>>;
 
@@ -24,13 +24,6 @@ pub enum Done {
     Saved(Store, String),
     Removed(Store),
     Cancelled,
-}
-
-enum Message {
-    None,
-    Info(SharedString),
-    Good(SharedString),
-    Problem(SharedString),
 }
 
 pub struct ServerForm {
@@ -268,74 +261,39 @@ impl ServerForm {
         self.lines.clear();
         self.message = Message::Info("Testing the connection…".into());
         cx.notify();
-        let saved = (secret.is_none() && server.sign_in.has_secret())
-            .then(|| cx.read_credentials(&server.keychain_url()));
+        let secret = match secret {
+            Some(typed) => Task::ready(Ok(Some(typed))),
+            None => saved_secret(&server, cx),
+        };
         cx.spawn(async move |this, cx| {
-            let secret = match saved {
-                Some(read) => secret_of(read.await),
-                None => Ok(secret),
-            };
-            let started = this.update(cx, |this, cx| {
-                let started = secret.and_then(|secret| {
-                    let program = export::program();
-                    export::check(&server, secret.as_deref())
-                        .start(&program)
-                        .map_err(|e| format!("Could not run {}: {e}", program.display()))
-                });
+            let secret = secret.await;
+            let _ = this.update(cx, |this, cx| {
+                let started = secret
+                    .and_then(|secret| process::start(&export::check(&server, secret.as_deref())));
                 match started {
                     Ok((run, events)) => {
                         this.test = Some(run);
-                        Some(events)
+                        follow(events, cx, |this, event, _| this.on_event(event));
                     }
-                    Err(why) => {
-                        this.problem(why, cx);
-                        None
-                    }
+                    Err(why) => this.problem(why, cx),
                 }
             });
-            let Ok(Some(events)) = started else { return };
-            while let Ok(event) = events.recv().await {
-                let updated = this.update(cx, |this, cx| {
-                    match event {
-                        Event::Line(line) => this.lines.push(line.into()),
-                        Event::Ended(outcome) => {
-                            this.busy = false;
-                            this.test = None;
-                            this.message = match outcome {
-                                Outcome::Succeeded => Message::Good("The connection works.".into()),
-                                _ => Message::Problem("The connection does not work.".into()),
-                            };
-                        }
-                    }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
         })
         .detach();
     }
 
-    fn choose_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(path) = paths.first()
-            {
-                let path = path.display().to_string();
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.key_file
-                        .update(cx, |field, cx| field.set_value(path, window, cx));
-                });
+    fn on_event(&mut self, event: Event) {
+        match event {
+            Event::Out(line) | Event::Err(line) => self.lines.push(line.into()),
+            Event::Ended(outcome) => {
+                self.busy = false;
+                self.test = None;
+                self.message = match outcome {
+                    Outcome::Succeeded => Message::Good("The connection works.".into()),
+                    _ => Message::Problem("The connection does not work.".into()),
+                };
             }
-        })
-        .detach();
+        }
     }
 
     fn key_file_field(&self, label: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -349,30 +307,18 @@ impl ServerForm {
                     Button::new("choose-key")
                         .label("Choose…")
                         .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.choose_key(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            choose_path(&this.key_file, false, window, cx)
+                        })),
                 ),
         )
-    }
-
-    fn message_line(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (color, text) = match &self.message {
-            Message::None => (theme.foreground, SharedString::default()),
-            Message::Info(text) => (theme.foreground, text.clone()),
-            Message::Good(text) => (theme.success, text.clone()),
-            Message::Problem(text) => (theme.danger, text.clone()),
-        };
-        div().text_color(color).child(text)
     }
 }
 
 #[cfg(test)]
 impl ServerForm {
     pub fn problem_shown(&self) -> &str {
-        match &self.message {
-            Message::Problem(why) => why,
-            _ => "",
-        }
+        self.message.problem()
     }
 
     /// Enters a server that signs in with a token.
@@ -395,8 +341,18 @@ impl ServerForm {
     }
 }
 
+/// The secret of `server` in the Keychain, or `None` if it signs in without
+/// one. macOS may ask the person for permission.
+pub fn saved_secret(server: &Server, cx: &App) -> Task<Result<Option<String>, String>> {
+    if !server.sign_in.has_secret() {
+        return Task::ready(Ok(None));
+    }
+    let read = cx.read_credentials(&server.keychain_url());
+    cx.spawn(async move |_| secret_of(read.await))
+}
+
 /// The secret a Keychain read found.
-pub fn secret_of(
+fn secret_of(
     read: Result<Option<(String, Vec<u8>)>, impl std::fmt::Display>,
 ) -> Result<Option<String>, String> {
     match read {
@@ -433,15 +389,10 @@ impl Render for ServerForm {
             _ => "FHIR base URL",
         };
         let fields = div()
-            .id("server-fields")
             .v_flex()
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            // Room for the focus ring, which the scroll area would cut off.
-            .mx(px(-4.))
-            .px_1()
-            .gap_4()
+            .flex_none()
+            .max_w(px(560.))
+            .gap(px(14.))
             .child(labelled("Name", Input::new(&self.name).disabled(busy)))
             .child(labelled("Type", Select::new(&self.kind).disabled(busy)))
             .child(labelled(url_label, Input::new(&self.url).disabled(busy)))
@@ -499,67 +450,51 @@ impl Render for ServerForm {
                             ),
                     )
             });
-        div()
-            .v_flex()
-            .size_full()
-            .gap_4()
-            .child(div().text_lg().child(match &self.saved {
-                Some(saved) => format!("Edit {}", saved.name),
-                None => "Add server".into(),
-            }))
-            .child(fields)
-            .child(self.message_line(cx))
-            .when(!self.lines.is_empty(), |this| {
+        let title = match &self.saved {
+            Some(saved) => format!("Edit {}", saved.name),
+            None => "Add server".into(),
+        };
+        let header = header(title, "", cx)
+            .when(self.saved.is_some(), |this| {
                 this.child(
-                    div()
-                        .p_3()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().muted)
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_sm()
-                        .children(self.lines.iter().enumerate().map(|(i, line)| {
-                            Label::new(line.clone())
-                                .id(("test-line", i))
-                                .selectable(true)
-                        })),
+                    Button::new("remove")
+                        .when(self.removing, |this| this.danger())
+                        .label(if self.removing {
+                            "Remove this server and its secret"
+                        } else {
+                            "Remove"
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
                 )
             })
             .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label("Save")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
-                    .child(
-                        Button::new("test")
-                            .label("Test connection")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
-                    )
-                    .child(div().flex_1())
-                    .when(self.saved.is_some(), |this| {
-                        this.child(
-                            Button::new("remove")
-                                .danger()
-                                .label(if self.removing {
-                                    "Remove this server and its secret"
-                                } else {
-                                    "Remove"
-                                })
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
-                        )
-                    }),
+                Button::new("cancel")
+                    .label("Cancel")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
             )
+            .child(
+                Button::new("test")
+                    .label("Test connection")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+            )
+            .child(
+                Button::new("save")
+                    .primary()
+                    .label("Save")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            );
+        page().child(header).child(
+            body()
+                .id("server-form")
+                .overflow_y_scroll()
+                .children(self.message.line(cx))
+                .when(!self.lines.is_empty(), |this| {
+                    this.child(output_lines("test-line", &self.lines, cx).flex_none())
+                })
+                .child(fields),
+        )
     }
 }

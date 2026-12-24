@@ -40,6 +40,6 @@ fhir-pipes views test crates/sof/tests/spec
 
 ## Checks
 
-- `views validate` and `views lint` exit 1 when they find problems. Both write findings as JSON (`--json`) or SARIF (`--sarif`).
-- `views lint` reports unknown elements (FH01), a choice element without `ofType()` (FH02), and a complex element, an array or a Reference in a scalar column (FH03 to FH05). `--shareable` also checks the portable FHIRPath subset; `--allow-fn NAME` exempts an engine-specific function.
+- `views validate` and `views lint` exit 1 when they find problems. Both write findings as JSON (`--json`) or SARIF (`--sarif`), with the JSON pointer, line and column of what each is about.
+- `views lint` reports paths that cannot run, because they do not parse or use a function or constant that there is not (FH12), unknown elements (FH01), a choice element without `ofType()` (FH02), and a complex element, an array or a Reference in a scalar column (FH03 to FH05). It warns when `resource` is not an R4 or R5 type (FH13), since nothing under it can then be checked. `--shareable` also checks the portable FHIRPath subset; `--allow-fn NAME` exempts an engine-specific function.
 - `views lint --package hl7.fhir.r4.core --version 4.0.1` checks against a FHIR package instead (the local cache `~/.fhir/packages`, else packages.fhir.org). `--package` also takes a package.tgz, an unpacked package or a directory of StructureDefinitions. It needs a build with the `fhir-packages` feature (see the [README](../README.md#building-and-testing)).

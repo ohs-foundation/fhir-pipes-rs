@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Procedures",
+  "title": "Procedures",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Procedure",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code"
+        },
+        {
+          "name": "procedure",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "procedure_code",
+          "path": "code.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "procedure_system",
+          "path": "code.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "procedure_display",
+          "path": "code.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "performed_at",
+          "path": "performed.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "started_at",
+          "path": "performed.ofType(Period).start",
+          "type": "dateTime"
+        },
+        {
+          "name": "ended_at",
+          "path": "performed.ofType(Period).end",
+          "type": "dateTime"
+        }
+      ]
+    }
+  ]
+}

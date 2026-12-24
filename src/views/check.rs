@@ -87,9 +87,12 @@ pub(super) fn report_findings(
     ok_msg: &str,
 ) -> bool {
     match fmt {
-        ReportFormat::Json => println!("{}", diagnostic::render_findings_json(findings)),
+        ReportFormat::Json => println!("{}", diagnostic::render_findings_json(source, findings)),
         ReportFormat::Sarif => {
-            println!("{}", diagnostic::render_findings_sarif(origin, findings))
+            println!(
+                "{}",
+                diagnostic::render_findings_sarif(origin, source, findings)
+            )
         }
         ReportFormat::Human => {
             if findings.is_empty() {

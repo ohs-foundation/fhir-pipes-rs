@@ -21,7 +21,7 @@ use crate::cli::{DEFAULT_PARTITION_BY, DEFAULT_ROW_GROUP_SIZE, TransformArgs};
 use crate::error::usage;
 use crate::fhir::head::Head;
 use crate::fhir::ndjson::is_gz;
-use crate::fs::AtomicFile;
+use crate::fs::{AtomicFile, create_private};
 use crate::snapshot::instant::{format_utc, parse_instant};
 use crate::snapshot::{Snapshot, State};
 
@@ -187,7 +187,7 @@ struct Sources {
 impl Sources {
     fn new(spill: &Path) -> Result<Self> {
         let file =
-            fs::File::create(spill).with_context(|| format!("creating {}", spill.display()))?;
+            create_private(spill).with_context(|| format!("creating {}", spill.display()))?;
         Ok(Self {
             paths: vec![spill.to_path_buf()],
             stamps: vec![None],
@@ -267,8 +267,22 @@ impl SlotReader<'_> {
     }
 }
 
+/// The file source of a refresh: `split_into` raw/<name>/.
+pub fn split(s: &Settings) -> Result<()> {
+    // Bundles are unwrapped into their entries; a view over Bundles needs
+    // the Bundles too.
+    let keep_bundles = s
+        .views
+        .as_ref()
+        .and_then(|d| crate::views::run::discover(d, &s.strip_prefix).ok())
+        .is_some_and(|views| views.iter().any(|v| v.resource == "Bundle"));
+    split_into(&expand(&s.files)?, &s.raw_dir(), s.threads, keep_bundles)?;
+    Ok(())
+}
+
 /// Read every input file and write each resource type to
-/// raw/<name>/<Type>.ndjson, written beside it and renamed into place. A
+/// `raw`/<Type>.ndjson, written beside it and renamed into place, readable by
+/// its owner only. Returns how many resources each type has. A
 /// resource seen twice (same type and id) is kept once: the one with the later
 /// `meta.lastUpdated`; on a tie, or when neither has one, the one read later.
 /// A `<Type>.ndjson` left from an earlier run, of a type the files no longer
@@ -288,29 +302,26 @@ impl SlotReader<'_> {
 /// The directory can hold a server's download (`server.name` names both), so
 /// its export state goes first: the watermarks in it describe the server's
 /// files, not these, and a later server refresh must download in full.
-pub fn split(s: &Settings) -> Result<()> {
-    let files = expand(&s.files)?;
-    let raw = s.raw_dir();
+pub fn split_into(
+    files: &[PathBuf],
+    raw: &Path,
+    threads: usize,
+    keep_bundles: bool,
+) -> Result<BTreeMap<String, usize>> {
     println!("== files ({} files → {})", files.len(), raw.display());
     if files.is_empty() {
         return Err(usage(anyhow::anyhow!(
             "the inputs hold no .json or .ndjson files (plain or .gz)"
         )));
     }
-    fs::create_dir_all(&raw).with_context(|| format!("creating {}", raw.display()))?;
+    fs::create_dir_all(raw).with_context(|| format!("creating {}", raw.display()))?;
     let spill_path = raw.join(".files-spill.ndjson.tmp");
     // Removed however `split` ends.
     let _spill = crate::fs::RemoveOnDrop(vec![spill_path.clone()]);
     let mut sources = Sources::new(&spill_path)?;
     let mut index = Index::default();
-    // Bundles are unwrapped into their entries; a view over Bundles needs
-    // the Bundles too.
-    let keep_bundles = s
-        .views
-        .as_ref()
-        .and_then(|d| crate::views::run::discover(d, &s.strip_prefix).ok())
-        .is_some_and(|views| views.iter().any(|v| v.resource == "Bundle"));
-    for file in &files {
+    for file in files {
+        crate::stop::check()?;
         if !crate::fhir::input::is_ndjson(file) {
             let mut batch = Vec::new();
             crate::fhir::input::load_json_file(file, &mut batch, keep_bundles)?;
@@ -323,8 +334,9 @@ pub fn split(s: &Settings) -> Result<()> {
         let gz = is_gz(file);
         let source = if gz { 0 } else { sources.add_input(file)? };
         for chunk in crate::fhir::chunks::open(file)? {
+            crate::stop::check()?;
             let chunk = chunk?;
-            let reads = chunk.parse(s.threads, |line| {
+            let reads = chunk.parse(threads, |line| {
                 Ok(match Head::parse(line)? {
                     Some(head) if head.resource_type.as_deref() != Some("Bundle") => {
                         Read::One(head)
@@ -386,13 +398,14 @@ pub fn split(s: &Settings) -> Result<()> {
     // Every temporary file not yet renamed is removed if this returns early.
     let mut written = Vec::new();
     for (rtype, t) in &types {
-        written.push(write_ndjson(&raw, rtype, &t.slots, &mut reader)?);
+        crate::stop::check()?;
+        written.push(write_ndjson(raw, rtype, &t.slots, &mut reader)?);
     }
     // A changed input could have put other text where a resource was.
     sources.check_unchanged()?;
     for ((rtype, t), file) in types.iter().zip(written) {
         let path = raw.join(format!("{rtype}.ndjson"));
-        crate::export::changes::record_replaced(&raw, rtype, &path, file.tmp())?;
+        crate::export::changes::record_replaced(raw, rtype, &path, file.tmp())?;
         file.commit()
             .with_context(|| format!("renaming {} into place", path.display()))?;
         if t.duplicates > 0 {
@@ -405,15 +418,18 @@ pub fn split(s: &Settings) -> Result<()> {
             println!("   {rtype}: {} resources", t.slots.len());
         }
     }
-    for stale in raw_types(&raw)? {
+    for stale in raw_types(raw)? {
         if !types.contains_key(&stale) {
             let path = raw.join(format!("{stale}.ndjson"));
-            crate::export::changes::record_full(&raw, &stale)?;
+            crate::export::changes::record_full(raw, &stale)?;
             fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
-            println!("   {stale}: no longer in the files; removed raw/{stale}.ndjson");
+            println!("   {stale}: no longer in the files; removed {stale}.ndjson");
         }
     }
-    Ok(())
+    Ok(types
+        .into_iter()
+        .map(|(rtype, t)| (rtype, t.slots.len()))
+        .collect())
 }
 
 /// Whether a resource last updated at `candidate` is older than one last
@@ -435,7 +451,7 @@ fn write_ndjson(
     let path = dir.join(format!("{rtype}.ndjson"));
     let tmp = dir.join(format!(".{rtype}.ndjson.tmp"));
     let result = (|| -> Result<AtomicFile> {
-        let mut out = BufWriter::new(AtomicFile::create_at(&path, tmp.clone())?);
+        let mut out = BufWriter::new(AtomicFile::create_private_at(&path, tmp.clone())?);
         let mut buf = Vec::new();
         for slot in slots {
             reader.read(slot, &mut buf)?;
@@ -448,7 +464,7 @@ fn write_ndjson(
 }
 
 /// The types with a `<Type>.ndjson` in `dir`.
-fn raw_types(dir: &Path) -> Result<Vec<String>> {
+pub fn raw_types(dir: &Path) -> Result<Vec<String>> {
     let mut types = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
