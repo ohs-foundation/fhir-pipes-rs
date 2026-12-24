@@ -1,14 +1,18 @@
 // ABOUTME: What the app's pages are built from: header, body, badges, cards, list tables, labelled fields, messages.
 // ABOUTME: Also the folder dialog, and how a page follows the events of a running fhir-pipes.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use async_channel::Receiver;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Hsla, MouseButton, PathPromptOptions, Pixels,
-    SharedString, Stateful, Subscription, Window, div, px, relative,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Hsla, MouseButton, PathPromptOptions,
+    Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, div, px, relative,
 };
 
 use crate::jobs::thousands;
@@ -345,6 +349,69 @@ pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
 pub fn all_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
     let lines = lines.iter().enumerate();
     output_box(cx).children(lines.map(|(i, line)| output_line(id, i, line)))
+}
+
+/// The output of a page's runs, in a box that scrolls to the newest line.
+pub struct Output {
+    /// Shared with the copy button, which reads them when it is pressed.
+    lines: Rc<RefCell<Vec<SharedString>>>,
+    scroll: ScrollHandle,
+    /// Focused by a click in the output, so that Cmd-C reaches the window's
+    /// copy of the selected text.
+    focus: FocusHandle,
+}
+
+impl Output {
+    pub fn new(cx: &App) -> Output {
+        Output {
+            lines: Rc::default(),
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn push(&mut self, line: String) {
+        self.lines.borrow_mut().push(line.into());
+        self.scroll.scroll_to_bottom();
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.borrow_mut().clear();
+    }
+
+    /// Copies every line of the output; part of it can be selected instead.
+    pub fn copy_button(&self) -> Option<Clipboard> {
+        if self.lines.borrow().is_empty() {
+            return None;
+        }
+        let lines = self.lines.clone();
+        let button = Clipboard::new("copy").label("Copy output");
+        Some(button.value_fn(move |_, _| lines.borrow().join("\n").into()))
+    }
+
+    /// The box, when there is output.
+    pub fn show(&self, id: &'static str, cx: &App) -> Option<Stateful<Div>> {
+        let lines = self.lines.borrow();
+        if lines.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let output = div()
+            .id(id)
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .track_focus(&self.focus)
+            .p_3()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius_lg)
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(theme.mono_font_size)
+            .children(last_lines("line", &lines, cx));
+        Some(output)
+    }
 }
 
 /// Asks for a file or folder and puts its path in `field`.
