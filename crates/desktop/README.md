@@ -10,8 +10,8 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
 External sources. Views lists the ViewDefinitions that tables are made from.
-Warehouses and External sources only say what the command line can do for now. The
-app is light or dark as macOS is.
+External sources only says what the command line can do for now. The app is light or
+dark as macOS is.
 
 ## Saved servers
 
@@ -61,6 +61,21 @@ the earlier ones. "Preview" runs one table on the first 100 resources.
 Each table is a SQL on FHIR ViewDefinition. The app has 12, in [views](views).
 Others go in the `views` folder next to `servers.json`, one JSON file each; "Your
 views folder" on the Views page opens it. One with the name of the app's own takes its place.
+
+## Warehouses
+
+A warehouse is a folder of Parquet tables that is kept up to date from a saved server,
+or from NDJSON and Bundle files. "Refresh" runs `fhir-pipes refresh`: it gets what
+changed since the last one and updates the tables. "Download all again" starts over.
+The tables can also be loaded into PostgreSQL; each refresh then replaces the tables
+of the same names in the schema.
+
+- The folder has `fhir-pipes.toml` and `view-definitions`, which the app writes before
+  each refresh. It does not write over a `fhir-pipes.toml` that it did not make.
+- The list is in `warehouses.json`, next to `servers.json`. The PostgreSQL connection
+  string is in the Keychain. Removing a warehouse leaves its folder and its database
+  tables.
+- A refresh runs only when its button is clicked; there is no schedule.
 
 ## Look and layout
 
