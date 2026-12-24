@@ -36,7 +36,7 @@ use arrow::array::{
     Time64MicrosecondArray, TimestampMicrosecondArray,
 };
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
-use arrow::record_batch::RecordBatch;
+use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
@@ -277,53 +277,113 @@ impl ParquetWriter {
         array
     }
 
-    /// Write result data to `output` as Parquet: a row group at a time with
-    /// a row group size, otherwise the whole file at the end. Each row group
-    /// is encoded into a buffer that is emptied into `output` once it is
-    /// written; the Parquet writer counts the bytes itself, so the offsets in
-    /// the footer stay right.
-    fn write_rows(&self, result: &ViewResult, output: &mut dyn Write) -> Result<WriteSummary> {
-        let schema = Arc::new(Self::build_schema(&result.columns, self.temporal));
-        let mut counts: Vec<Counts> = result.columns.iter().map(|_| Counts::default()).collect();
+    /// Start a file with `columns` whose rows are given a batch at a time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the Parquet writer cannot be created.
+    pub fn start(&self, columns: Vec<ColumnInfo>) -> Result<ParquetFile> {
+        let schema = Arc::new(Self::build_schema(&columns, self.temporal));
         let mut props = WriterProperties::builder().set_compression(Compression::SNAPPY);
         if let Some(rows) = self.row_group_size {
             props = props.set_max_row_group_row_count(Some(rows));
         }
-        let mut arrow_writer =
-            ArrowWriter::try_new(Vec::new(), schema.clone(), Some(props.build()))
-                .map_err(|e| Error::Output(format!("Failed to create Parquet writer: {}", e)))?;
-        // No rows is one empty batch, as with no row group size.
-        let data = &result.data;
-        let slices: Vec<&[Vec<Value>]> = match self.row_group_size {
-            Some(rows) if !data.is_empty() => data.chunks(rows).collect(),
-            _ => vec![data.as_slice()],
-        };
-        let streaming = self.row_group_size.is_some();
-        for slice in slices {
-            let arrays = Self::build_arrays(&result.columns, slice, self.temporal, &mut counts);
-            let record_batch = RecordBatch::try_new(schema.clone(), arrays)
-                .map_err(|e| Error::Output(format!("Failed to create record batch: {}", e)))?;
-            arrow_writer
-                .write(&record_batch)
-                .map_err(|e| Error::Output(format!("Failed to write record batch: {}", e)))?;
-            if streaming {
-                arrow_writer
-                    .flush()
-                    .map_err(|e| Error::Output(format!("Failed to write row group: {}", e)))?;
-                let buffer = arrow_writer.inner_mut();
-                output
-                    .write_all(buffer)
-                    .map_err(|e| Error::Output(e.to_string()))?;
-                buffer.clear();
-            }
+        let writer = ArrowWriter::try_new(Vec::new(), schema.clone(), Some(props.build()))
+            .map_err(|e| Error::Output(format!("Failed to create Parquet writer: {}", e)))?;
+        Ok(ParquetFile {
+            counts: columns.iter().map(|_| Counts::default()).collect(),
+            columns,
+            temporal: self.temporal,
+            streaming: self.row_group_size.is_some(),
+            schema,
+            writer,
+        })
+    }
+
+    /// Write result data to `output` as Parquet: a row group at a time with
+    /// a row group size, otherwise the whole file at the end.
+    fn write_rows(&self, result: &ViewResult, output: &mut dyn Write) -> Result<WriteSummary> {
+        let mut file = self.start(result.columns.clone())?;
+        let rows = self.row_group_size.unwrap_or(result.data.len()).max(1);
+        for slice in result.data.chunks(rows) {
+            file.write(slice, output)?;
         }
-        let buffer = arrow_writer
+        file.finish(output)
+    }
+}
+
+/// A Parquet file being written, from [`ParquetWriter::start`]. It does not
+/// hold its output, which each call is given, so many files can be under way
+/// without as many being open.
+///
+/// Rows are encoded as they are given. With a row group size, a row group is
+/// written to the output once it is full, and only the encoded rows of the
+/// one after it are held; without one, the whole file is held until
+/// [`finish`](Self::finish).
+pub struct ParquetFile {
+    columns: Vec<ColumnInfo>,
+    counts: Vec<Counts>,
+    temporal: TemporalEncoding,
+    streaming: bool,
+    schema: Arc<Schema>,
+    /// Encodes into a buffer that is emptied into the output. The Parquet
+    /// writer counts the bytes itself, so the offsets in the footer stay
+    /// right.
+    writer: ArrowWriter<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ParquetFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParquetFile")
+            .field("columns", &self.columns)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ParquetFile {
+    /// Add `rows`, each its column values in column order, and write the row
+    /// groups they fill to `output`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the rows cannot be encoded or `output` cannot be
+    /// written. The file cannot be finished after that.
+    pub fn write(&mut self, rows: &[Vec<Value>], output: &mut dyn Write) -> Result<()> {
+        let arrays =
+            ParquetWriter::build_arrays(&self.columns, rows, self.temporal, &mut self.counts);
+        // The row count is given for a file with no columns.
+        let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
+        let batch = RecordBatch::try_new_with_options(self.schema.clone(), arrays, &options)
+            .map_err(|e| Error::Output(format!("Failed to create record batch: {}", e)))?;
+        self.writer
+            .write(&batch)
+            .map_err(|e| Error::Output(format!("Failed to write record batch: {}", e)))?;
+        let buffer = self.writer.inner_mut();
+        if self.streaming && !buffer.is_empty() {
+            output
+                .write_all(buffer)
+                .map_err(|e| Error::Output(e.to_string()))?;
+            buffer.clear();
+        }
+        Ok(())
+    }
+
+    /// Write what is left and the footer to `output`. Returns the values that
+    /// did not match their column's type, over all the rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the last rows cannot be encoded or `output`
+    /// cannot be written.
+    pub fn finish(self, output: &mut dyn Write) -> Result<WriteSummary> {
+        let buffer = self
+            .writer
             .into_inner()
             .map_err(|e| Error::Output(format!("Failed to close Parquet writer: {}", e)))?;
         output
             .write_all(&buffer)
             .map_err(|e| Error::Output(e.to_string()))?;
-        Ok(Self::summary(&result.columns, &counts))
+        Ok(ParquetWriter::summary(&self.columns, &self.counts))
     }
 }
 

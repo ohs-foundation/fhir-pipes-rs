@@ -1,19 +1,20 @@
 //! The views step: download each resource type the views read, run the views
-//! in memory, and write each view's table, partitioned, to the staging
-//! directory, with what each table was built from for an upsert.
+//! in memory, and write each view's table, partitioned, as its rows come, to
+//! the staging directory, with what each table was built from for an upsert.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use fhir_pipes_sof::ViewResult;
+use fhir_pipes_sof::ColumnInfo;
 use fhir_pipes_sof::output::WriteSummary;
+use serde_json::Value;
 
 use crate::error::usage;
 use crate::views::run::{View, ViewRows};
 
-use super::config::Settings;
+use super::config::{Lookup, Settings};
 use super::{fhir, partition, stage};
 
 /// What the views step did.
@@ -34,10 +35,10 @@ pub(super) struct ViewsDone {
 /// Download each resource type the views read, then run each type's views on
 /// one read of it, a chunk of resources at a time, and write each view's
 /// table, partitioned by the lookup rules, to the staging directory, and the
-/// views to the staged views/. A type's tables are written as soon as its
-/// views are done, and its rows then dropped, except that the types whose
-/// views write lookup tables run first and their tables are all written
-/// before any other (`write_order`).
+/// views to the staged views/. Each chunk's rows are written and dropped
+/// before the next is read, except those of the types whose views write
+/// lookup tables: these run first, their rows are held, and their tables are
+/// all written before any other (`write_order`).
 pub(super) fn views_step(s: &Settings, stage: &stage::Stage) -> Result<ViewsDone> {
     let dir = s
         .views
@@ -74,31 +75,6 @@ pub(super) fn views_step(s: &Settings, stage: &stage::Stage) -> Result<ViewsDone
         fhir::export(s, &download)?;
     }
 
-    // Each type's views, run over one read of its file.
-    let run_type = |rtype: &str, idx: &[usize]| -> Result<Vec<(usize, ViewResult)>> {
-        crate::stop::check()?;
-        let t = Instant::now();
-        let vs: Vec<&View> = idx.iter().map(|&i| &all[i]).collect();
-        // A type the files lack gives its views empty tables.
-        let (n, results) = if s.reads_files() && !ndjson(rtype).exists() {
-            println!("   {rtype}: none in the files; its views write empty tables");
-            let rows = ViewRows::new(
-                vs.iter()
-                    .map(|v| (v.name.as_str(), &v.definition))
-                    .collect(),
-            );
-            (0, rows.finish(s.threads)?)
-        } else {
-            crate::views::run::run_file(&vs, &ndjson(rtype), s.threads)?
-        };
-        println!(
-            "   {rtype}: {n} resources, {} view(s), {:.1}s",
-            idx.len(),
-            t.elapsed().as_secs_f64()
-        );
-        Ok(idx.iter().copied().zip(results).collect())
-    };
-
     // Tables other views look their partition up in are written first, and
     // read back from the staging directory: the types whose views write them
     // run first, and their tables are written once they have all run, the
@@ -114,22 +90,83 @@ pub(super) fn views_step(s: &Settings, stage: &stage::Stage) -> Result<ViewsDone
     let mut writer = TableWriter {
         s,
         stage,
-        lookups: HashMap::new(),
-        digests: HashMap::new(),
+        lookups: Lookups::default(),
         built: BTreeMap::new(),
         mismatches: Vec::new(),
     };
+    // One type's views, in view order, run over one read of its file: each
+    // chunk's rows, a list for each view, go to `rows_of`.
+    let run_type = |rtype: &str,
+                    rows: &mut ViewRows,
+                    rows_of: &mut dyn FnMut(Vec<Vec<Row>>) -> Result<()>|
+     -> Result<usize> {
+        // A type the files lack gives its views empty tables.
+        if s.reads_files() && !ndjson(rtype).exists() {
+            println!("   {rtype}: none in the files; its views write empty tables");
+            return Ok(0);
+        }
+        let mut n = 0;
+        for chunk in crate::fhir::chunks::open(&ndjson(rtype))? {
+            crate::stop::check()?;
+            let resources = chunk?.values(s.threads)?;
+            n += resources.len();
+            rows.add(&resources, s.threads)?;
+            drop(resources);
+            rows_of(rows.take())?;
+        }
+        Ok(n)
+    };
+    let views_of = |idx: &[usize]| {
+        ViewRows::new(
+            idx.iter()
+                .map(|&i| (all[i].name.as_str(), &all[i].definition))
+                .collect(),
+        )
+    };
+    let done = |rtype: &str, n: usize, idx: &[usize], t: Instant| {
+        println!(
+            "   {rtype}: {n} resources, {} view(s), {:.1}s",
+            idx.len(),
+            t.elapsed().as_secs_f64()
+        );
+    };
+
     let mut held = Vec::new();
     for (rtype, idx) in first {
-        held.extend(run_type(rtype, idx)?);
+        crate::stop::check()?;
+        let t = Instant::now();
+        let mut views = views_of(idx);
+        let columns = views.columns()?;
+        let mut all_rows: Vec<Vec<Row>> = idx.iter().map(|_| Vec::new()).collect();
+        let n = run_type(rtype, &mut views, &mut |chunk| {
+            for (all, rows) in all_rows.iter_mut().zip(chunk) {
+                all.extend(rows);
+            }
+            Ok(())
+        })?;
+        done(rtype, n, idx, t);
+        held.extend(idx.iter().copied().zip(columns.into_iter().zip(all_rows)));
     }
     held.sort_by_key(|(i, _)| write_order(*i));
-    for (i, result) in held {
-        writer.write(i, &all[i], result)?;
+    for (i, (columns, rows)) in held {
+        let mut table = writer.start(i, &all[i], columns)?;
+        table.add(rows)?;
+        writer.finish(table)?;
     }
     for (rtype, idx) in rest {
-        for (i, result) in run_type(rtype, idx)? {
-            writer.write(i, &all[i], result)?;
+        crate::stop::check()?;
+        let t = Instant::now();
+        let mut views = views_of(idx);
+        let mut tables = Vec::new();
+        for (&i, columns) in idx.iter().zip(views.columns()?) {
+            tables.push(writer.start(i, &all[i], columns)?);
+        }
+        let n = run_type(rtype, &mut views, &mut |chunk| {
+            add_rows(&mut tables, chunk, s.threads)
+        })?;
+        done(rtype, n, idx, t);
+        for table in tables {
+            writer.finish(table)?;
         }
     }
     // The type mismatches in the order the tables were written before they
@@ -180,129 +217,232 @@ fn lookup_digest(m: &HashMap<String, String>) -> String {
     crate::fs::hex(&h.finalize())
 }
 
-/// Writes the views' tables to the staging directory, reading the lookup
-/// tables their partitions come from once each.
+/// A view's row: its column values in column order.
+type Row = Vec<Value>;
+
+/// Add each table's rows of a chunk, several tables at a time.
+fn add_rows(tables: &mut [Table], chunk: Vec<Vec<Row>>, threads: usize) -> Result<()> {
+    let workers = threads.clamp(1, tables.len().max(1));
+    let mut work = tables.iter_mut().zip(chunk);
+    let mut result = Ok(());
+    crate::work::run(
+        workers,
+        || work.next(),
+        |(table, rows)| table.add(rows),
+        |r| {
+            if result.is_ok() {
+                result = r;
+            }
+            result.is_ok()
+        },
+    );
+    result
+}
+
+/// The lookup tables that partitions come from, each read once.
+#[derive(Default)]
+struct Lookups {
+    /// (table, key) → key → partition value.
+    maps: HashMap<(String, String), Arc<HashMap<String, String>>>,
+    /// (table, key) → a digest of that lookup, for an upsert.
+    digests: HashMap<(String, String), String>,
+}
+
+/// Writes the views' tables to the staging directory.
 struct TableWriter<'a> {
     s: &'a Settings,
     stage: &'a stage::Stage,
-    /// (table, key) → key → partition value.
-    lookups: HashMap<(String, String), HashMap<String, String>>,
-    /// (table, key) → a digest of that lookup, for an upsert.
-    digests: HashMap<(String, String), String>,
-    /// Each table written, with its fingerprint, for an upsert.
+    lookups: Lookups,
+    /// Each table started, with its fingerprint, for an upsert.
     built: BTreeMap<String, String>,
     /// Each table written, by its view's index, with the values that did not
     /// match their column's type.
     mismatches: Vec<(usize, String, WriteSummary)>,
 }
 
-impl TableWriter<'_> {
-    /// Write view `i`'s table from its rows.
-    fn write(&mut self, i: usize, v: &View, result: ViewResult) -> Result<()> {
-        let (s, stage) = (self.s, self.stage);
+/// A view's table being written.
+struct Table<'a> {
+    /// The view, and its index.
+    view: &'a View,
+    index: usize,
+    out: partition::PartitionedTable,
+    lookup: Option<TableLookup<'a>>,
+}
+
+/// Where a table's rows get their partition.
+struct TableLookup<'a> {
+    rule: &'a Lookup,
+    /// The rule's key column in the view, and in the lookup table.
+    column: usize,
+    table_key: String,
+    /// The lookup, or `None` when there is no such table.
+    map: Option<Arc<HashMap<String, String>>>,
+    /// Rows whose key is null, and rows whose key is not in the lookup
+    /// table (or is not text: the lookup's keys are read as text), for a
+    /// warning.
+    no_key: usize,
+    not_found: usize,
+}
+
+impl Table<'_> {
+    fn add(&mut self, rows: Vec<Row>) -> Result<()> {
+        for row in rows {
+            let value = self.lookup.as_mut().and_then(|l| l.partition_of(&row));
+            self.out.push(row, value)?;
+        }
+        Ok(())
+    }
+}
+
+impl TableLookup<'_> {
+    fn partition_of(&mut self, row: &[Value]) -> Option<String> {
+        let key = &row[self.column];
+        if key.is_null() {
+            self.no_key += 1;
+            return None;
+        }
+        let map = self.map.as_ref();
+        let found = map.and_then(|m| key.as_str().and_then(|k| m.get(k)).cloned());
+        if found.is_none() {
+            self.not_found += 1;
+        }
+        found
+    }
+
+    /// Warn of the table's rows, `n` in all, that are in the null partition.
+    fn warn(&self, table: &str, n: usize) {
+        let (no_key, not_found) = (self.no_key, self.not_found);
+        let (l, key) = (self.rule, &self.table_key);
+        if self.map.is_none() {
+            println!(
+                "   warning: parquet/{table}: {} of {n} rows in the null partition: there is no \
+                 lookup table parquet/{} to find `{}` in",
+                no_key + not_found,
+                l.table,
+                l.key
+            );
+        } else if no_key + not_found > 0 {
+            let mut why = Vec::new();
+            if not_found > 0 {
+                why.push(format!(
+                    "{not_found} with a `{}` not in {}.{key}",
+                    l.key, l.table
+                ));
+            }
+            if no_key > 0 {
+                why.push(format!("{no_key} without a `{}`", l.key));
+            }
+            println!(
+                "   warning: parquet/{table}: {} of {n} rows in the null partition ({})",
+                no_key + not_found,
+                why.join(", ")
+            );
+        }
+    }
+}
+
+impl<'a> TableWriter<'a> {
+    /// Start the table of view `index`, reading the lookup table its
+    /// partitions come from, which must be written by now.
+    fn start(
+        &mut self,
+        index: usize,
+        view: &'a View,
+        columns: Vec<ColumnInfo>,
+    ) -> Result<Table<'a>> {
+        let s = self.s;
         // The partition column is added to every row; a view column of the
         // same name would be lost beside it.
-        if result.columns.iter().any(|c| c.name == s.partition_column) {
+        if columns.iter().any(|c| c.name == s.partition_column) {
             return Err(usage(anyhow::anyhow!(
                 "view {} has a column `{}`, which is the partition column; \
                  set [partition] column to another name",
-                v.name,
+                view.name,
                 s.partition_column
             )));
         }
-        let rule = partition::rule_for(&result, &s.lookups);
-        let mut map: Option<&HashMap<String, String>> = None;
-        let mut lookup_table = None;
-        if let Some((l, _)) = rule {
-            let table_dir = stage.read(&l.table);
-            let key = l.table_key.clone().unwrap_or_else(|| l.key.clone());
-            lookup_table = Some((l, key.clone(), table_dir.is_dir()));
-            if table_dir.is_dir() {
-                let cache_key = (l.table.clone(), key.clone());
-                if !self.lookups.contains_key(&cache_key) {
-                    let m = partition::read_lookup(&table_dir, &key, &s.partition_column)
-                        .with_context(|| format!("reading lookup table {}", l.table))?;
-                    if s.upsert() {
-                        self.digests.insert(cache_key.clone(), lookup_digest(&m));
-                    }
-                    self.lookups.insert(cache_key.clone(), m);
-                }
-                map = self.lookups.get(&cache_key);
+        let lookup = match partition::rule_for(&columns, &s.lookups) {
+            None => None,
+            Some((rule, column)) => {
+                let table_key = rule.table_key.clone().unwrap_or_else(|| rule.key.clone());
+                Some(TableLookup {
+                    rule,
+                    column,
+                    map: self.lookup(&rule.table, &table_key)?,
+                    table_key,
+                    no_key: 0,
+                    not_found: 0,
+                })
             }
-        }
+        };
         if s.upsert() {
-            let lookup = match &lookup_table {
+            let from = match &lookup {
                 None => "none".to_string(),
-                Some((l, key, present)) => format!(
+                Some(l) => format!(
                     "{} in {}.{}: {}",
-                    l.key,
-                    l.table,
-                    key,
-                    if *present {
-                        &self.digests[&(l.table.clone(), key.clone())]
-                    } else {
-                        "no table"
+                    l.rule.key,
+                    l.rule.table,
+                    l.table_key,
+                    match l.map {
+                        Some(_) =>
+                            &self.lookups.digests[&(l.rule.table.clone(), l.table_key.clone())],
+                        None => "no table",
                     }
                 ),
             };
             self.built.insert(
-                v.table.clone(),
-                fingerprint(v, &s.partition_column, &lookup),
+                view.table.clone(),
+                fingerprint(view, &s.partition_column, &from),
             );
         }
-        let col = rule.map(|(_, c)| c);
-        // Rows whose key is null, and rows whose key is not in the lookup
-        // table (or is not text: the lookup's keys are read as text), for
-        // the warning below.
-        let no_key = Cell::new(0usize);
-        let not_found = Cell::new(0usize);
-        let (n, summary) =
-            partition::write(result, &stage.table(&v.table), &s.partition_column, |row| {
-                let c = col?;
-                if row[c].is_null() {
-                    no_key.set(no_key.get() + 1);
-                    return None;
-                }
-                let found = map.and_then(|m| row[c].as_str().and_then(|k| m.get(k)).cloned());
-                if found.is_none() {
-                    not_found.set(not_found.get() + 1);
-                }
-                found
-            })?;
+        let out = partition::PartitionedTable::create(
+            &self.stage.table(&view.table),
+            &s.partition_column,
+            columns,
+        )?;
+        Ok(Table {
+            view,
+            index,
+            out,
+            lookup,
+        })
+    }
+
+    /// `key` → partition value from the lookup table `table`, or `None` when
+    /// there is no such table.
+    fn lookup(&mut self, table: &str, key: &str) -> Result<Option<Arc<HashMap<String, String>>>> {
+        let table_dir = self.stage.read(table);
+        if !table_dir.is_dir() {
+            return Ok(None);
+        }
+        let cache_key = (table.to_string(), key.to_string());
+        if let Some(m) = self.lookups.maps.get(&cache_key) {
+            return Ok(Some(m.clone()));
+        }
+        let m = partition::read_lookup(&table_dir, key, &self.s.partition_column)
+            .with_context(|| format!("reading lookup table {table}"))?;
+        if self.s.upsert() {
+            self.lookups
+                .digests
+                .insert(cache_key.clone(), lookup_digest(&m));
+        }
+        let m = Arc::new(m);
+        self.lookups.maps.insert(cache_key, m.clone());
+        Ok(Some(m))
+    }
+
+    /// Write what is left of a table and put it in the staging directory.
+    fn finish(&mut self, table: Table) -> Result<()> {
+        let v = table.view;
+        let (n, summary) = table.out.finish()?;
         println!(
             "   {} ({}) → parquet/{} ({n} rows)",
             v.name, v.resource, v.table
         );
-        self.mismatches.push((i, v.table.clone(), summary));
-        if let Some((l, key, present)) = lookup_table {
-            let (no_key, not_found) = (no_key.get(), not_found.get());
-            if !present {
-                println!(
-                    "   warning: parquet/{}: {} of {n} rows in the null partition: there is no \
-                     lookup table parquet/{} to find `{}` in",
-                    v.table,
-                    no_key + not_found,
-                    l.table,
-                    l.key
-                );
-            } else if no_key + not_found > 0 {
-                let mut why = Vec::new();
-                if not_found > 0 {
-                    why.push(format!(
-                        "{not_found} with a `{}` not in {}.{key}",
-                        l.key, l.table
-                    ));
-                }
-                if no_key > 0 {
-                    why.push(format!("{no_key} without a `{}`", l.key));
-                }
-                println!(
-                    "   warning: parquet/{}: {} of {n} rows in the null partition ({})",
-                    v.table,
-                    no_key + not_found,
-                    why.join(", ")
-                );
-            }
+        self.mismatches
+            .push((table.index, v.table.clone(), summary));
+        if let Some(l) = &table.lookup {
+            l.warn(&v.table, n);
         }
         Ok(())
     }

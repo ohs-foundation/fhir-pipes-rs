@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::DataType;
-use fhir_pipes_sof::output::{OutputWriter, ParquetWriter, TemporalEncoding, WriteSummary};
+use fhir_pipes_sof::output::{ParquetFile, ParquetWriter, TemporalEncoding, WriteSummary};
 use fhir_pipes_sof::{ColumnInfo, ColumnType, ViewResult};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -187,19 +188,14 @@ fn strings(col: &dyn Array) -> Result<Vec<Option<String>>> {
 }
 
 /// The lookup rule a view's rows use: the first whose key column the view has.
-pub fn rule_for<'a>(result: &ViewResult, lookups: &'a [Lookup]) -> Option<(&'a Lookup, usize)> {
-    lookups.iter().find_map(|l| {
-        result
-            .columns
-            .iter()
-            .position(|c| c.name == l.key)
-            .map(|i| (l, i))
-    })
+pub fn rule_for<'a>(columns: &[ColumnInfo], lookups: &'a [Lookup]) -> Option<(&'a Lookup, usize)> {
+    lookups
+        .iter()
+        .find_map(|l| columns.iter().position(|c| c.name == l.key).map(|i| (l, i)))
 }
 
 /// The most rows in a row group of a view table's file. Each file is written
-/// a row group at a time, so only one row group's arrays and encoded bytes
-/// are held beside the rows.
+/// a row group at a time, so only one row group's encoded bytes are held.
 const ROW_GROUP_ROWS: usize = 64 * 1024;
 
 /// The writer of a view table's files: temporal values as Parquet's own
@@ -210,6 +206,10 @@ pub fn parquet_writer() -> ParquetWriter {
         .with_row_group_size(ROW_GROUP_ROWS)
 }
 
+/// The rows of a partition that are encoded at a time; fewer wait as they
+/// are. A row group is a whole number of these.
+const BATCH_ROWS: usize = 1024;
+
 /// Split `result` by partition value and write it to `table_dir`, replacing
 /// what was there only once every file is written. Returns the row count and
 /// the values that did not match their column's type.
@@ -219,68 +219,178 @@ pub fn write(
     column: &str,
     partition_of: impl Fn(&[Value]) -> Option<String>,
 ) -> Result<(usize, WriteSummary)> {
-    let total = result.data.len();
-    let mut groups: BTreeMap<Option<String>, Vec<Vec<Value>>> = BTreeMap::new();
+    let mut table = PartitionedTable::create(table_dir, column, result.columns)?;
     for row in result.data {
-        groups.entry(partition_of(&row)).or_default().push(row);
+        let value = partition_of(&row);
+        table.push(row, value)?;
     }
-    // No rows: one empty file in the null partition, so the table still has
-    // its columns for whatever reads it (the catalog, the database step).
-    if groups.is_empty() {
-        groups.insert(None, Vec::new());
+    table.finish()
+}
+
+/// A partitioned table being written, its rows given in any order of
+/// partitions. Of each partition only the rows of its unfinished row group
+/// are held, encoded but for the last `BATCH_ROWS`. The table takes the
+/// place of the one at `table_dir` in `finish`, once every file is written.
+pub struct PartitionedTable {
+    table_dir: PathBuf,
+    /// Where the files are written until then.
+    staging: PathBuf,
+    /// The partition column, and all columns, it being the last.
+    column: String,
+    columns: Vec<ColumnInfo>,
+    writer: ParquetWriter,
+    parts: BTreeMap<Option<String>, Part>,
+    rows: usize,
+}
+
+/// One partition's file.
+struct Part {
+    /// Its file until `finish` names the partition directories, which
+    /// depends on all of the values.
+    path: PathBuf,
+    /// Rows not encoded yet.
+    pending: Vec<Vec<Value>>,
+    /// The file, once it has `BATCH_ROWS` rows. It is opened only to write a
+    /// row group, since a table can have more partitions than a process may
+    /// have files open.
+    file: Option<ParquetFile>,
+}
+
+impl PartitionedTable {
+    /// Start a table with `columns` and the partition column `column`, which
+    /// is added to them.
+    pub fn create(table_dir: &Path, column: &str, mut columns: Vec<ColumnInfo>) -> Result<Self> {
+        let parent = table_dir
+            .parent()
+            .context("table directory has no parent")?;
+        let name = table_dir
+            .file_name()
+            .context("table directory has no name")?
+            .to_string_lossy();
+        let staging = parent.join(format!(".{name}.new"));
+        let _ = fs::remove_dir_all(&staging);
+        fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
+        columns.push(ColumnInfo::new(column, ColumnType::String));
+        Ok(Self {
+            table_dir: table_dir.to_path_buf(),
+            staging,
+            column: column.to_string(),
+            columns,
+            writer: parquet_writer(),
+            parts: BTreeMap::new(),
+            rows: 0,
+        })
     }
-    let parent = table_dir
-        .parent()
-        .context("table directory has no parent")?;
-    fs::create_dir_all(parent)?;
-    let name = table_dir
-        .file_name()
-        .context("table directory has no name")?
-        .to_string_lossy();
-    let staging = parent.join(format!(".{name}.new"));
-    let _ = fs::remove_dir_all(&staging);
-    let writer = parquet_writer();
-    let mut columns = result.columns;
-    columns.push(ColumnInfo::new(column, ColumnType::String));
-    let mut summary = WriteSummary::default();
-    // The directory name of a value that cannot be read back from it (empty,
-    // or very long) is not reported here: the value is in the files too.
-    let mut claims = Claims::default();
-    let mut unread = Report::default();
-    for (value, rows) in groups {
-        let segment = match value.as_deref() {
-            None => NULL_PARTITION.to_string(),
-            Some(v) => partition::segment(column, v, &mut claims, &mut unread),
+
+    /// Add a row, without the partition column, to partition `value`.
+    pub fn push(&mut self, mut row: Vec<Value>, value: Option<String>) -> Result<()> {
+        row.push(value.clone().map_or(Value::Null, Value::String));
+        let n = self.parts.len();
+        let part = self
+            .parts
+            .entry(value)
+            .or_insert_with(|| Part::new(self.staging.join(format!(".{n}.parquet"))));
+        part.pending.push(row);
+        self.rows += 1;
+        if part.pending.len() == BATCH_ROWS {
+            part.encode(&self.writer, &self.columns)?;
+        }
+        Ok(())
+    }
+
+    /// Write what is left of every file and put the table in place. Returns
+    /// the row count and the values that did not match their column's type.
+    pub fn finish(mut self) -> Result<(usize, WriteSummary)> {
+        // No rows: one empty file in the null partition, so the table still
+        // has its columns for whatever reads it (the catalog, the database
+        // step).
+        if self.parts.is_empty() {
+            let part = Part::new(self.staging.join(".0.parquet"));
+            self.parts.insert(None, part);
+        }
+        let mut summary = WriteSummary::default();
+        // The directory name of a value that cannot be read back from it
+        // (empty, or very long) is not reported here: the value is in the
+        // files too.
+        let mut claims = Claims::default();
+        let mut unread = Report::default();
+        for (value, part) in self.parts {
+            let segment = match value.as_deref() {
+                None => NULL_PARTITION.to_string(),
+                Some(v) => partition::segment(&self.column, v, &mut claims, &mut unread),
+            };
+            let dir = self.staging.join(format!("{}={segment}", self.column));
+            fs::create_dir_all(&dir)?;
+            let path = dir.join("part-0.parquet");
+            summary.merge(part.finish(&self.writer, &self.columns, &path)?);
+        }
+        replace(&self.staging, &self.table_dir)?;
+        Ok((self.rows, summary))
+    }
+}
+
+impl Part {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            pending: Vec::new(),
+            file: None,
+        }
+    }
+
+    /// The file on disk, to add to.
+    fn open(&self) -> Result<fs::File> {
+        fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .with_context(|| format!("creating {}", self.path.display()))
+    }
+
+    /// Encode the pending rows, writing the row group they fill, if any.
+    fn encode(&mut self, writer: &ParquetWriter, columns: &[ColumnInfo]) -> Result<()> {
+        let mut file = match self.file.take() {
+            Some(file) => file,
+            None => writer.start(columns.to_vec())?,
         };
-        let dir = staging.join(format!("{column}={segment}"));
-        fs::create_dir_all(&dir)?;
-        let data: Vec<Vec<Value>> = rows
-            .into_iter()
-            .map(|mut r| {
-                r.push(value.clone().map_or(Value::Null, Value::String));
-                r
-            })
-            .collect();
-        let part = ViewResult {
-            columns: columns.clone(),
-            data,
-        };
-        let path = dir.join("part-0.parquet");
-        let mut file =
-            fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        summary.merge(
-            writer
-                .write_with_summary(&part, &mut file)
-                .with_context(|| format!("writing {}", path.display()))?,
-        );
+        let mut full = Vec::new();
+        file.write(&self.pending, &mut full)
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        if !full.is_empty() {
+            self.open()?
+                .write_all(&full)
+                .with_context(|| format!("writing {}", self.path.display()))?;
+        }
+        self.pending.clear();
+        self.file = Some(file);
+        Ok(())
+    }
+
+    /// Write the rest of the file and move it to `path`.
+    fn finish(
+        mut self,
+        writer: &ParquetWriter,
+        columns: &[ColumnInfo],
+        path: &Path,
+    ) -> Result<WriteSummary> {
+        if self.file.is_none() || !self.pending.is_empty() {
+            self.encode(writer, columns)?;
+        }
+        let mut out = self.open()?;
+        let summary = self
+            .file
+            .take()
+            .expect("encoded above")
+            .finish(&mut out)
+            .with_context(|| format!("writing {}", path.display()))?;
         // On disk before the rename that publishes it, so a crash after the
         // rename cannot leave an empty or cut-short file in the table.
-        file.sync_all()
+        out.sync_all()
             .with_context(|| format!("writing {}", path.display()))?;
+        drop(out);
+        fs::rename(&self.path, path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(summary)
     }
-    fs::create_dir_all(&staging)?;
-    replace(&staging, table_dir)?;
-    Ok((total, summary))
 }
 
 /// Put the table at `staged` in place of `table_dir`: the old one is renamed
@@ -301,6 +411,7 @@ pub fn replace(staged: &Path, table_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::datatypes::Int64Type;
 
     #[test]
     fn an_unpartitioned_tables_files_are_its_part_files() {
@@ -437,6 +548,50 @@ mod tests {
         assert_eq!(lookup.get("b").map(String::as_str), Some("KANO"));
     }
 
+    /// More rows than a row group and than the batches they are encoded in,
+    /// the partitions taking turns.
+    #[test]
+    fn rows_given_one_at_a_time_come_back_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = dir.path().join("t");
+        fs::create_dir_all(table.join("country=OLD")).unwrap();
+        let columns = vec![ColumnInfo::new("n", ColumnType::Integer)];
+        let mut t = PartitionedTable::create(&table, "country", columns).unwrap();
+        let of = |n: usize| match n % 4 {
+            0 => None,
+            1 => Some("NGA".to_string()),
+            _ => Some("SLE".to_string()),
+        };
+        let total = 2 * ROW_GROUP_ROWS + 2 * BATCH_ROWS + 6;
+        for n in 0..total {
+            t.push(vec![json!(n)], of(n)).unwrap();
+        }
+        // The old table is there until the new one is finished.
+        assert!(table.join("country=OLD").exists());
+        let (rows, summary) = t.finish().unwrap();
+        assert_eq!(rows, total);
+        assert!(summary.is_empty());
+        assert!(!table.join("country=OLD").exists());
+        assert_eq!(table_files(&table, "country").len(), 3);
+        for (value, dir) in [
+            (None, NULL_PARTITION),
+            (Some("NGA"), "NGA"),
+            (Some("SLE"), "SLE"),
+        ] {
+            let file = table.join(format!("country={dir}/part-0.parquet"));
+            let mut got = Vec::new();
+            for batch in open_parquet(&file).unwrap().build().unwrap() {
+                let batch = batch.unwrap();
+                let n = batch.column(0).as_primitive::<Int64Type>();
+                got.extend(n.values().iter().map(|n| *n as usize));
+                let country = strings(batch.column(1)).unwrap();
+                assert!(country.iter().all(|c| c.as_deref() == value), "{dir}");
+            }
+            let expected: Vec<usize> = (0..total).filter(|n| of(*n).as_deref() == value).collect();
+            assert!(got == expected, "{dir}");
+        }
+    }
+
     #[test]
     fn rewriting_replaces_old_partitions() {
         let dir = tempfile::tempdir().unwrap();
@@ -464,14 +619,14 @@ mod tests {
         ];
         let both = result(&["campaign_id", "location_id"], vec![]);
         assert_eq!(
-            rule_for(&both, &lookups).map(|(l, i)| (l.key.as_str(), i)),
+            rule_for(&both.columns, &lookups).map(|(l, i)| (l.key.as_str(), i)),
             Some(("location_id", 1))
         );
         let campaign = result(&["campaign_id"], vec![]);
         assert_eq!(
-            rule_for(&campaign, &lookups).map(|(l, _)| l.table.as_str()),
+            rule_for(&campaign.columns, &lookups).map(|(l, _)| l.table.as_str()),
             Some("campaign_calendar")
         );
-        assert!(rule_for(&result(&["x"], vec![]), &lookups).is_none());
+        assert!(rule_for(&result(&["x"], vec![]).columns, &lookups).is_none());
     }
 }
