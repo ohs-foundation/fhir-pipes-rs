@@ -125,9 +125,33 @@ debug = "line-tables-only"
 
 # Dependencies are optimised in debug builds too. They are compiled once and
 # cached, and the tests spend most of their time in them (the FHIRPath and
-# map engines, arrow, parquet).
+# map engines, arrow, parquet). No debug information for them: it slows the
+# build and is a third of target/. Backtraces still name their functions.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+# Except the procedural macros that take the longest to compile: they run in
+# the compiler, not in the program, and optimising them takes longer than it
+# saves.
+[profile.dev.package]
+syn = { opt-level = 0 }
+synstructure = { opt-level = 0 }
+async-recursion = { opt-level = 0 }
+async-trait = { opt-level = 0 }
+clap_derive = { opt-level = 0 }
+displaydoc = { opt-level = 0 }
+futures-macro = { opt-level = 0 }
+num_enum_derive = { opt-level = 0 }
+phf_macros = { opt-level = 0 }
+serde_derive = { opt-level = 0 }
+thiserror-impl = { opt-level = 0 }
+tokio-macros = { opt-level = 0 }
+tracing-attributes = { opt-level = 0 }
+yoke-derive = { opt-level = 0 }
+zerocopy-derive = { opt-level = 0 }
+zerofrom-derive = { opt-level = 0 }
+zerovec-derive = { opt-level = 0 }
 
 [workspace]
 members = ["crates/sof", "crates/sof-lint", "crates/dhis2"]
