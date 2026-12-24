@@ -282,11 +282,19 @@ fn runs_and_log_are_served() {
     assert!(log.contains("== views"), "{log}");
     let (_, tail) = s.get(&format!("/runs/{id}/log?tail=2"));
     assert_eq!(tail.lines().count(), 2, "{tail}");
-    let (status, text) = s.get("/status");
-    assert_eq!(status, 200);
-    let st: Value = serde_json::from_str(&text).unwrap();
+    // The server records a run's end just before it clears the current run.
+    let started = Instant::now();
+    let st = loop {
+        let (status, text) = s.get("/status");
+        assert_eq!(status, 200);
+        let st: Value = serde_json::from_str(&text).unwrap();
+        if st["current"].is_null() {
+            break st;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{st}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(st["last"]["id"], id);
-    assert!(st["current"].is_null());
     // A run with no log file has an empty log, tailed or not.
     fs::remove_file(data(&config).join(format!(".serve/runs/{id}/log"))).unwrap();
     assert_eq!(s.get(&format!("/runs/{id}/log")), (200, String::new()));
