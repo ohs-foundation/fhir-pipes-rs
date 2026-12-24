@@ -213,10 +213,9 @@ impl Digit {
             };
             let mut new = 0;
             for row in rows {
-                if row["id"]
-                    .as_str()
-                    .is_none_or(|id| seen.insert(id.to_string()))
-                {
+                // A row without an id is known by all of it.
+                let id = row["id"].as_str().map(str::to_string);
+                if seen.insert(id.unwrap_or_else(|| row.to_string())) {
                     new += 1;
                     each(row)?;
                 }

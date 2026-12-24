@@ -136,6 +136,22 @@ fn pages_go_on_when_a_service_gives_fewer_rows_than_asked() {
 }
 
 #[test]
+fn a_service_that_ignores_the_offset_is_read_once() {
+    let server = Server::run();
+    sign_ins(&server, 1);
+    server.expect(
+        Expectation::matching(request::method_path("POST", "/facility/v1/_search"))
+            .times(2)
+            .respond_with(json_encoded(json!({"Facilities": [{"name": "no id"}]}))),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = digit(&server, "extract");
+    run.args(["--only", "facilities", "--out"]).arg(dir.path());
+    run.assert().success();
+    assert_eq!(ids(dir.path(), "DIGITFacility"), ["none"]);
+}
+
+#[test]
 fn each_hierarchy_gives_its_tree() {
     let server = Server::run();
     sign_ins(&server, 1);
