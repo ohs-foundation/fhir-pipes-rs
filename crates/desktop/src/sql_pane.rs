@@ -13,8 +13,7 @@ use gpui_kit::{Context, Entity, Task, Window, div, px};
 
 use crate::process::{self, Call, Outcome};
 use crate::trial;
-use crate::ui::muted;
-use crate::view_editor::strip;
+use crate::ui::{muted, strip};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {

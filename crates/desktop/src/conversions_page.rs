@@ -7,14 +7,15 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, PathPromptOptions, Subscription, Task, TestSupportExt as _,
-    Window, div, px,
+    AnyElement, App, Context, Entity, Subscription, Task, TestSupportExt as _, Window, div, px,
 };
 
 use crate::conversion_editor::{self, ConversionEditor};
 use crate::conversions::{self, About, Which};
 use crate::process;
-use crate::ui::{Col, Message, Tone, badge, body, card, header, list_head, list_row, muted, page};
+use crate::ui::{
+    Col, Message, Tone, badge, body, card, choose_folder, header, list_head, list_row, muted, page,
+};
 
 const COLS: [Col; 3] = [
     Col::new("Name", 0.3),
@@ -130,20 +131,9 @@ impl ConversionsPage {
     }
 
     fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
+        choose_folder("Add", window, cx, |this, folder, window, cx| {
+            this.add(&folder, window, cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(folder) = paths.first()
-            {
-                let _ = this.update_in(cx, |this, window, cx| this.add(folder, window, cx));
-            }
-        })
-        .detach();
     }
 
     fn add(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,6 +304,13 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(folder.join(map)).unwrap(), "theirs");
+        // One that is not text is not taken for one that is not there.
+        std::fs::write(folder.join(map), b"\xff").unwrap();
+        update(&page, cx, |this, window, cx| this.save(window, cx));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(folder.join(map)).unwrap(), b"\xff");
         // Closing asks too, and gives the edit up when told to.
         update(&page, cx, |this, window, cx| {
             editor(this).update(cx, |editor, cx| {

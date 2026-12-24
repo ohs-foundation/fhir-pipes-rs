@@ -14,8 +14,7 @@ use crate::jobs::{duration, local_time, thousands};
 use crate::source_form::{Done, SourceForm};
 use crate::source_page::{self, SourcePage};
 use crate::sources::{Kind, Source, Sources};
-use crate::ui::{Col, body, card, header, list_head, list_row, muted, page};
-use crate::view_editor::short;
+use crate::ui::{Col, body, card, header, list_head, list_row, muted, page, short};
 
 /// What the page asks for.
 pub enum Ask {

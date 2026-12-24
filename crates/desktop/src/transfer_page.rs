@@ -15,16 +15,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, SharedString, Subscription, Task, Window, div, px};
 
-use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{precise_duration, thousands};
-use crate::process::{self, Event, Outcome, Run};
+use crate::process::{self, Event, Outcome, Run, note_problem, why_failed};
 use crate::server_form::saved_secret;
 use crate::servers::Server;
 use crate::settings::typed_folder;
 use crate::transfer::{self, Found, Mode, Stamp, Tallies, Tally, Transfer, can_take, total};
 use crate::ui::{
     Col, Message, Output, body, card, choose_path, follow, header, labelled, list_head, list_row,
-    muted, on_enter, page,
+    muted, on_enter, page, server_names,
 };
 
 const PREVIEW_COLS: [Col; 5] = [
@@ -88,7 +87,7 @@ impl TransferPage {
     pub fn new(servers: &[Server], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let servers = takers(servers);
         // None is chosen at first: it is written to.
-        let server = cx.new(|cx| SelectState::new(names(&servers), None, window, cx));
+        let server = cx.new(|cx| SelectState::new(server_names(&servers), None, window, cx));
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Folder of an export"));
         let mut subscriptions = on_enter(&[&folder], window, cx, |this, _, cx| this.preview(cx));
         subscriptions.push(cx.subscribe(&folder, |this, _, event, cx| {
@@ -130,7 +129,7 @@ impl TransferPage {
             .iter()
             .position(|s| Some(&s.id) == before.as_ref())
             .map(|row| IndexPath::default().row(row));
-        let names = names(&self.servers);
+        let names = server_names(&self.servers);
         self.server.update(cx, |server, cx| {
             server.set_items(names, window, cx);
             server.set_selected_index(row, window, cx);
@@ -557,10 +556,6 @@ fn previewed(transfer: &Transfer, tallies: &Tallies) -> Message {
 
 fn takers(servers: &[Server]) -> Vec<Server> {
     servers.iter().filter(|s| can_take(s)).cloned().collect()
-}
-
-fn names(servers: &[Server]) -> Vec<SharedString> {
-    servers.iter().map(|s| s.name.clone().into()).collect()
 }
 
 impl Render for TransferPage {

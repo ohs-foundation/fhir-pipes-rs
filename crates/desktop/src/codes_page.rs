@@ -12,9 +12,9 @@ use gpui_kit::{AnyElement, Context, Entity, EventEmitter, SharedString, Subscrip
 use gpui_kit::{TestSupportExt as _, Window, div, px};
 
 use crate::codes::{self, Added, Codes};
+use crate::jobs::counted;
 use crate::process;
 use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
-use crate::view_editor::counted;
 
 const COLS: [Col; 4] = [
     Col::new("Name", 0.44),

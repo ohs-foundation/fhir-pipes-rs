@@ -177,6 +177,15 @@ fn is_json(text: &str) -> bool {
     serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
 }
 
+/// The text of the file, before it is replaced; `None` when there is none.
+pub fn text_on_disk(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Writes the file whole or not at all, and keeps who may read it.
 pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;

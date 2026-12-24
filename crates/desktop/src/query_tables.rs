@@ -3,27 +3,40 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::rc::Rc;
+use std::time::{Instant, SystemTime};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AsyncApp, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    Context, Div, Entity, EventEmitter, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::checks::{Checks, count_badge};
 use crate::codes;
-use crate::jobs::precise_duration;
+use crate::jobs::{counted, export_to_try, exports, precise_duration};
 use crate::process;
 use crate::progress::Progress;
 use crate::queries::{self, From, Table, Tables, table_name};
-use crate::ui::muted;
-use crate::view_editor::{counted, export_to_try, exports, first};
+use crate::ui::{choose_folder, first, muted, tick};
 use crate::views::{Library, View, Workbench, file_name};
 use crate::warehouses::Warehouses;
+
+/// The exports and the warehouses, with a name for each.
+fn sources(settings: &Path) -> Vec<(String, From)> {
+    let exports = exports(settings)
+        .into_iter()
+        .map(|(name, folder)| (name, From::Export(folder)));
+    let warehouses = Warehouses::read(settings)
+        .map(|w| w.warehouses)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| (format!("{} (warehouse)", w.name), From::Warehouse(w.id)));
+    exports.chain(warehouses).collect()
+}
 
 /// The person clicked this table or column, to have it in the query.
 pub struct Use(pub String, pub Kind);
@@ -63,6 +76,10 @@ enum State {
 pub struct QueryTables {
     settings: PathBuf,
     from: Option<From>,
+    /// The exports and the warehouses, with a name for each. `None` until they
+    /// are found.
+    known: Option<Rc<[(String, From)]>>,
+    finding: Option<Task<()>>,
     made: Option<Made>,
     state: State,
     /// The tables of value sets and concept maps, which are there whatever
@@ -84,6 +101,8 @@ impl QueryTables {
         QueryTables {
             settings: settings.to_path_buf(),
             from: None,
+            known: None,
+            finding: None,
             made: None,
             state: State::Empty,
             codes: codes::tables(settings),
@@ -134,6 +153,7 @@ impl QueryTables {
     /// The page was opened: what the tables are of may have changed.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.look_at_codes(cx);
+        self.find_sources(cx);
         // Such as the sample data, once it is removed.
         if matches!(&self.from, Some(From::Export(folder)) if !folder.is_dir()) {
             self.from = None;
@@ -263,47 +283,39 @@ impl QueryTables {
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
+        choose_folder("Choose", window, cx, |this, folder, _, cx| {
+            this.choose(From::Export(folder), cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(folder) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.choose(From::Export(folder), cx));
-            }
-        })
-        .detach();
     }
 
-    /// The exports and the warehouses, with a name for each.
-    fn sources(&self) -> Vec<(String, From)> {
-        let exports = exports(&self.settings)
-            .into_iter()
-            .map(|(name, folder)| (name, From::Export(folder)));
-        let warehouses = Warehouses::read(&self.settings)
-            .map(|w| w.warehouses)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| (format!("{} (warehouse)", w.name), From::Warehouse(w.id)));
-        exports.chain(warehouses).collect()
+    /// Looks for what can be chosen. A folder can be on a disk that is slow
+    /// to answer, so not while the page is drawn.
+    fn find_sources(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let finding = cx.background_spawn(async move { sources(&settings) });
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let known = finding.await;
+            let _ = this.update(cx, |this, cx| {
+                this.known = Some(known.into());
+                cx.notify();
+            });
+        }));
     }
 
     /// The button that chooses where the tables are from.
     pub fn source_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let known = self.sources();
+        let known = self.known.clone();
         let current = self.from.clone();
         let label = match &current {
             None => "Choose an export".to_string(),
             Some(from) => known
                 .iter()
+                .flat_map(|known| known.iter())
                 .find(|(_, other)| other == from)
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| match from {
                     From::Export(folder) => file_name(folder),
+                    From::Warehouse(_) if known.is_none() => "Warehouse".to_string(),
                     From::Warehouse(_) => "A removed warehouse".to_string(),
                 }),
         };
@@ -312,7 +324,8 @@ impl QueryTables {
             .label(label)
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
-                let menu = known.iter().fold(menu, |menu, (name, from)| {
+                let known = known.iter().flat_map(|known| known.iter());
+                let menu = known.fold(menu, |menu, (name, from)| {
                     let (this, chosen) = (this.clone(), from.clone());
                     menu.item(
                         PopupMenuItem::new(name.clone())
@@ -434,18 +447,6 @@ impl QueryTables {
             .test_support()
         });
         div().v_flex().child(head).children(columns)
-    }
-}
-
-/// Draws the page again while something runs, for the time it shows. Never
-/// ends by itself.
-pub async fn tick<T: 'static, R>(this: WeakEntity<T>, mut cx: AsyncApp) -> R {
-    loop {
-        let pause = Duration::from_millis(100);
-        cx.background_executor().timer(pause).await;
-        if this.update(&mut cx, |_, cx| cx.notify()).is_err() {
-            return std::future::pending().await;
-        }
     }
 }
 

@@ -1,5 +1,5 @@
 // ABOUTME: Saved export jobs and the history of what was run, and the settings files they are kept in.
-// ABOUTME: A job names its saved server by id; neither file holds a secret or a resource.
+// ABOUTME: Also the exports there are, from both. A job names its server by id; neither file holds a secret or a resource.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::export::Filter;
 use crate::process::Outcome;
+use crate::sample;
 use crate::settings;
+use crate::views::file_name;
 
 /// The most runs that are kept; the oldest are dropped.
 const RUNS_KEPT: usize = 200;
@@ -227,6 +229,49 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
+/// Such as `1 row` or `2,000 rows`.
+pub fn counted(n: u64, what: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{} {what}{s}", thousands(n))
+}
+
+/// The folders of the exports that were run and of the saved jobs, newest
+/// first, and of the sample data, with a name for each.
+pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
+    let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
+    let jobs = Jobs::read(settings).map(|j| j.jobs).unwrap_or_default();
+    let all = runs
+        .into_iter()
+        .map(|run| (run.name.unwrap_or(run.server), run.out))
+        .chain(jobs.into_iter().map(|job| (job.name, job.out)));
+    let mut exports: Vec<(String, PathBuf)> = Vec::new();
+    for (name, folder) in all {
+        if exports.iter().all(|(_, other)| *other != folder) && folder.is_dir() {
+            exports.push((format!("{name}, {}", file_name(&folder)), folder));
+        }
+    }
+    if sample::is_there(settings) {
+        exports.push((sample::NAME.to_string(), sample::folder(settings)));
+    }
+    exports
+}
+
+/// The export to begin with: the newest that finished and has resources of
+/// this type, else one that did not finish, else the newest.
+pub fn export_to_try(settings: &Path, resource: Option<&str>) -> Option<PathBuf> {
+    let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
+    let finished = |folder: &PathBuf| {
+        let last = runs.iter().find(|run| run.out == *folder);
+        last.is_none_or(|run| run.outcome == Outcome::Succeeded)
+    };
+    let has_type =
+        |folder: &PathBuf| resource.is_none_or(|r| folder.join(format!("{r}.ndjson")).is_file());
+    let folders: Vec<PathBuf> = exports(settings).into_iter().map(|(_, f)| f).collect();
+    let rank = |folder: &&PathBuf| (!has_type(folder), !finished(folder));
+    // The first of the best, as `min_by_key` gives.
+    folders.iter().min_by_key(rank).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +381,46 @@ mod tests {
             [59, 60, 3725].map(duration),
             ["59 s", "1 min 0 s", "1 h 2 min"]
         );
+    }
+
+    #[test]
+    fn an_export_that_finished_and_has_the_type_is_tried_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path();
+        assert_eq!(export_to_try(settings, None), None);
+        // Oldest first.
+        let runs = [
+            ("old", "Patient", Outcome::Succeeded),
+            ("good", "Encounter", Outcome::Succeeded),
+            ("failed", "Observation", Outcome::Failed("HTTP 500".into())),
+        ];
+        let mut history = History::read(settings).unwrap();
+        for (name, resource, outcome) in runs {
+            let out = settings.join(name);
+            std::fs::create_dir(&out).unwrap();
+            std::fs::write(out.join(format!("{resource}.ndjson")), "").unwrap();
+            history
+                .add(Record {
+                    job: None,
+                    name: None,
+                    server: "Clinic".into(),
+                    types: vec![resource.into()],
+                    filter: String::new(),
+                    out,
+                    started: jiff::Timestamp::now(),
+                    seconds: 1,
+                    outcome,
+                    counts: Default::default(),
+                })
+                .unwrap();
+        }
+        let tried = |resource| {
+            let folder = export_to_try(settings, resource).unwrap();
+            file_name(&folder)
+        };
+        assert_eq!(tried(None), "good");
+        assert_eq!(tried(Some("Patient")), "old");
+        assert_eq!(tried(Some("Observation")), "failed");
+        assert_eq!(tried(Some("Procedure")), "good");
     }
 }

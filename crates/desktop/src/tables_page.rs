@@ -50,6 +50,8 @@ pub struct TablesPage {
     /// The input folder as it was last looked at, and what was found there.
     looked_at: String,
     types: Result<BTreeSet<String>, String>,
+    /// Reads `types`.
+    looking: Option<Task<()>>,
     /// The output folder that follows from the input folder. Another one was
     /// typed or chosen.
     default_out: String,
@@ -102,6 +104,7 @@ impl TablesPage {
             format,
             looked_at: String::new(),
             types: Ok(BTreeSet::new()),
+            looking: None,
             default_out: String::new(),
             left_out: BTreeSet::new(),
             running: None,
@@ -186,7 +189,8 @@ impl TablesPage {
         }
     }
 
-    /// Reads the views folder and the input folder again.
+    /// Reads the views folder and the input folder again. The input folder can
+    /// be on a disk that is slow to answer, so it is read in the background.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.library = Library::of(&self.settings);
         let checks = self.checks.get_or_insert_with(|| {
@@ -201,12 +205,20 @@ impl TablesPage {
             self.made.clear();
             self.lines.clear();
             self.message = Message::None;
+            self.types = Ok(BTreeSet::new());
         }
-        self.types = if dir.is_empty() {
-            Ok(BTreeSet::new())
-        } else {
-            types_in(&typed_folder(&dir)).map_err(|e| format!("Could not read the folder: {e}"))
-        };
+        self.looking = (!dir.is_empty()).then(|| {
+            let folder = typed_folder(&dir);
+            let reading = cx.background_spawn(async move { types_in(&folder) });
+            cx.spawn(async move |this, cx| {
+                let types = reading.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.types = types.map_err(|e| format!("Could not read the folder: {e}"));
+                    this.looking = None;
+                    cx.notify();
+                });
+            })
+        });
         let out = if dir.is_empty() {
             String::new()
         } else {
@@ -261,7 +273,9 @@ impl TablesPage {
         self.made.clear();
         self.lines.clear();
         self.progress = Progress::default();
-        self.message = if self.chosen().is_empty() {
+        self.message = if self.chosen().is_empty() && self.looking.is_some() {
+            Message::Problem("The folder is still being read.".into())
+        } else if self.chosen().is_empty() {
             Message::Problem("Choose at least one table.".into())
         } else if out.is_empty() {
             Message::Problem("Choose an output folder.".into())
@@ -505,6 +519,8 @@ impl TablesPage {
                 "Choose the folder of an export to see the tables it can make.",
                 cx,
             ));
+        } else if self.looking.is_some() && found.is_empty() {
+            list = list.child(muted("Reading the folder…", cx));
         } else if !missing.is_empty() {
             let resources: BTreeSet<&str> = missing.iter().map(|v| v.resource.as_str()).collect();
             let resources: Vec<&str> = resources.into_iter().collect();
@@ -675,6 +691,13 @@ mod tests {
             .update(cx, |page, window, cx| {
                 assert!(page.chosen().is_empty());
                 page.use_view("Patients", Some(dir.path()), window, cx);
+                page.make(cx);
+                assert!(page.message.problem().contains("still being read"));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |page, window, cx| {
                 assert!(!page.left_out.contains("Patients"));
                 assert!(page.left_out.contains("Encounters"));
                 let names: Vec<_> = page.chosen().iter().map(|v| v.name.clone()).collect();
@@ -685,6 +708,11 @@ mod tests {
                 page.out
                     .update(cx, |out, cx| out.set_value("/mine", window, cx));
                 page.use_export(Path::new("/nonexistent"), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |page, _, cx| {
                 assert!(page.types.is_err() && page.chosen().is_empty());
                 assert_eq!(page.out.read(cx).value(), "/mine");
                 page.make(cx);
@@ -705,8 +733,11 @@ mod tests {
             window
                 .update(cx, |page, window, cx| {
                     page.use_view("Patients", Some(dir.path()), window, cx);
-                    page.create(window, cx);
                 })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |page, window, cx| page.create(window, cx))
                 .unwrap();
             cx.run_until_parked();
             assert!(cx.has_pending_prompt());
