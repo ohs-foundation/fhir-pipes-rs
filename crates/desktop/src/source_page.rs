@@ -143,6 +143,8 @@ impl SourcePage {
 
     fn problem(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.step = None;
+        // What an earlier run wrote is not about this problem.
+        self.lines.clear();
         self.message = Message::Problem(why.into());
         cx.notify();
     }

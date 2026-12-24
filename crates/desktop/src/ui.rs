@@ -2,13 +2,13 @@
 // ABOUTME: Also the folder dialog, and how a page follows the events of a running fhir-pipes.
 
 use async_channel::Receiver;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, Hsla, MouseButton, PathPromptOptions, Pixels,
-    SharedString, Stateful, Window, div, px, relative,
+    SharedString, Stateful, Subscription, Window, div, px, relative,
 };
 
 use crate::process::Event;
@@ -235,6 +235,22 @@ fn cells_in(cols: &[Col], cells: impl IntoIterator<Item = AnyElement>) -> Div {
                 .when(col.number, |this| this.text_right())
                 .child(cell)
         }))
+}
+
+/// Enter in one of these fields does what the form's main button does.
+pub fn on_enter<T: 'static>(
+    fields: &[&Entity<InputState>],
+    cx: &mut Context<T>,
+    then: fn(&mut T, &mut Context<T>),
+) -> Vec<Subscription> {
+    let listen = |field: &&Entity<InputState>| {
+        cx.subscribe(*field, move |this, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                then(this, cx)
+            }
+        })
+    };
+    fields.iter().map(listen).collect()
 }
 
 /// A field with its name above it.

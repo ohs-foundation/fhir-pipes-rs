@@ -34,9 +34,9 @@ impl EventEmitter<ServersChanged> for ServersPage {}
 const COLS: [Col; 5] = [
     Col::new("Name", 0.22),
     Col::new("Type", 0.18),
-    Col::new("Address", 0.34),
+    Col::new("Address", 0.31),
     Col::new("Sign-in", 0.17),
-    Col::new("", 0.09),
+    Col::new("", 0.12),
 ];
 
 impl ServersPage {

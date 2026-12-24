@@ -14,7 +14,7 @@ use crate::process::{self, Event, Outcome, Run};
 use crate::server_form::{position, secret_of};
 use crate::servers::new_id;
 use crate::sources::{SignIn, Source, Sources};
-use crate::ui::{Message, body, follow, header, labelled, muted, output_lines, page};
+use crate::ui::{Message, body, follow, header, labelled, muted, on_enter, output_lines, page};
 
 /// The form is finished: with the changed sources, or with nothing changed.
 pub enum Done {
@@ -42,7 +42,7 @@ pub struct SourceForm {
     test: Option<Run>,
     lines: Vec<SharedString>,
     message: Message,
-    _sign_in_changed: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<Done> for SourceForm {}
@@ -79,6 +79,12 @@ impl SourceForm {
             let row = position(&SignIn::ALL, source.sign_in);
             SelectState::new(titles, Some(IndexPath::default().row(row)), window, cx)
         });
+        let mut subscriptions = on_enter(&[&name, &url, &instance, &user, &secret], cx, Self::save);
+        subscriptions.push(
+            cx.subscribe(&sign_in, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
+                cx.notify()
+            }),
+        );
         SourceForm {
             sources,
             id: source_id(&saved),
@@ -86,10 +92,7 @@ impl SourceForm {
             name,
             url,
             instance,
-            _sign_in_changed: cx
-                .subscribe(&sign_in, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
-                    cx.notify()
-                }),
+            _subscriptions: subscriptions,
             sign_in,
             user,
             secret,
@@ -141,11 +144,16 @@ impl SourceForm {
 
     fn problem(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.busy = false;
+        // What an earlier run wrote is not about this problem.
+        self.lines.clear();
         self.message = Message::Problem(why.into());
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let (source, secret) = match self.entered(cx) {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),
@@ -340,6 +348,15 @@ impl Render for SourceForm {
 impl SourceForm {
     pub fn problem_shown(&self) -> &str {
         self.message.problem()
+    }
+
+    pub fn press_enter(&self, cx: &mut Context<Self>) {
+        self.name.update(cx, |_, cx| {
+            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            })
+        });
     }
 
     pub fn save_for_test(&mut self, cx: &mut Context<Self>) {

@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
-use crate::ui::{Message, body, choose_path, header, labelled, muted, page};
+use crate::ui::{Message, body, choose_path, header, labelled, muted, on_enter, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
 
@@ -48,7 +48,7 @@ pub struct WarehouseForm {
     /// The Keychain is being written.
     busy: bool,
     message: Message,
-    _source_chosen: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<Done> for WarehouseForm {}
@@ -106,16 +106,19 @@ impl WarehouseForm {
             Some(w) => w.views.iter().cloned().collect(),
             None => FIRST_VIEWS.map(String::from).into(),
         };
+        let mut subscriptions = on_enter(&[&name, &folder, &schema, &connection], cx, Self::save);
+        subscriptions.push(
+            cx.subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
+                cx.notify()
+            }),
+        );
         WarehouseForm {
             warehouses,
             id: w.map_or_else(new_id, |w| w.id.clone()),
             servers,
             views,
             name,
-            _source_chosen: cx
-                .subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
-                    cx.notify()
-                }),
+            _subscriptions: subscriptions,
             source,
             files,
             folder,
@@ -177,6 +180,9 @@ impl WarehouseForm {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let (warehouse, connection) = match self.entered(cx) {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),
