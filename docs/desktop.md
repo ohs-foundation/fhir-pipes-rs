@@ -42,6 +42,22 @@ Click **Open files…** on Start and choose NDJSON files, Bundles or JSON resour
 
 Open **External sources** and add your DHIS2 server. Its org units, indicators and values are imported as FHIR resources. See [dhis2.md](dhis2.md) for what they become.
 
+## Copy to another server
+
+**Copy to a server** sends an export to a second FHIR server. The resources are sent as they are and keep their ids. After an export, **Copy to a server…** on the Exports page opens it with that export.
+
+1. Choose the export, the server to copy to, and the resource types.
+2. Click **Preview**. It counts what would be sent and sends nothing.
+3. Click the button that says how many resources go to which server, such as "Send 1,078 resources to Test server".
+
+![The Copy to a server page after a preview, with the resources of each type that would be sent](images/desktop-copy.png)
+
+A resource on that server with the same type and id is replaced. The next copy sends only what changed.
+
+Nothing is deleted unless you turn on "Delete from the server what was copied before and is gone from the export". The preview then counts the resources to delete. If more than 20% of a type is gone, none of that type is deleted, because the export may be incomplete.
+
+See [sync.md](sync.md) for how the copy works and what the other server must allow.
+
 ## Views
 
 A view says which fields of a resource become the columns of a table. It is a SQL on FHIR ViewDefinition, described in [views.md](views.md). The app comes with 13. **Edit a copy** makes one your own, and **New view** starts from nothing.
@@ -68,7 +84,7 @@ Queries and OMOP use [DuckDB](https://duckdb.org), which is inside the app.
 
 ## Warehouses
 
-A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL.
+A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL: all tables or only some, and replacing them each time or writing only what changed.
 
 ## OMOP
 

@@ -46,6 +46,9 @@ pub struct WarehouseForm {
     locations: bool,
     to_database: bool,
     schema: Entity<InputState>,
+    /// The chosen views whose tables are not loaded into the database.
+    not_loaded: BTreeSet<String>,
+    only_changes: bool,
     connection: Entity<InputState>,
     /// The Keychain is being written.
     busy: bool,
@@ -137,6 +140,8 @@ impl WarehouseForm {
             chosen,
             locations: w.is_some_and(|w| w.locations),
             to_database,
+            not_loaded: w.map_or_else(BTreeSet::new, |w| w.not_loaded.iter().cloned().collect()),
+            only_changes: w.is_some_and(|w| w.only_changes),
             schema,
             connection,
             busy: false,
@@ -173,6 +178,8 @@ impl WarehouseForm {
                 .collect(),
             locations: self.locations,
             schema: self.to_database.then(|| text(&self.schema)),
+            not_loaded: self.not_loaded.iter().cloned().collect(),
+            only_changes: self.only_changes,
         }
         .checked()?;
         if !self.to_database {
@@ -348,6 +355,66 @@ impl WarehouseForm {
     }
 }
 
+impl WarehouseForm {
+    /// Where in PostgreSQL the tables go, which of them, and how.
+    fn database_fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.views.iter().filter(|v| self.chosen.contains(&v.name));
+        let tables = chosen.map(|view| {
+            let name = view.name.clone();
+            self.check(
+                format!("load-{name}"),
+                view.title.clone(),
+                !self.not_loaded.contains(&name),
+                cx,
+                move |this, checked| {
+                    if checked {
+                        this.not_loaded.remove(&name);
+                    } else {
+                        this.not_loaded.insert(name.clone());
+                    }
+                },
+            )
+        });
+        let how = if self.only_changes {
+            "Each refresh writes only the rows of the resources that changed. Every table needs a \
+             column with the resource's id, as the app's own views have."
+        } else {
+            "Tables with the same names in this schema are replaced on each refresh."
+        };
+        div()
+            .v_flex()
+            .gap(px(14.))
+            .pl(px(24.))
+            .child(labelled(
+                "Connection string",
+                Input::new(&self.connection).disabled(self.busy),
+            ))
+            .child(labelled(
+                "Schema",
+                Input::new(&self.schema).disabled(self.busy),
+            ))
+            .when(!self.chosen.is_empty(), |this| {
+                this.child(labelled(
+                    "Tables to load",
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_x_4()
+                        .gap_y_2()
+                        .children(tables),
+                ))
+            })
+            .child(self.check(
+                "only-changes",
+                "Write only what changed, instead of replacing the tables",
+                self.only_changes,
+                cx,
+                |this, checked| this.only_changes = checked,
+            ))
+            .child(muted(how, cx))
+    }
+}
+
 impl Render for WarehouseForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy;
@@ -386,18 +453,7 @@ impl Render for WarehouseForm {
                 cx,
                 |this, checked| this.to_database = checked,
             ))
-            .when(self.to_database, |this| {
-                this.child(labelled(
-                    "Connection string",
-                    Input::new(&self.connection).disabled(busy),
-                ))
-                .child(labelled("Schema", Input::new(&self.schema).disabled(busy)))
-                .child(muted(
-                    "Tables with the same names in this schema are replaced on each \
-                             refresh.",
-                    cx,
-                ))
-            });
+            .children(self.to_database.then(|| self.database_fields(cx)));
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
             None => "Add warehouse".into(),
