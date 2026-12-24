@@ -242,7 +242,7 @@ fn bind(s: &Settings, stage: &stage::Stage, a: &Artifact) -> Result<Option<Bind>
 
 /// `read_parquet` over `files`, with a partition directory's value read as
 /// text, so `country=123` is the string `123` as it is in the views' tables.
-fn read_parquet(files: &[std::path::PathBuf]) -> String {
+pub(crate) fn read_parquet(files: &[std::path::PathBuf]) -> String {
     let list: Vec<String> = files.iter().map(|f| sql_path(f)).collect();
     format!(
         "read_parquet([{}], hive_partitioning = true, union_by_name = true, \

@@ -15,6 +15,7 @@
 
 mod check;
 mod diagnostic;
+pub(crate) use diagnostic::position;
 mod rows;
 pub mod run;
 mod test_cases;

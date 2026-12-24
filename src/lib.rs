@@ -26,6 +26,7 @@ pub mod mapping;
 mod population;
 mod profile;
 mod progress;
+mod query;
 mod raster;
 pub mod redact;
 pub mod report;
@@ -129,6 +130,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Views(args) => {
             progress::run("views run", args.progress(), || views::run(&args))
         }
+        cli::Command::Query(args) => query::run(&args),
         cli::Command::Libraries(args) => library::run(&args),
         cli::Command::Terminology(command) => terminology::run(&command),
         cli::Command::Map(command) => mapping::cli::run(&command),
