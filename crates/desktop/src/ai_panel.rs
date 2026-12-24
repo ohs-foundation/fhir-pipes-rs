@@ -1,4 +1,4 @@
-// ABOUTME: The panel beside a view where a person says what they want and Claude or Gemini drafts it.
+// ABOUTME: The panel beside a view or a query where a person says what they want and Claude or Gemini drafts it.
 // ABOUTME: It gives the checked draft to the editor, and shows the text that is sent.
 
 use std::path::{Path, PathBuf};
@@ -9,25 +9,26 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, px,
+    App, Context, Entity, EventEmitter, Pixels, SharedString, Subscription, Task, Window, div, px,
 };
 
-use crate::ai::{Choices, Service, Tokens};
-use crate::draft::{self, Draft, Step, Wish};
+use crate::ai::{Choices, Provider, Service, Tokens};
+use crate::draft::{self, Draft, Step, Subject, Wish};
 use crate::jobs::{precise_duration, thousands};
 use crate::process;
-use crate::settings_page::{ChoicesSaved, OpenSettings, saved_key, what_is_sent};
+use crate::settings_page::{ChoicesSaved, OpenSettings, saved_key};
 use crate::ui::{Message, muted, output_lines, section};
 
-/// A draft for the editor: a view's JSON.
+/// How wide the panel is.
+pub const WIDTH: Pixels = px(340.);
+
+/// A draft for the editor: a view's JSON or a query's SQL.
 pub struct Drafted(pub String);
 
 pub struct AiPanel {
     settings: PathBuf,
-    /// The view as it is in the editor.
-    view: String,
-    /// The export it is tried on.
-    data: Option<PathBuf>,
+    /// What is in the editor.
+    subject: Subject,
     choices: Result<Choices, String>,
     request: Entity<TextareaState>,
     /// The draft that is being made. Dropping it gives up on it.
@@ -44,10 +45,21 @@ pub struct AiPanel {
 impl EventEmitter<Drafted> for AiPanel {}
 
 impl AiPanel {
-    pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: &Path,
+        subject: Subject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let request = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Such as: a row for each blood pressure, with the patient and date")
+            TextareaState::new(window, cx).placeholder(match subject {
+                Subject::View { .. } => {
+                    "Such as: a row for each blood pressure, with the patient and date"
+                }
+                Subject::Query { .. } => {
+                    "Such as: how many patients had a visit each month, by gender?"
+                }
+            })
         });
         let subscriptions = [
             cx.subscribe(&request, |this, _, event: &InputEvent, cx| match event {
@@ -68,8 +80,7 @@ impl AiPanel {
         ];
         AiPanel {
             settings: settings.to_path_buf(),
-            view: String::new(),
-            data: None,
+            subject,
             choices: Choices::read(settings),
             request,
             drafting: None,
@@ -87,10 +98,9 @@ impl AiPanel {
         saved.is_ok_and(|saved| saved.has_key(saved.provider))
     }
 
-    /// The editor says what its view is now, each time that changes.
-    pub fn set_view(&mut self, view: String, data: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.view = view;
-        self.data = data;
+    /// The editor says what it has now, each time that changes.
+    pub fn set_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
+        self.subject = subject;
         self.sent = None;
         cx.notify();
     }
@@ -98,8 +108,7 @@ impl AiPanel {
     fn wish(&self, cx: &App) -> Wish {
         Wish {
             request: self.request.read(cx).value().trim().to_string(),
-            view: self.view.clone(),
-            data: self.data.clone(),
+            subject: self.subject.clone(),
         }
     }
 
@@ -167,14 +176,15 @@ impl AiPanel {
     fn drafted(&mut self, drafted: Result<Draft, String>, cx: &mut Context<Self>) {
         self.drafting = None;
         self.sent = None;
+        let word = self.subject.word();
         match drafted {
             Err(why) => self.message = Message::Problem(why.into()),
             Ok(draft) => {
                 self.tokens += draft.tokens;
                 self.note = (!draft.note.is_empty()).then(|| draft.note.into());
                 let errors = draft.problems.iter().filter(|p| p.error).count();
-                self.message = match (&draft.view, errors) {
-                    (None, _) => Message::Stopped("No view was drafted.".into()),
+                self.message = match (&draft.text, errors) {
+                    (None, _) => Message::Stopped(format!("No {word} was drafted.").into()),
                     (Some(_), 0) => Message::Good(
                         "The draft passed the check. Look at its rows before you save it.".into(),
                     ),
@@ -183,7 +193,7 @@ impl AiPanel {
                             .into(),
                     ),
                 };
-                if let Some(view) = draft.view {
+                if let Some(view) = draft.text {
                     cx.emit(Drafted(view));
                 }
             }
@@ -209,6 +219,21 @@ impl AiPanel {
     }
 }
 
+/// What goes to the service, in a few words.
+fn what_is_sent(provider: Provider, subject: &Subject) -> String {
+    let maker = provider.maker();
+    match subject {
+        Subject::View { .. } => format!(
+            "{maker} gets your request, the view, what is wrong with it, and the names of the \
+             fields in your export. It does not get their values or any rows."
+        ),
+        Subject::Query { .. } => format!(
+            "{maker} gets your request, the query as it is written, what is wrong with it, and \
+             the names of your tables and columns. It does not get any rows."
+        ),
+    }
+}
+
 impl Render for AiPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
@@ -227,8 +252,16 @@ impl Render for AiPanel {
         if !saved.has_key(provider) {
             return panel
                 .child(muted(
-                    "Describe a table in plain words, and Claude or Gemini drafts the view. \
-                     It needs your own API key for one of them.",
+                    match self.subject {
+                        Subject::View { .. } => {
+                            "Describe a table in plain words, and Claude or Gemini drafts the \
+                             view. It needs your own API key for one of them."
+                        }
+                        Subject::Query { .. } => {
+                            "Ask a question in plain words, and Claude or Gemini drafts the \
+                             query. It needs your own API key for one of them."
+                        }
+                    },
                     cx,
                 ))
                 .child(
@@ -260,7 +293,7 @@ impl Render for AiPanel {
         };
         let used = (self.tokens != Tokens::default()).then(|| {
             let count = thousands(self.tokens.read + self.tokens.written);
-            muted(format!("{count} tokens used for this view"), cx)
+            muted(format!("{count} tokens used here"), cx)
         });
         let label = if self.sent.is_some() {
             "Hide what is sent"
@@ -273,7 +306,7 @@ impl Render for AiPanel {
                     Textarea::new(&self.request)
                         .h(px(96.))
                         .disabled(self.drafting.is_some())
-                        .aria_label("What the table should have"),
+                        .aria_label("Your request"),
                 ),
             )
             .child(
@@ -287,7 +320,7 @@ impl Render for AiPanel {
             .children(self.message.line(cx))
             .children(self.note.clone().map(|note| div().child(note)))
             .children(used)
-            .child(muted(what_is_sent(provider), cx))
+            .child(muted(what_is_sent(provider, &self.subject), cx))
             .child(
                 div().h_flex().child(
                     Button::new("show-sent")
@@ -308,7 +341,6 @@ impl Render for AiPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::Provider;
     use gpui_kit::TestAppContext;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -318,9 +350,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cx.update(gpui_kit::init);
         let window = cx.add_window(|window, cx| {
-            let mut panel = AiPanel::new(dir.path(), window, cx);
-            panel.set_view("{\"name\": \"Mine\"}".into(), None, cx);
-            panel
+            let subject = Subject::View {
+                json: "{\"name\": \"Mine\"}".into(),
+                data: None,
+            };
+            AiPanel::new(dir.path(), subject, window, cx)
         });
         let panel = window.root(cx).unwrap();
         let got = Rc::new(RefCell::new(Vec::new()));
@@ -369,8 +403,8 @@ mod tests {
                 let why = panel.message.problem();
                 assert!(why.contains("Keychain"), "{why}");
 
-                let draft = |view: Option<&str>| Draft {
-                    view: view.map(str::to_string),
+                let draft = |text: Option<&str>| Draft {
+                    text: text.map(str::to_string),
                     note: "A row is a patient.".into(),
                     problems: Vec::new(),
                     tokens: Tokens::default(),
