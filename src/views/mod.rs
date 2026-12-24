@@ -7,14 +7,17 @@
 //!   validate  check a view's structure against the spec, offline
 //!   lint      check a view's FHIRPath against the FHIR core types, a FHIR package, or the
 //!             shareable subset
+//!   fields    list the fields of a FHIR type
 //!   test      run SQL-on-FHIR test-case files
 //!
 //! `rows` runs views and writes their rows, `check` reports validate's and
-//! lint's findings, `test_cases` runs test-case files, and `run` finds
-//! views and runs them in memory for `views run` and `refresh`.
+//! lint's findings, `fields` lists a type's fields, `test_cases` runs test-case
+//! files, and `run` finds views and runs them in memory for `views run` and
+//! `refresh`.
 
 mod check;
 mod diagnostic;
+mod fields;
 mod rows;
 pub mod run;
 mod test_cases;
@@ -166,6 +169,16 @@ enum ViewsCommand {
         #[arg(long, conflicts_with = "json")]
         sarif: bool,
     },
+    /// List the fields of a FHIR R4 or R5 type, for writing a view's paths;
+    /// with no type, list the resource types.
+    Fields {
+        /// A resource type or datatype, such as Patient or HumanName.
+        #[arg(value_name = "TYPE")]
+        type_name: Option<String>,
+        /// Print them as JSON, with the fields of every type they lead to.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run SQL-on-FHIR test-case files (the official content-test format:
     /// `{resources, tests: [{title, view, expect | expectCount | expectColumns
     /// | expectError}]}`) in memory and report each case. Exits non-zero on any
@@ -301,6 +314,7 @@ async fn run_command(command: &ViewsCommand, color: bool) -> Result<()> {
             }
             Ok(())
         }
+        ViewsCommand::Fields { type_name, json } => fields::run(type_name.as_deref(), *json),
         ViewsCommand::Test {
             manifest,
             view,
