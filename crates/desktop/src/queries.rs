@@ -2,6 +2,7 @@
 // ABOUTME: Holds no window code. `fhir-pipes query` runs the SQL; a saved one is a SQLQuery Library's .sql and .toml.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::process::Outcome;
+use crate::process::{Call, Outcome};
 use crate::settings::make_private_dir;
 use crate::tables::{Format, Work, table_made, types_in};
 use crate::trial::{end, end_with, start};
@@ -228,17 +229,17 @@ pub async fn run(program: &Path, folder: &Path, sql: &str, limit: usize) -> Resu
         length: Option<usize>,
     }
     let wrong = |message| Wrong { message, at: None };
-    let args = vec![
+    let args: Vec<OsString> = vec![
         "query".into(),
         "--tables".into(),
         folder.into(),
         "--limit".into(),
         limit.to_string().into(),
-        // A query can start with a comment, which looks like an option.
-        "--".into(),
-        sql.into(),
+        "-".into(),
     ];
-    let ended = end(start(program, args).map_err(wrong)?).await;
+    // It can name a patient, and other users of the Mac can list arguments.
+    let call = Call::new(args, Vec::new()).with_input(sql);
+    let ended = end(start(program, call).map_err(wrong)?).await;
     if ended.outcome != Outcome::Succeeded {
         let Ok(Bad { error }) = serde_json::from_str(&ended.out) else {
             return Err(wrong(ended.why()));
@@ -642,7 +643,11 @@ mod tests {
             "rows":[[2,"2026-01-02"],[null,"x"]],"row_count":2,"truncated":true,"elapsed_ms":3.5}"#;
         let program = script(
             dir.path(),
-            &format!("printf '%s\\n' \"$@\" >&2\ncat <<'E'\n{answer}\nE\n"),
+            &format!(
+                "test \"$*\" = \"query --tables $3 --limit 5 -\" || exit 2\n\
+                 test \"$(cat)\" = \"$(printf -- '-- all\\nSELECT 1')\" || exit 3\n\
+                 cat <<'E'\n{answer}\nE\n"
+            ),
         );
         let got = wait(run(&program, dir.path(), "-- all\nSELECT 1", 5)).unwrap();
         assert_eq!(got.columns[0], ("n".to_string(), "BIGINT".to_string()));

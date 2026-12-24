@@ -2,7 +2,7 @@
 // ABOUTME: Holds no window code, so it is tested without one.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,6 +48,8 @@ pub struct Call {
     env: Vec<(&'static str, String)>,
     /// The folder to run in, if not this program's.
     dir: Option<PathBuf>,
+    /// What it reads from standard input.
+    input: Option<String>,
 }
 
 impl From<Vec<OsString>> for Call {
@@ -62,7 +64,15 @@ impl Call {
             args,
             env,
             dir: None,
+            input: None,
         }
+    }
+
+    /// Gives the command `text` to read. Unlike an argument, other programs
+    /// cannot list it.
+    pub fn with_input(mut self, text: &str) -> Call {
+        self.input = Some(text.to_string());
+        self
     }
 
     pub fn in_dir(mut self, dir: &Path) -> Call {
@@ -87,11 +97,20 @@ impl Call {
         let mut child = command
             .args(&self.args)
             .envs(self.env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
+            .stdin(match self.input {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         RUNNING.fetch_add(1, Ordering::Relaxed);
+        if let (Some(mut stdin), Some(input)) = (child.stdin.take(), self.input.clone()) {
+            // It may write before it has read everything, or never read it.
+            thread::spawn(move || {
+                let _ = stdin.write_all(input.as_bytes());
+            });
+        }
         let (events, receiver) = async_channel::unbounded();
         let readers = [
             forward_lines(
@@ -251,6 +270,17 @@ pub mod tests {
         let program = script(dir.path(), r#"echo "password=$FHIR_PIPES_PASSWORD""#);
         let (_run, events) = call().start(&program).unwrap();
         assert_eq!(collect(&events).0, ["password="]);
+    }
+
+    #[test]
+    fn a_long_input_is_read_and_is_not_an_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), r#"echo "args=$*"; echo early; wc -c"#);
+        let call = call().with_input(&"x".repeat(300_000));
+        let (lines, outcome) = collect(&call.start(&program).unwrap().1);
+        assert_eq!(outcome, Outcome::Succeeded);
+        let lines: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+        assert_eq!(lines, ["args=export", "early", "300000"]);
     }
 
     #[test]

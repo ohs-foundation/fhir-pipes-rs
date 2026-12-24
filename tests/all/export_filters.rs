@@ -86,6 +86,24 @@ fn dates_limit_the_search_and_the_state_is_left_alone() {
     assert!(!out.path().join(".export-state.json").exists());
 }
 
+/// Arguments can be listed by other users of the computer; variables cannot.
+#[test]
+fn the_patients_can_be_in_a_variable() {
+    let server = Server::run();
+    search(
+        &server,
+        "Patient",
+        &[("_id", "a,b")],
+        vec![patient("a"), patient("b")],
+    );
+    let out = tempfile::tempdir().unwrap();
+    export(&server, out.path(), &["--type", "Patient"])
+        .env("FHIR_PIPES_PATIENTS", "a,b")
+        .assert()
+        .success();
+    assert_eq!(ids(&out.path().join("Patient.ndjson")), ["a", "b"]);
+}
+
 /// An Observation is in the compartment of its subject and its performer.
 #[test]
 fn a_patients_resources_are_found_by_each_parameter_and_written_once() {
