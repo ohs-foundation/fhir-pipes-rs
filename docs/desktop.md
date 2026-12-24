@@ -76,6 +76,10 @@ Any other zip or folder in the OMOP format works too, such as one your organisat
 
 The page lists what was loaded. Codes of a vocabulary that is not loaded are kept, but get no concept.
 
+## Light and dark
+
+The app is light or dark as your Mac is, and changes with it. To keep it one or the other, choose **Light** or **Dark** under Appearance in Settings.
+
 ## Where things are kept
 
 Settings, saved queries, your own views, the sample data and the OMOP vocabulary are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
