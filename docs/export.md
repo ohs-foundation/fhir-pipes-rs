@@ -12,6 +12,9 @@ Each file is written beside the target and renamed into place, so a file is neve
 |---|---|---|
 | `--type` | | A resource type to download; repeat for several. |
 | `--incremental` | off | Fetch only what changed since the last run. |
+| `--since`, `--until` | | Only resources last updated from, or before, a date or instant ([Part of a server](#part-of-a-server)). |
+| `--patient` | | Only this patient's resources, by the Patient's id; repeat for several. |
+| `--group` | | Only the resources of the patients in this Group, by its id. |
 | `--concurrency` | 4 | How many search requests are in flight at once. |
 | `--bulk` | off | Use Bulk Data `$export`. |
 | `--bulk-timeout` | 4 hours | How long to wait for a bulk export. |
@@ -26,13 +29,31 @@ On Unix, SIGTERM or Ctrl-C stops a run once the requests in progress have ended.
 
 `OUT/.export-state.json` records the greatest `meta.lastUpdated` downloaded for each type. With `--incremental`, a type that has one is searched with `_lastUpdated=ge<that time>` and merged into its file by id. A `_lastUpdated` search cannot see deleted resources, so after the merge the server's count is compared with the file's, and a type whose counts differ is downloaded in full. `refresh` exports this way unless given `--full`. The saved time is the greatest `meta.lastUpdated`, capped at five minutes before the server's clock when the search began (when the response has a usable HTTP `Date`), so a resource updated during a run is fetched by the next one.
 
+## Part of a server
+
+`--since`, `--until`, `--patient` and `--group` download some of each type's resources. The dates can be combined with either of the other two.
+
+```sh
+fhir-pipes export --server https://fhir.example.org/fhir --out january/ \
+  --type Patient --type Encounter --type Observation \
+  --group study-1 --since 2026-01-01 --until 2026-02-01
+```
+
+- `--since` and `--until` filter on `meta.lastUpdated`, which is when the server last stored the resource, not when an event took place. `--since` is included and `--until` is not. A date is its start in UTC.
+- A patient's resources are those in the [FHIR R4 Patient compartment](https://hl7.org/fhir/R4/compartmentdefinition-patient.html): for an Observation, `subject` or `performer`. A `--type` outside it, such as Location or Practitioner, is refused; export it separately.
+- `--group` reads the Group and takes the patients in its `member` list. Members marked `inactive` are left out, and members that are not patients are reported. A Group that lists no patients is an error.
+- By search, each parameter of the compartment is its own search, for as many patients as fit in a URL, and a resource found twice is written once. This needs only the standard search parameters.
+- With `--bulk`, dates are sent as `_since` and `_until`, `--patient` is a `POST` to `Patient/$export` with `patient` parameters, and `--group` is `Group/[id]/$export`, which takes any `--type` and leaves it to the server which resources belong to the group. Medplum has no `patient` parameter. A server that refuses one of these fails the run; leave out `--bulk` to search instead.
+- A server may ignore a parameter it does not support and return everything. So each resource is checked, and one that does not match fails the run and leaves the previous files as they were. Only the server knows who is in a group it exports with `--bulk`, so there only the `--until` date is checked. A resource updated past `--until` while the export runs is left out and reported.
+- The files hold a part of each type, so they need a directory of their own: the run refuses to replace a complete download. It records nothing in `.export-state.json`, and cannot be combined with `--incremental` or `--hapi-db`. `refresh` always exports complete types.
+
 ## Parallel downloads
 
 `--concurrency` is how many requests are in flight at once, for all types together. Up to that many types download side by side. A full download of a type with 10,000 or more resources is split into `_lastUpdated` windows that are paged side by side and joined, so the file has the same resources as a single stream, in a different order. A server that rejects `_sort=_lastUpdated` or whose window counts do not add up is paged as one stream. Incremental downloads stay one stream per type. A `Retry-After` on a 429 or 5xx holds back every request. `--concurrency 1` downloads one page at a time. With `--bulk` it is the number of output files downloaded at once; `--hapi-db` ignores it. For the Aidbox and Medplum window limits see [servers.md](servers.md).
 
 ## Bulk Data $export
 
-With `--bulk`, `export` asks the server for a [Bulk Data](https://hl7.org/fhir/uv/bulkdata/) `$export` instead of paging searches. Only system-level export is supported; `Group/[id]/$export` and `Patient/$export` are not.
+With `--bulk`, `export` asks the server for a [Bulk Data](https://hl7.org/fhir/uv/bulkdata/) `$export` instead of paging searches. It exports the whole system, or [the resources of some patients or a group](#part-of-a-server).
 
 ```sh
 fhir-pipes export --bulk --incremental --server https://fhir.example.org/fhir \

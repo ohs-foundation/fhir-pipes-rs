@@ -561,8 +561,25 @@ pub struct ExportArgs {
     /// from the server's is downloaded in full
     #[arg(long)]
     pub incremental: bool,
-    /// Download with a Bulk Data $export (system level) instead of searches;
-    /// with --incremental, `_since` the last export's transactionTime, and
+    /// Download only resources last updated at or after this date (its start
+    /// in UTC) or instant, e.g. 2026-01-02 or 2026-01-02T03:04:05Z. Not with
+    /// --incremental or --hapi-db, and not into a directory that holds a
+    /// complete download; the same goes for --until, --patient and --group
+    #[arg(long, value_name = "WHEN", conflicts_with_all = ["incremental", "hapi_db"])]
+    pub since: Option<String>,
+    /// Download only resources last updated before this date or instant
+    #[arg(long, value_name = "WHEN", conflicts_with_all = ["incremental", "hapi_db"])]
+    pub until: Option<String>,
+    /// Download only this patient's resources, by the Patient's id; repeat
+    /// for several. Every --type must be Patient or a type in the FHIR
+    /// Patient compartment, such as Encounter or Observation
+    #[arg(long = "patient", value_name = "ID", conflicts_with_all = ["incremental", "hapi_db", "group"])]
+    pub patients: Vec<String>,
+    /// Download only the resources of the patients in this Group, by its id
+    #[arg(long, value_name = "ID", conflicts_with_all = ["incremental", "hapi_db"])]
+    pub group: Option<String>,
+    /// Download with a Bulk Data $export instead of searches (of the system,
+    /// or with --patient or --group of those patients); with --incremental, `_since` the last export's transactionTime, and
     /// resources the export lists as deleted are removed
     #[arg(long)]
     pub bulk: bool,

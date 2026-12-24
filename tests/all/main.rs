@@ -12,6 +12,7 @@ mod diff;
 mod exit_codes;
 mod export;
 mod export_bulk;
+mod export_filters;
 mod export_hapi_db;
 mod export_servers;
 mod external;

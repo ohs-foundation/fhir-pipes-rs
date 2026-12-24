@@ -1,7 +1,7 @@
 # Servers
 
 fhir-pipes reads any FHIR R4 server through its API: paged searches with
-`_lastUpdated` and `Bundle.link`, and the system-level Bulk Data `$export` with
+`_lastUpdated` and `Bundle.link`, and the Bulk Data `$export` with
 `--bulk` (in HAPI, `hapi.fhir.bulk_export_enabled=true`). Tested: HAPI FHIR, Medplum,
 Aidbox and the Google Cloud Healthcare API.
 
@@ -99,6 +99,10 @@ self-hosted. Use `--server-kind medplum`.
   client credentials with `--token-url <server>/oauth2/token`.
 - Medplum estimates counts from 1,000,000 resources, so the count check after an
   incremental search is skipped with a warning.
+
+- `$export` of a Group works, but not of single patients: `--bulk --patient` is
+  refused. Medplum does not support `_until`, and the run fails if it was
+  ignored. Search does both.
 
 ## Aidbox
 

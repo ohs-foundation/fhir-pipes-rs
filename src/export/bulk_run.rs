@@ -18,6 +18,7 @@ use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, MergeStats, id_and_updated, merge_file};
 
+use super::filter::{Filter, Who};
 use super::{
     ExportState, bulk, changes, incoming_path, merged_count_differs, ndjson_path, tmp_path,
     type_state,
@@ -26,12 +27,15 @@ use super::{
 /// One `$export` a bulk run asks for: its types, sorted, and `_since` unless
 /// it is a full download.
 #[derive(Debug)]
-struct Job {
+struct Job<'a> {
     types: Vec<String>,
     since: Option<String>,
+    /// What the export is limited to. Its files are then not recorded in the
+    /// export state, as they are not complete.
+    filter: Option<&'a Filter>,
 }
 
-impl Job {
+impl Job<'_> {
     fn matches(&self, pending: &bulk::Pending) -> bool {
         pending.types == self.types && pending.since == self.since
     }
@@ -52,10 +56,12 @@ pub(super) fn export_bulk(
     let mut changed = Job {
         types: Vec::new(),
         since: None,
+        filter: None,
     };
     let mut full = Job {
         types: Vec::new(),
         since: None,
+        filter: None,
     };
     let mut earliest: Option<((i64, u32), String)> = None;
     for &t in types {
@@ -115,6 +121,7 @@ pub(super) fn export_bulk(
             None => jobs.push_back(Job {
                 types: redo,
                 since: None,
+                filter: None,
             }),
         }
     }
@@ -144,7 +151,7 @@ pub(super) fn cancel(client: &FhirClient, status_url: &str) {
 fn run_job(
     client: &FhirClient,
     args: &ExportArgs,
-    job: &Job,
+    job: &Job<'_>,
     state: &mut ExportState,
     report: &mut Report,
 ) -> Result<Vec<String>> {
@@ -167,7 +174,7 @@ struct Finished {
 fn start_or_resume(
     client: &FhirClient,
     args: &ExportArgs,
-    job: &Job,
+    job: &Job<'_>,
     state: &mut ExportState,
 ) -> Result<Finished> {
     let deadline = Instant::now() + Duration::from_secs(args.bulk_timeout);
@@ -190,16 +197,15 @@ fn start_or_resume(
                     let Some(started) = bulk::kick_off(
                         client,
                         &args.server,
-                        &job.types,
-                        job.since.as_deref(),
+                        &bulk::Request {
+                            types: &job.types,
+                            since: job.since.as_deref(),
+                            ..Default::default()
+                        },
                         deadline,
                     )?
                     else {
-                        return Err(PipesError::Environment(format!(
-                            "the server did not accept the bulk export kick-off within \
-                             --bulk-timeout ({} s); no export was started",
-                            args.bulk_timeout
-                        )));
+                        return Err(not_accepted(args));
                     };
                     let url = started.status_url;
                     println!("{names}: bulk export ({what}), status at {url}");
@@ -231,18 +237,11 @@ fn start_or_resume(
                 state.write(&args.out)?;
                 continue;
             }
-            bulk::Polled::Gone => {
-                format!(
-                    "the server does not know the bulk export status URL {status_url} (404 or 410)"
-                )
-            }
+            bulk::Polled::Gone => unknown_status(&status_url),
             bulk::Polled::Failed(text) => format!("the bulk export failed: {text}"),
             bulk::Polled::TimedOut => {
                 cancel(client, &status_url);
-                format!(
-                    "the bulk export did not finish within --bulk-timeout ({} s); cancelled it",
-                    args.bulk_timeout
-                )
+                not_finished(args)
             }
         };
         state.bulk = None;
@@ -251,13 +250,95 @@ fn start_or_resume(
     }
 }
 
+fn not_accepted(args: &ExportArgs) -> PipesError {
+    PipesError::Environment(format!(
+        "the server did not accept the bulk export kick-off within --bulk-timeout ({} s); no \
+         export was started",
+        args.bulk_timeout
+    ))
+}
+
+fn not_finished(args: &ExportArgs) -> String {
+    format!(
+        "the bulk export did not finish within --bulk-timeout ({} s); cancelled it",
+        args.bulk_timeout
+    )
+}
+
+fn unknown_status(status_url: &str) -> String {
+    format!("the server does not know the bulk export status URL {status_url} (404 or 410)")
+}
+
+/// `--bulk` with a filter: one `$export` of the types, whose files replace
+/// what is in OUT. The export is not saved to resume: a run that fails or is
+/// stopped cancels it.
+pub(super) fn export_filtered(
+    client: &FhirClient,
+    args: &ExportArgs,
+    types: &[&str],
+    filter: &Filter,
+    state: &mut ExportState,
+    report: &mut Report,
+) -> Result<()> {
+    if let Some(pending) = state.bulk.take() {
+        println!("the bulk export saved by an earlier run asked for something else; cancelling it");
+        cancel(client, &pending.status_url);
+        state.write(&args.out)?;
+    }
+    let mut job = Job {
+        types: types.iter().map(|t| t.to_string()).collect(),
+        since: None,
+        filter: Some(filter),
+    };
+    job.types.sort();
+    let (patients, group) = match &filter.who {
+        Who::Everyone => (Vec::new(), None),
+        Who::Patients(ids) => (ids.iter().map(String::as_str).collect(), None),
+        Who::Group(id) => (Vec::new(), Some(id.as_str())),
+    };
+    let request = bulk::Request {
+        types: &job.types,
+        since: filter.since.as_ref().map(|b| b.text.as_str()),
+        until: filter.until.as_ref().map(|b| b.text.as_str()),
+        patients,
+        group,
+    };
+    let deadline = Instant::now() + Duration::from_secs(args.bulk_timeout);
+    let started = bulk::kick_off(client, &args.server, &request, deadline)?
+        .ok_or_else(|| not_accepted(args))?;
+    let url = started.status_url;
+    println!("{}: bulk export, status at {url}", job.types.join(", "));
+    let failed = match bulk::wait(client, &url, deadline) {
+        Ok(bulk::Polled::Done(manifest)) => {
+            let finished = Finished {
+                status_url: url.clone(),
+                server_time: started.server_time,
+                manifest,
+            };
+            let done = apply_manifest(client, args, &job, finished, state, report);
+            if done.is_err() {
+                cancel(client, &url);
+            }
+            return done.map(|_| ());
+        }
+        Ok(bulk::Polled::Gone) => return Err(PipesError::Environment(unknown_status(&url))),
+        Ok(bulk::Polled::Failed(text)) => {
+            PipesError::Environment(format!("the bulk export failed: {text}"))
+        }
+        Ok(bulk::Polled::TimedOut) => PipesError::Environment(not_finished(args)),
+        Err(e) => e,
+    };
+    cancel(client, &url);
+    Err(failed)
+}
+
 /// Bring each of `job`'s types' files up to date from the finished export's
 /// manifest; see `run_job`. A manifest with no transactionTime, or with
 /// errors, cancels the export and fails the run.
 fn apply_manifest(
     client: &FhirClient,
     args: &ExportArgs,
-    job: &Job,
+    job: &Job<'_>,
     finished: Finished,
     state: &mut ExportState,
     report: &mut Report,
@@ -344,6 +425,10 @@ fn apply_manifest(
         }
         progress::output(Kind::Resources, t, &out, total);
         done.push((t.clone(), type_state(Some(transaction_time.clone()), total)));
+    }
+    if job.filter.is_some() {
+        let _ = bulk::delete(client, &status_url);
+        return Ok(redo);
     }
     // A type to export again in full loses its watermark, so a run that
     // stops before that export still downloads it in full.
@@ -474,7 +559,7 @@ struct Downloaded {
 fn download_job(
     client: &FhirClient,
     args: &ExportArgs,
-    job: &Job,
+    job: &Job<'_>,
     manifest: &bulk::Manifest,
 ) -> Result<HashMap<String, Downloaded>> {
     let files: Vec<(&str, &str)> = manifest
@@ -509,6 +594,7 @@ fn download_job(
             timeout,
             &parts.0[i],
             &progress[t],
+            job.filter,
         );
         if got.is_err() {
             failed.store(true, Ordering::Relaxed);
@@ -554,7 +640,7 @@ fn listed_count(manifest: &bulk::Manifest, resource_type: &str) -> Option<u64> {
 /// resources removed.
 fn bulk_type(
     args: &ExportArgs,
-    job: &Job,
+    job: &Job<'_>,
     resource_type: &str,
     downloaded: Downloaded,
     deleted: Option<&HashSet<String>>,
@@ -603,6 +689,7 @@ fn download_part(
     timeout: Duration,
     part: &Path,
     progress: &Progress,
+    filter: Option<&Filter>,
 ) -> Result<(Vec<PageNote>, Report)> {
     let file = crate::fs::create_private(part).map_err(|e| PipesError::io(part, e))?;
     let mut out = std::io::BufWriter::new(file);
@@ -621,6 +708,16 @@ fn download_part(
             );
             return Ok(());
         };
+        if let Some(filter) = filter
+            && !filter.wants(&serde_json::from_str(line)?)?
+        {
+            report.add(
+                "updated_during_export",
+                &id,
+                "changed while the export ran, so it no longer matches; left out",
+            );
+            return Ok(());
+        }
         notes.push(PageNote {
             id,
             last_updated,

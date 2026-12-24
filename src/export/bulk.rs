@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::error::{PipesError, Result};
@@ -125,20 +125,52 @@ pub enum Polled {
     TimedOut,
 }
 
-/// `[base]/$export?_type=…`, with `_since` for an incremental export.
-pub fn kick_off_url(server: &str, types: &[String], since: Option<&str>) -> Result<Url> {
-    let mut url = server_url(server, "$export")?;
-    {
-        let mut qp = url.query_pairs_mut();
-        qp.append_pair("_type", &types.join(","));
-        if let Some(s) = since {
-            qp.append_pair("_since", s);
-        }
-    }
-    Ok(url)
+/// What to export.
+#[derive(Debug, Default)]
+pub struct Request<'a> {
+    pub types: &'a [String],
+    pub since: Option<&'a str>,
+    pub until: Option<&'a str>,
+    /// Only these patients' resources, by id; empty for no such limit.
+    pub patients: Vec<&'a str>,
+    /// Only the resources of this Group's patients.
+    pub group: Option<&'a str>,
 }
 
-/// Start a system-level export and return its status URL (the kick-off's
+impl Request<'_> {
+    /// The kick-off's URL, and its body when it is a POST: the specification
+    /// takes `patient` only in one. The rest is a GET, which every server
+    /// with `$export` supports.
+    fn kick_off(&self, server: &str) -> Result<(Url, Option<Vec<u8>>)> {
+        let types = self.types.join(",");
+        if !self.patients.is_empty() {
+            let instant =
+                |name, at: Option<&str>| at.map(|at| json!({"name": name, "valueInstant": at}));
+            let mut parameter = vec![json!({"name": "_type", "valueString": types})];
+            parameter.extend(instant("_since", self.since));
+            parameter.extend(instant("_until", self.until));
+            parameter.extend(self.patients.iter().map(|id| {
+                json!({"name": "patient", "valueReference": {"reference": format!("Patient/{id}")}})
+            }));
+            let body = json!({"resourceType": "Parameters", "parameter": parameter});
+            return Ok((
+                server_url(server, "Patient/$export")?,
+                Some(serde_json::to_vec(&body)?),
+            ));
+        }
+        let mut url = match self.group {
+            Some(id) => server_url(server, &format!("Group/{id}/$export"))?,
+            None => server_url(server, "$export")?,
+        };
+        url.query_pairs_mut()
+            .append_pair("_type", &types)
+            .extend_pairs(self.since.map(|s| ("_since", s)))
+            .extend_pairs(self.until.map(|s| ("_until", s)));
+        Ok((url, None))
+    }
+}
+
+/// Start an export and return its status URL (the kick-off's
 /// `Content-Location`, resolved against the kick-off URL) and the server's
 /// clock. A 429 is tried again until `deadline`, waiting as `wait` does
 /// after one. The requests, the client's own retries of a 5xx or a failed
@@ -147,15 +179,14 @@ pub fn kick_off_url(server: &str, types: &[String], since: Option<&str>) -> Resu
 pub fn kick_off(
     client: &FhirClient,
     server: &str,
-    types: &[String],
-    since: Option<&str>,
+    request: &Request,
     deadline: Instant,
 ) -> Result<Option<Started>> {
-    let url = kick_off_url(server, types, since)?;
+    let (url, body) = request.kick_off(server)?;
     let mut backoff = POLL_FIRST;
     let mut busy = false;
     let got = loop {
-        let got = match client.get_async(url.as_str(), Some(deadline)) {
+        let got = match client.start_async(url.as_str(), body.as_deref(), Some(deadline)) {
             Ok(got) => got,
             // Cut short by the deadline: a failure that would have been
             // tried again, not a final answer.
@@ -164,7 +195,7 @@ pub fn kick_off(
                 return Err(PipesError::Environment(format!(
                     "the bulk export kick-off {url} failed with HTTP {status}: {}{}",
                     outcome_text(body.as_bytes()).unwrap_or_else(|| body.clone()),
-                    kick_off_hint(status, &body)
+                    kick_off_hint(request, status, &body)
                 )));
             }
             Err(other) => return Err(PipesError::Environment(format!("{url}: {other}"))),
@@ -237,10 +268,15 @@ pub fn watermark(transaction_time: &str, server_time: Option<&str>) -> String {
 /// What to do about a kick-off failure whose cause is known, or nothing.
 /// Aidbox answers 500 "storage-type not specified" when it has no bulk
 /// export storage set up.
-fn kick_off_hint(status: u16, body: &str) -> &'static str {
+fn kick_off_hint(request: &Request, status: u16, body: &str) -> &'static str {
     if status == 500 && body.contains("storage-type") {
         ". Aidbox needs a storage provider for bulk export: set \
          BOX_FHIR_BULK_STORAGE_PROVIDER (gcp, aws or azure) and its account settings"
+    } else if !request.patients.is_empty() || request.group.is_some() {
+        ". The server may not support $export of a group or of some patients; \
+         leave out --bulk to search for their resources instead"
+    } else if request.until.is_some() {
+        ". The server may not support _until; leave out --bulk to search by date instead"
     } else {
         ""
     }
@@ -560,18 +596,52 @@ mod tests {
 
     #[test]
     fn the_kick_off_lists_the_types_and_encodes_since() {
-        let url = kick_off_url(
-            "http://h/fhir/",
-            &["Observation".into(), "Patient".into()],
-            Some("2026-10-01T00:00:00+01:00"),
-        )
-        .unwrap();
+        let types = ["Observation".to_string(), "Patient".to_string()];
+        let request = Request {
+            types: &types,
+            since: Some("2026-10-01T00:00:00+01:00"),
+            ..Default::default()
+        };
+        let (url, body) = request.kick_off("http://h/fhir/").unwrap();
         assert_eq!(
             url.as_str(),
             "http://h/fhir/$export?_type=Observation%2CPatient&_since=2026-10-01T00%3A00%3A00%2B01%3A00"
         );
-        let url = kick_off_url("http://h/fhir", &["Patient".into()], None).unwrap();
-        assert_eq!(url.as_str(), "http://h/fhir/$export?_type=Patient");
+        assert_eq!(body, None);
+        let request = Request {
+            types: &types[1..],
+            until: Some("2026-10-01T00:00:00Z"),
+            group: Some("g1"),
+            ..Default::default()
+        };
+        let (url, _) = request.kick_off("http://h/fhir").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "http://h/fhir/Group/g1/$export?_type=Patient&_until=2026-10-01T00%3A00%3A00Z"
+        );
+    }
+
+    /// The specification takes `patient` only in the body of a POST.
+    #[test]
+    fn a_kick_off_for_patients_is_a_post_of_parameters() {
+        let types = ["Encounter".to_string()];
+        let request = Request {
+            types: &types,
+            since: Some("2026-10-01T00:00:00Z"),
+            patients: vec!["a", "b"],
+            ..Default::default()
+        };
+        let (url, body) = request.kick_off("http://h/fhir").unwrap();
+        assert_eq!(url.as_str(), "http://h/fhir/Patient/$export");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body.unwrap()).unwrap(),
+            json!({"resourceType": "Parameters", "parameter": [
+                {"name": "_type", "valueString": "Encounter"},
+                {"name": "_since", "valueInstant": "2026-10-01T00:00:00Z"},
+                {"name": "patient", "valueReference": {"reference": "Patient/a"}},
+                {"name": "patient", "valueReference": {"reference": "Patient/b"}},
+            ]})
+        );
     }
 
     #[test]

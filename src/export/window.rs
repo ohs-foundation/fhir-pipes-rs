@@ -37,12 +37,10 @@ use serde_json::Value;
 
 use crate::error::{PipesError, Result};
 use crate::extract::page::{
-    PAGE_SIZE, PageNote, PageResult, Search, ServerKind, count_matching, count_resources,
-    page_search, server_url,
+    PAGE_SIZE, PageNote, PageResult, Search, count_matching, page_search, server_url,
 };
 use crate::fhir::ndjson::NdjsonReader;
 use crate::http::FhirClient;
-use crate::progress::Progress;
 use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
 
@@ -55,17 +53,19 @@ const ATTEMPTS: usize = 2;
 
 /// What to download, and how.
 pub struct Options<'a> {
-    pub server: &'a str,
-    pub kind: ServerKind,
+    /// The type, and the parameters and progress of its search.
+    pub search: Search<'a>,
     /// The most resources a window should hold: the kind's `max_window`.
     pub max_window: Option<u64>,
-    pub resource_type: &'a str,
     /// The type's count, from the server.
     pub total: u64,
     /// Requests in flight at once, and the number of windows to start with.
     pub workers: usize,
     /// Where the window files are written while they are paged.
     pub dir: &'a Path,
+    /// In the names of those files, to tell them from another download's of
+    /// the same type.
+    pub tag: &'a str,
 }
 
 pub enum Windowed {
@@ -84,8 +84,9 @@ struct Window {
 }
 
 impl Window {
-    fn params(&self) -> Vec<(&'static str, String)> {
-        let mut params = Vec::new();
+    /// The search's own parameters, and the window's.
+    fn params<'a>(&self, own: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
+        let mut params = own.to_vec();
         if let Some(from) = self.from {
             params.push(("_lastUpdated", format!("ge{}", instant(from))));
         }
@@ -134,7 +135,7 @@ fn split(lo: i64, hi: i64, n: usize) -> Vec<Window> {
     windows
 }
 
-/// Page `o.resource_type` as windows into `out`.
+/// Page `o.search.resource_type` as windows into `out`.
 pub fn download(
     client: &FhirClient,
     o: &Options,
@@ -144,9 +145,9 @@ pub fn download(
     // The counts below can take a while on a slow server.
     println!(
         "{}: {} resources; counting them by _lastUpdated to split the download",
-        o.resource_type, o.total
+        o.search.resource_type, o.total
     );
-    let (lo, hi, started) = match probe(client, o.server, o.kind, o.resource_type) {
+    let (lo, hi, started) = match probe(client, &o.search) {
         Ok(range) => range,
         Err(why) => return Ok(Windowed::Unsuitable(why)),
     };
@@ -163,18 +164,20 @@ pub fn download(
     // The windows' counts must add up to the type's (counted again before
     // giving up, in case resources were added since), here and after the
     // halving. A count that may be an estimate is not compared.
-    let unsuitable = |counts: &[u64]| -> Option<Windowed> {
-        let sum: u64 = counts.iter().sum();
-        (sum != o.total
-            && !o.kind.count_is_estimate(o.total)
-            && count_resources(client, o.server, o.resource_type) != Some(sum))
+    let unsuitable =
+        |counts: &[u64]| -> Option<Windowed> {
+            let sum: u64 = counts.iter().sum();
+            (sum != o.total
+            && !o.search.kind.count_is_estimate(o.total)
+            && count_matching(client, o.search.server, o.search.resource_type, o.search.params)
+                != Some(sum))
         .then(|| {
             Windowed::Unsuitable(format!(
                 "its _lastUpdated windows count {sum} resources but the server counts {} in all",
                 o.total
             ))
         })
-    };
+        };
     // Checked before any halving, so a server that does not filter by
     // _lastUpdated is found with the first counts.
     if let Some(why) = unsuitable(&counts) {
@@ -267,8 +270,10 @@ pub fn download(
     let files = crate::fs::RemoveOnDrop(
         (0..jobs.len())
             .map(|i| {
-                o.dir
-                    .join(format!(".{}.window-{i}.ndjson", o.resource_type))
+                o.dir.join(format!(
+                    ".{}.{}window-{i}.ndjson",
+                    o.search.resource_type, o.tag
+                ))
             })
             .collect(),
     );
@@ -277,12 +282,11 @@ pub fn download(
     let mut order: Vec<usize> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(jobs[i].1));
     let failed = AtomicBool::new(false);
-    let progress = Progress::new(o.resource_type, Some(o.total));
     let results = crate::work::parallel(&order, workers, |&i| {
         if failed.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let paged = page_window(client, o, jobs[i], &files.0[i], &progress);
+        let paged = page_window(client, o, jobs[i], &files.0[i]);
         if paged.is_err() {
             failed.store(true, Ordering::Relaxed);
         }
@@ -325,16 +329,22 @@ fn no_count() -> Windowed {
 /// kind's page parameters are sent too, other than its `_sort`.
 fn probe(
     client: &FhirClient,
-    server: &str,
-    kind: ServerKind,
-    resource_type: &str,
+    search: &Search,
 ) -> std::result::Result<(i64, i64, Option<String>), String> {
+    let Search {
+        server,
+        kind,
+        resource_type,
+        params,
+        ..
+    } = *search;
     let first = |sort: &str| -> std::result::Result<(i64, Option<String>), String> {
         let mut url = server_url(server, resource_type).map_err(|e| e.to_string())?;
         url.query_pairs_mut()
             .append_pair("_sort", sort)
             .append_pair("_count", "1")
-            .extend_pairs(kind.page_params().iter().filter(|(k, _)| *k != "_sort"));
+            .extend_pairs(kind.page_params().iter().filter(|(k, _)| *k != "_sort"))
+            .extend_pairs(params);
         let fetched = client
             .get(url.as_str())
             .map_err(|e| format!("the server did not sort by _lastUpdated ({e})"))?;
@@ -369,7 +379,12 @@ fn probe(
 /// Each window's count, or `None` when the server gives no count for one.
 fn count_all(client: &FhirClient, o: &Options, windows: &[Window]) -> Option<Vec<u64>> {
     crate::work::parallel(windows, o.workers, |w| {
-        count_matching(client, o.server, o.resource_type, &w.params())
+        count_matching(
+            client,
+            o.search.server,
+            o.search.resource_type,
+            &w.params(o.search.params),
+        )
     })
     .into_iter()
     .collect()
@@ -388,9 +403,9 @@ fn page_window(
     o: &Options,
     (window, count): (Window, u64),
     file: &Path,
-    progress: &Progress,
 ) -> Result<Paged> {
-    let t = o.resource_type;
+    let t = o.search.resource_type;
+    let params = window.params(o.search.params);
     let mut expected = count;
     let mut attempt = 1;
     loop {
@@ -398,9 +413,8 @@ fn page_window(
         let paged = page_search(
             client,
             &Search {
-                params: &window.params(),
-                progress: Some(progress),
-                ..Search::new(o.server, o.kind, t)
+                params: &params,
+                ..o.search
             },
             file,
             &mut report,
@@ -414,16 +428,17 @@ fn page_window(
             .collect::<HashSet<_>>()
             .len() as u64;
         // A count that may be an estimate is not compared.
-        if distinct != expected && !o.kind.count_is_estimate(expected) {
+        if distinct != expected && !o.search.kind.count_is_estimate(expected) {
             if attempt < ATTEMPTS {
                 println!(
                     "{t}: the window {} paged {distinct} resources but the server counted {expected}; downloading it again",
                     window.describe()
                 );
                 attempt += 1;
-                progress.take_back(paged.notes.len());
-                expected =
-                    count_matching(client, o.server, t, &window.params()).unwrap_or(expected);
+                if let Some(p) = o.search.progress {
+                    p.take_back(paged.notes.len());
+                }
+                expected = count_matching(client, o.search.server, t, &params).unwrap_or(expected);
                 continue;
             }
             report.add(
@@ -485,6 +500,7 @@ fn join(files: &[PathBuf], paged: &[Paged], out: &Path) -> Result<Vec<PageNote>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extract::page::ServerKind;
     use crate::http::Auth;
     use httptest::bytes::Bytes;
     use httptest::http;
@@ -689,13 +705,12 @@ mod tests {
         let result = download(
             &client,
             &Options {
-                server: &base,
-                kind: ServerKind::Generic,
+                search: Search::new(&base, ServerKind::Generic, "Observation"),
                 max_window,
-                resource_type: "Observation",
                 total: fake.data.len() as u64,
                 workers,
                 dir: dir.path(),
+                tag: "",
             },
             &out,
             &mut report,
@@ -794,18 +809,18 @@ mod tests {
         let w = split(T0, T0 + 4, 4);
         assert_eq!(w.len(), 4);
         assert_eq!(
-            w[0].params(),
+            w[0].params(&[]),
             [("_lastUpdated", "lt2026-01-01T00:00:01Z".into())]
         );
         assert_eq!(
-            w[1].params(),
+            w[1].params(&[]),
             [
                 ("_lastUpdated", "ge2026-01-01T00:00:01Z".into()),
                 ("_lastUpdated", "lt2026-01-01T00:00:02Z".into())
             ]
         );
         assert_eq!(
-            w[3].params(),
+            w[3].params(&[]),
             [("_lastUpdated", "ge2026-01-01T00:00:03Z".into())]
         );
         // A range too short for every window gives fewer, never empty ones.
