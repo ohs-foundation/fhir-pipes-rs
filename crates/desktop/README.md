@@ -8,6 +8,9 @@ It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
 Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 
+[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
+inside; [macos/README.md](macos/README.md) says how, and how to sign it.
+
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
 External sources. Views lists the ViewDefinitions that tables are made from.
 External sources only says what the command line can do for now. The app is light or
