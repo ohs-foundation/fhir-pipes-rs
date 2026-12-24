@@ -11,7 +11,7 @@ use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::queries_page::QueriesPage;
 use crate::servers_page::{ServersChanged, ServersPage};
-use crate::sources_page::SourcesPage;
+use crate::sources_page::{MakeTables, SourcesPage};
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
 use crate::views_page::{self, ViewsPage};
@@ -140,6 +140,11 @@ impl Shell {
                 .update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
+        let sources = cx.new(|_| SourcesPage::new(settings));
+        cx.subscribe_in(&sources, window, |this, _, MakeTables(out), window, cx| {
+            this.make_tables(out, window, cx)
+        })
+        .detach();
         Shell {
             place,
             servers,
@@ -149,7 +154,7 @@ impl Shell {
             queries: cx.new(|cx| QueriesPage::new(settings, cx)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
-            sources: cx.new(|_| SourcesPage),
+            sources,
             back_to_exports: false,
         }
     }
@@ -224,12 +229,15 @@ impl Shell {
                 self.place = Place::Servers;
                 cx.notify();
             }
-            export_page::Ask::Tables(out) => {
-                self.tables
-                    .update(cx, |tables, cx| tables.use_export(out, window, cx));
-                self.go(Place::Tables, window, cx);
-            }
+            export_page::Ask::Tables(out) => self.make_tables(out, window, cx),
         }
+    }
+
+    /// Opens the tables page on the resources in `out`.
+    fn make_tables(&mut self, out: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.tables
+            .update(cx, |tables, cx| tables.use_export(out, window, cx));
+        self.go(Place::Tables, window, cx);
     }
 
     fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {

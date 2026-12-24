@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::queries;
 use crate::settings;
 
-const STARTERS: [&str; 12] = [
+const STARTERS: [&str; 13] = [
     include_str!("../views/Patients.json"),
     include_str!("../views/Encounters.json"),
     include_str!("../views/Conditions.json"),
@@ -22,6 +22,7 @@ const STARTERS: [&str; 12] = [
     include_str!("../views/Organizations.json"),
     include_str!("../views/Practitioners.json"),
     include_str!("../views/LocationList.json"),
+    include_str!("../views/IndicatorValues.json"),
 ];
 
 /// A ViewDefinition, which makes one table from resources of one type.
