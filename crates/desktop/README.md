@@ -38,9 +38,9 @@ FHIR_PIPES_BIN="$PWD/target/debug/fhir-pipes" \
   cargo run --manifest-path crates/desktop/Cargo.toml
 ```
 
-It is for macOS only for now. GPUI 0.3 does not compile with the Rust 1.97.1 that
-`.tool-versions` pins for the repository; 1.100.1 works. Xcode is not needed, only
-its command line tools: the Metal shaders are compiled when the app starts.
+It is for macOS only for now. GPUI 0.3 needs Rust 1.100 or newer; `.tool-versions` pins
+1.100.1. Xcode is not needed, only its command line tools: the Metal shaders are
+compiled when the app starts.
 
 To check it without a mouse, build with `--features driver` and send commands on
 stdin:
