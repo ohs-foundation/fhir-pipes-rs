@@ -73,6 +73,7 @@ use crate::error::usage;
 use crate::export::changes::Changes;
 use crate::extract::page::ServerKind;
 use crate::http::TokenAuth;
+use crate::progress;
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct RefreshArgs {
@@ -172,6 +173,8 @@ pub struct RefreshArgs {
     /// before failing; 0 fails at once. Default: wait as long as it takes.
     #[arg(long, env = "FHIR_PIPES_LOCK_TIMEOUT", value_name = "SECONDS")]
     lock_timeout: Option<u64>,
+    #[command(flatten)]
+    pub(crate) progress: progress::ProgressArgs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -837,6 +840,7 @@ impl Ran {
         f: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         self.at(name)?;
+        progress::step_started(name);
         let t = Instant::now();
         let value = f()?;
         self.record(name, step, t.elapsed().as_secs_f64());
@@ -845,6 +849,7 @@ impl Ran {
 
     /// Records a part timed elsewhere.
     fn record(&mut self, name: &'static str, step: Option<Step>, secs: f64) {
+        progress::step_finished(name, secs);
         self.timings.push((name, secs));
         if let Some(step) = step {
             self.steps.insert(step);
@@ -865,6 +870,21 @@ fn test_pause(s: &Settings, point: &str) {
     }
     #[cfg(not(debug_assertions))]
     let _ = (s, point);
+}
+
+/// The parts a run is going to take, in order, as `Ran` names them. One can
+/// still be left out, such as the tiles when there are no Locations.
+fn planned(steps: &BTreeSet<Step>, split: bool) -> Vec<&'static str> {
+    // The hooks and the push follow the publish.
+    let (after, before): (Vec<Step>, Vec<Step>) = steps
+        .iter()
+        .partition(|s| matches!(s, Step::Hooks | Step::Push));
+    let mut names = Vec::new();
+    names.extend(split.then_some("files"));
+    names.extend(before.iter().map(|s| s.name()));
+    names.extend((!before.is_empty()).then_some("publish"));
+    names.extend(after.iter().map(|s| s.name()));
+    names
 }
 
 /// `tiles_tools`: the tiles step's tools, when they are checked only once the
@@ -896,12 +916,15 @@ fn refresh(
     // A file source is split by type into raw/ first, as a download would
     // be; --reuse-raw reruns on the last split.
     let reads = steps.contains(&Step::Locations) || steps.contains(&Step::Views);
-    if s.reads_files() && reads && !s.reuse_raw {
+    let split = s.reads_files() && reads && !s.reuse_raw;
+    progress::steps(&planned(steps, split));
+    if split {
         ran.run_step("files", None, || files::split(s))?;
     }
 
     if steps.contains(&Step::Locations) {
         ran.at("locations")?;
+        progress::step_started("locations");
         let t = Instant::now();
         let built = if s.reads_files() {
             files::locations(s, stage.tables_dir())?
@@ -915,6 +938,8 @@ fn refresh(
                 Some(Step::Locations),
                 t.elapsed().as_secs_f64(),
             );
+        } else {
+            progress::step_skipped("locations");
         }
     }
 
@@ -923,6 +948,7 @@ fn refresh(
         steps.contains(&Step::Tiles) && !(s.reads_files() && !stage.read("locations").is_dir());
     if steps.contains(&Step::Tiles) && !tiles_wanted {
         println!("== tiles: there is no locations table; skipped");
+        progress::step_skipped("tiles");
     }
     if tiles_wanted {
         ran.at("tiles")?;
@@ -934,12 +960,14 @@ fn refresh(
     let (views, tiles) = std::thread::scope(|scope| {
         let tiles = tiles_wanted.then(|| {
             scope.spawn(|| {
+                progress::step_started("tiles");
                 let t = Instant::now();
                 tiles::build(s, &stage.read("locations"), &stage.dir("tiles"))
                     .map(|()| t.elapsed().as_secs_f64())
             })
         });
         let views = steps.contains(&Step::Views).then(|| {
+            progress::step_started("views");
             let t = Instant::now();
             views_step(s, &stage).map(|done| (done, t.elapsed().as_secs_f64()))
         });

@@ -29,6 +29,7 @@ use fhir_pipes_sof::{SqlGenerator, ViewDefinition};
 use fhir_pipes_sof_lint::{lint_core, lint_shareable, validate_structure};
 
 use crate::error::{Findings, usage};
+use crate::progress::ProgressArgs;
 use crate::redact::DATABASE_URL_ENV;
 
 use check::{ReportFormat, package_findings, report_findings};
@@ -41,6 +42,16 @@ pub struct ViewsArgs {
     /// Disable coloured output (also honours the NO_COLOR environment variable).
     #[arg(long, global = true)]
     no_color: bool,
+}
+
+impl ViewsArgs {
+    /// How to report progress, which only `views run` has an option for.
+    pub fn progress(&self) -> ProgressArgs {
+        match &self.command {
+            ViewsCommand::Run { progress, .. } => *progress,
+            _ => ProgressArgs::default(),
+        }
+    }
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -86,6 +97,8 @@ enum ViewsCommand {
         /// the number of CPUs). Rows keep the input order whatever the count.
         #[arg(long)]
         threads: Option<usize>,
+        #[command(flatten)]
+        progress: ProgressArgs,
     },
     /// Generate SQL from a ViewDefinition, offline. Emits a PostgreSQL SELECT
     /// over FHIR JSONB by default; --dialect duckdb emits DuckDB SQL. With
@@ -237,6 +250,7 @@ async fn run_command(command: &ViewsCommand, color: bool) -> Result<()> {
             out,
             parquet_temporal,
             threads,
+            progress: _,
         } => {
             // --db typed beside --input is a mistake; FHIR_PIPES_DATABASE_URL
             // set in the environment is not, and --input wins over it.

@@ -105,7 +105,9 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
             let p = profile::Profile::for_snapshot(profile, &args.snapshot)?;
             extract::run_extract(&args, &p.location.boundary_extensions)
         }
-        cli::Command::Export(args) => export::run_export(&args),
+        cli::Command::Export(args) => {
+            progress::run("export", args.progress, || export::run_export(&args))
+        }
         cli::Command::Check(args) => check::run_check(&args),
         cli::Command::Run(args) => run::run(&args, profile),
         cli::Command::Diff(args) => diff::run_diff(&args, profile),
@@ -117,10 +119,14 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
             profile::check::run(&args, profile)
         }
         cli::Command::Import(cmd) => import::run(&cmd, profile),
-        cli::Command::Refresh(args) => warehouse::run(&args, profile),
+        cli::Command::Refresh(args) => {
+            progress::run("refresh", args.progress, || warehouse::run(&args, profile))
+        }
         #[cfg(unix)]
         cli::Command::Serve(args) => serve::run(&args, profile),
-        cli::Command::Views(args) => views::run(&args),
+        cli::Command::Views(args) => {
+            progress::run("views run", args.progress(), || views::run(&args))
+        }
         cli::Command::Libraries(args) => library::run(&args),
         cli::Command::Terminology(command) => terminology::run(&command),
         cli::Command::Map(command) => mapping::cli::run(&command),

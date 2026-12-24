@@ -42,7 +42,7 @@ use super::{ExportState, TypeState, incoming_path, ndjson_path, tmp_path, type_s
 use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::PageNote;
-use crate::progress::Progress;
+use crate::progress::{self, Kind, Progress};
 use crate::report::Report;
 use crate::snapshot::instant::WATERMARK_MARGIN_SECS;
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge_file};
@@ -583,6 +583,7 @@ async fn export_all(
             Some(d) => d,
             None => read_all(&mut tx, &reading, t, report).await?,
         };
+        progress::output(Kind::Resources, t, &out, done.count);
         state.hapi_db.insert(t.to_string(), done);
         // After each type, so an interrupted run keeps what it finished.
         state.write(&args.out)?;
@@ -678,7 +679,12 @@ async fn read_rows(
     }
     declare.execute(&mut *conn).await.map_err(db_error(&what))?;
     let fetch = format!("FETCH {FETCH_ROWS} FROM fhir_pipes_rows");
-    let progress = Progress::new(resource_type, None);
+    // Counted only for a program that shows it: it is one more query.
+    let total = match since {
+        None if progress::events() => Some(live_count(conn, resource_type).await?),
+        _ => None,
+    };
+    let progress = Progress::new(resource_type, total);
     loop {
         crate::stop::check()?;
         let rows = sqlx_core::query::query(AssertSqlSafe(fetch.clone()))
@@ -782,6 +788,21 @@ async fn read_all(
     Ok(type_state(Some(capped(watermark.as_deref(), cap)), total))
 }
 
+/// How many live resources of a type the database has.
+async fn live_count(conn: &mut PgConnection, resource_type: &str) -> Result<u64> {
+    let n: i64 = sqlx_core::query::query(
+        "SELECT count(*) FROM hfj_resource WHERE res_type = $1 AND res_deleted_at IS NULL",
+    )
+    .bind(resource_type)
+    .fetch_one(conn)
+    .await
+    .and_then(|r| r.try_get(0))
+    .map_err(db_error(&format!(
+        "counting {resource_type} in the HAPI database"
+    )))?;
+    Ok(n as u64)
+}
+
 /// The watermark: the greatest `res_updated` seen, but no later than `cap`.
 /// Both are in the same fixed-width form, so they compare as text.
 fn capped(seen: Option<&str>, cap: &str) -> String {
@@ -873,17 +894,8 @@ async fn read_changes(
         report,
     )?;
     let (total, removed) = (stats.total, stats.removed);
-    let live: i64 = sqlx_core::query::query(
-        "SELECT count(*) FROM hfj_resource WHERE res_type = $1 AND res_deleted_at IS NULL",
-    )
-    .bind(resource_type)
-    .fetch_one(&mut *conn)
-    .await
-    .and_then(|r| r.try_get(0))
-    .map_err(db_error(&format!(
-        "counting {resource_type} in the HAPI database"
-    )))?;
-    if live as usize != total {
+    let live = live_count(conn, resource_type).await?;
+    if live != total as u64 {
         println!(
             "{resource_type}: the database has {live} resources and the merged file {total}; \
              reading in full (a resource was expunged, or the file had drifted)"

@@ -18,6 +18,7 @@ use crate::error::{PipesError, Result};
 use crate::extract::page::{server_path, server_url};
 use crate::fhir::ndjson::Splitter;
 use crate::http::{Exchange, FetchError, FhirClient};
+use crate::progress::Task;
 use crate::snapshot::instant::{format_utc, parse_instant};
 
 /// The longest failure text shown from a status response.
@@ -101,6 +102,10 @@ pub struct ManifestFile {
     #[serde(rename = "type")]
     pub resource_type: String,
     pub url: String,
+    /// How many resources the server says the file has. It is optional, and
+    /// only shown, so what is not a number is not an error.
+    #[serde(default)]
+    pub count: Option<Value>,
     /// The `url` as the manifest gave it, when that was a reference such as
     /// `Binary/123` rather than a URL (see `read_references_from`).
     #[serde(skip)]
@@ -274,6 +279,7 @@ pub fn wait(client: &FhirClient, status_url: &str, deadline: Instant) -> Result<
                     && progress.as_deref() != Some(p)
                 {
                     println!("   bulk export: {p}");
+                    crate::progress::message(Task::Download, p);
                     progress = Some(p.to_string());
                 }
                 got.retry_after()

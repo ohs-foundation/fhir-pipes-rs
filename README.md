@@ -161,6 +161,9 @@ profile (`--profile`, `FHIR_PIPES_PROFILE` or `profile =` in
 `fhir-pipes.toml`); without one only base FHIR is read. See
 [docs/profiles.md](docs/profiles.md).
 
+`export`, `refresh` and `views run` can report their progress to another
+program with `--progress json`: see [docs/progress.md](docs/progress.md).
+
 Every command exits 0 on success, 2 for an error you can fix before running
 again (a bad flag, a missing or invalid config, profile, view or input file),
 and 1 for a failure while it runs (network, server, database, a tool, a disk

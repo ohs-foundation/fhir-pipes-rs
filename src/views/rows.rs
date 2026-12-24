@@ -21,6 +21,7 @@ use crate::fhir::input::{
     for_each_chunk, is_ndjson, parse_resource_text, push_resource, resource_files,
 };
 use crate::fhir::ndjson::{Output, Splitter, is_gz, read_text};
+use crate::progress::{self, Kind, Progress, Task};
 
 /// `views run`: run `view` (a file, or a directory of views) over `input`
 /// or the database `db`, and write the rows as `output` to `out` or stdout.
@@ -83,6 +84,9 @@ pub(super) async fn run(
             .write_with_summary(&result, &mut sink)
             .context("writing output")?;
         close_sink(sink, out)?;
+        if let Some(out) = out {
+            progress::output(Kind::Table, name, out, result.data.len());
+        }
         report_mismatches(&[(name.as_str(), summary)]);
         Ok(())
     }
@@ -115,6 +119,10 @@ async fn stream(
     out: Option<&PathBuf>,
 ) -> Result<Option<Vec<serde_json::Value>>> {
     let (_, view_def) = read_view(view)?;
+    // Of a file's bytes; how much stdin or a gzip file holds is not known.
+    let size = (!stdin_in && !is_gz(input))
+        .then(|| fs::metadata(input).ok().map(|m| m.len()))
+        .flatten();
     let path = input;
     let name = if stdin_in {
         "stdin".to_string()
@@ -139,8 +147,12 @@ async fn stream(
             .is_none_or(|(_, l)| serde_json::from_str::<serde::de::IgnoredAny>(l).is_ok());
     if one_value_per_line {
         let mut sink = open_sink(out)?;
-        let n = stream_ndjson(&view_def, first, lines, &name, &mut sink).await?;
+        let n = stream_ndjson(&view_def, first, lines, &name, size, &mut sink).await?;
         close_sink(sink, out)?;
+        if let Some(out) = out {
+            let view = view_def.name.as_deref().filter(|n| !n.is_empty());
+            progress::output(Kind::Table, view.unwrap_or("view"), out, n);
+        }
         eprintln!("{n} rows");
         return Ok(None);
     }
@@ -186,6 +198,7 @@ async fn write_each(
             .with_context(|| format!("writing {}", path.display()))?;
         sink.flush().ok();
         eprintln!("{name} → {} ({} rows)", path.display(), result.data.len());
+        progress::output(Kind::Table, name, &path, result.data.len());
         mismatches.push((name.as_str(), summary));
     }
     report_mismatches(&mismatches);
@@ -284,6 +297,7 @@ fn run_on_files(
     let wanted: HashSet<&str> = views.iter().map(|(_, v)| v.resource.as_str()).collect();
     let keep_bundles = wanted.contains("Bundle");
     let mut rows = ViewRows::new(views.iter().map(|(n, v)| (n.as_str(), v)).collect());
+    let progress = Progress::events_only(Task::Views, None, None);
     let mut add = |resources: Vec<serde_json::Value>| -> Result<()> {
         let mut by_type: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
         for r in resources {
@@ -320,7 +334,7 @@ fn run_on_files(
         // An --input that is not there is a usage error; its message is the
         // read's.
         resource_files(path)
-            .and_then(|files| for_each_chunk(&files, threads, keep_bundles, &mut add))
+            .and_then(|files| for_each_chunk(&files, threads, keep_bundles, &progress, &mut add))
             .map_err(|e| if path.exists() { e } else { usage(e) })?
     };
     if count == 0 {
@@ -356,19 +370,23 @@ fn next_line(
 
 /// Stream NDJSON through one view, writing NDJSON rows as they are produced,
 /// without holding the input or the output in memory. `first` is a line the
-/// caller already read from `reader`. Returns the number of rows written.
+/// caller already read from `reader`, and `size` the input's bytes, when
+/// known, for the progress. Returns the number of rows written.
 async fn stream_ndjson(
     view: &ViewDefinition,
     first: Option<(usize, String)>,
     mut lines: Splitter<Box<dyn io::BufRead>>,
     name: &str,
+    size: Option<u64>,
     sink: &mut dyn Write,
 ) -> Result<usize> {
     let compiled = fhir_pipes_sof::CompiledView::compile(view)
         .await
         .context("compiling view")
         .map_err(usage)?;
+    let progress = Progress::events_only(Task::Views, None, None);
     let mut total = 0;
+    let mut read = 0;
     let mut next = first;
     while let Some((number, line)) = next {
         let value: serde_json::Value = serde_json::from_str(&line)
@@ -383,6 +401,11 @@ async fn stream_ndjson(
                 writeln!(sink, "{obj}").context("writing NDJSON row")?;
                 total += 1;
             }
+        }
+        read += line.len() as u64 + 1;
+        match size {
+            Some(size) => progress.read_to(resources.len(), read, size),
+            None => progress.add(resources.len()),
         }
         next = next_line(&mut lines, name)?;
     }
@@ -547,7 +570,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let n = rt.block_on(stream_ndjson(view, first, lines, "in", &mut out))?;
+        let n = rt.block_on(stream_ndjson(view, first, lines, "in", None, &mut out))?;
         Ok((n, String::from_utf8(out).unwrap()))
     }
 

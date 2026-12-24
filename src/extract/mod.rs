@@ -13,6 +13,7 @@ use crate::extract::boundary::{FetchOptions, fetch_boundaries};
 use crate::extract::cache::Cache;
 use crate::extract::page::{CountCheck, Search, check_count, page_resources};
 use crate::http::FhirClient;
+use crate::progress::{Progress, Task};
 use crate::report::{Report, write_report};
 use crate::snapshot::instant::{capped_watermark, format_utc, parse_instant};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge, merge_file};
@@ -140,10 +141,12 @@ fn run_phases(
     .for_server(&args.server);
     let mut report = Report::default();
 
+    let counted = |t| Progress::events_only(Task::Download, Some(t), None);
     let paged = page_resources(
         &client,
         &Search {
             boundary_extensions,
+            progress: Some(&counted("Location")),
             ..Search::new(&args.server, args.server_kind, "Location")
         },
         since,
@@ -237,7 +240,10 @@ fn run_phases(
     // snapshot behind, with the state file untouched until both succeed.
     let org_paged = page_resources(
         &client,
-        &Search::new(&args.server, args.server_kind, "Organization"),
+        &Search {
+            progress: Some(&counted("Organization")),
+            ..Search::new(&args.server, args.server_kind, "Organization")
+        },
         org_since,
         &snap.incoming_organizations(),
         &mut report,
