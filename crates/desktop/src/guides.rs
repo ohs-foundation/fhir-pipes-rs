@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::package::{self, Package, is_package_name};
 use crate::settings;
-use crate::views::View;
+use crate::views::{View, is_view_type};
 
 /// A guide as it was when it was last fetched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,12 +167,8 @@ impl std::fmt::Display for Changes {
     }
 }
 
-/// A ViewDefinition, by its type or by the address of its definition, which
-/// is what the tools that build guides write.
 fn is_view(value: &Value) -> bool {
-    value["resourceType"].as_str().is_some_and(|kind| {
-        kind == "ViewDefinition" || kind.ends_with("/StructureDefinition/ViewDefinition")
-    })
+    value["resourceType"].as_str().is_some_and(is_view_type)
 }
 
 fn text(mut view: Value) -> String {
