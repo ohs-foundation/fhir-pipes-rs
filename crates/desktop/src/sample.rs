@@ -301,7 +301,7 @@ pub fn add(settings: &Path) -> Result<(), String> {
     if query(settings).is_none() {
         let views = Library::of(settings).views;
         let read = BTreeSet::from(["conditions".to_string(), "observations".to_string()]);
-        queries::save(&query_file(settings), QUERY, &views, Some(&read))?;
+        queries::save(&query_file(settings), QUERY, &views, &[], Some(&read))?;
     }
     Ok(())
 }

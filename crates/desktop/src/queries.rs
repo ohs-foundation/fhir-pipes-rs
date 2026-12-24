@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use crate::adopted::warehouse_table;
 use crate::process::{Call, Outcome};
 use crate::settings::make_private_dir;
 use crate::stored;
@@ -538,6 +539,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// Saves a query as the source of a SQLQuery Library. Gives the views it
 /// reads that have no `url`, which `fhir-pipes refresh` needs to find them.
 ///
+/// `strip_prefix` has the prefixes that the tables of the warehouse it was
+/// tried on are named without.
+///
 /// `read` has the tables the SQL reads, from [`tables_read`]. Without it they
 /// are the views' whose name is in the SQL, which can be too many: a name can
 /// also be a column's. Which other queries it reads then stays as it was.
@@ -545,6 +549,7 @@ pub fn save(
     path: &Path,
     sql: &str,
     views: &[View],
+    strip_prefix: &[String],
     read: Option<&BTreeSet<String>>,
 ) -> Result<Vec<String>, String> {
     let unsaved = |e: &dyn std::fmt::Display| format!("Could not save: {e}");
@@ -570,14 +575,22 @@ pub fn save(
         .cloned()
         .unwrap_or_else(|| names_in(sql).into_iter().collect());
     let label = |entry: &toml::Value| Some(entry.get("label")?.as_str()?.to_string());
-    let mut known: BTreeSet<String> = views.iter().map(|view| table_name(&view.name)).collect();
+    // The names the table of a view or query can have.
+    let tables = |name: &str| -> BTreeSet<String> {
+        [table_name(name), warehouse_table(name, strip_prefix)].into()
+    };
+    let mut known: BTreeSet<String> = views.iter().flat_map(|view| tables(&view.name)).collect();
     // The tables of a warehouse that no view makes.
     let mut others: Vec<(String, String)> = Vec::new();
     if read.is_some() {
         let beside = path.parent().map(saved_in).transpose()?;
         let beside = beside.into_iter().flatten().filter(|q| q.path != path);
         others = beside
-            .map(|query| (table_name(&query.name()), stored::query_url(&query)))
+            .flat_map(|query| {
+                let url = stored::query_url(&query);
+                let tables = tables(&query.name()).into_iter();
+                tables.map(move |table| (table, url.clone()))
+            })
             .chain([(stored::HIERARCHY.into(), stored::HIERARCHY_URL.into())])
             .filter(|(table, _)| !known.contains(table))
             .collect();
@@ -594,14 +607,18 @@ pub fn save(
     };
     let mut no_url = Vec::new();
     for view in views {
-        let table = table_name(&view.name);
-        if !names.contains(&table) {
+        let mut read: Vec<String> = tables(&view.name).into_iter().collect();
+        read.retain(|table| names.contains(table));
+        if read.is_empty() {
             continue;
         }
         let json: Value = serde_json::from_str(&view.json).unwrap_or_default();
         match json["url"].as_str() {
             None => no_url.push(view.name.clone()),
-            Some(url) => inputs.push(stored::input(table, url.to_string())),
+            Some(url) => {
+                let read = read.into_iter();
+                inputs.extend(read.map(|table| stored::input(table, url.to_string())));
+            }
         }
     }
     let others = others
@@ -826,7 +843,7 @@ done
         ];
         let path = folder.join("Tall.sql");
         let sql = "\n-- visits\nSELECT 'visits', \"Vitals\".id FROM Patient_Names JOIN vitals v";
-        assert_eq!(save(&path, sql, &views, None).unwrap(), ["Vitals"]);
+        assert_eq!(save(&path, sql, &views, &[], None).unwrap(), ["Vitals"]);
         let toml = || -> toml::Table {
             let text = std::fs::read_to_string(path.with_extension("toml")).unwrap();
             toml::from_str(&text).unwrap()
@@ -843,7 +860,7 @@ done
         std::fs::write(path.with_extension("toml"), text).unwrap();
         let sql = "SELECT id AS patient_names FROM visits, places";
         let read = BTreeSet::from(["visits".to_string(), "places".to_string()]);
-        save(&path, sql, &views, Some(&read)).unwrap();
+        save(&path, sql, &views, &[], Some(&read)).unwrap();
         assert_eq!(toml()["status"].as_str(), Some("active"));
         let labels: Vec<String> = inputs(toml())
             .iter()
