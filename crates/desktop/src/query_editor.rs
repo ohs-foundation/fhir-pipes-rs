@@ -69,7 +69,7 @@ pub struct QueryEditor {
     /// The name it is going to be saved with.
     naming: Option<Entity<InputState>>,
     pub message: Message,
-    ai: Entity<AiPanel>,
+    pub ai: Entity<AiPanel>,
     /// The panel for drafting with AI is open.
     ai_open: bool,
     _subscriptions: [Subscription; 4],
