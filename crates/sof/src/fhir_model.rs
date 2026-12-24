@@ -125,6 +125,106 @@ pub fn element(owner: &str, name: &str) -> Option<(bool, &'static ElementType)> 
     Some((*repeats, ty))
 }
 
+/// A FHIR release that the table has the types of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    /// R4, and R4B, whose elements are nearly all the same.
+    R4,
+    /// R5.
+    R5,
+}
+
+impl Release {
+    /// The release of versions such as `4.0.1`, as a view's `fhirVersion` has
+    /// them. `None` when there are none, or they are not all of one release.
+    pub fn of(versions: &[String]) -> Option<Release> {
+        let release = |version: &String| match version.split('.').next() {
+            Some("4") => Some(Release::R4),
+            Some("5") => Some(Release::R5),
+            _ => None,
+        };
+        let first = release(versions.first()?)?;
+        versions
+            .iter()
+            .all(|version| release(version) == Some(first))
+            .then_some(first)
+    }
+}
+
+/// The elements that repeat in one of the releases and not in the other. In
+/// `ELEMENTS` they repeat.
+static REPEATS_IN_ONE: &[(&str, &str, Release)] = &[
+    ("AdverseEvent", "identifier", Release::R5),
+    ("AdverseEvent", "outcome", Release::R5),
+    ("AdverseEvent.suspectEntity", "causality", Release::R4),
+    ("Appointment", "patientInstruction", Release::R5),
+    ("CareTeam.participant", "role", Release::R4),
+    ("Claim.item", "bodySite", Release::R5),
+    ("ClaimResponse.addItem", "bodySite", Release::R5),
+    ("Composition", "identifier", Release::R5),
+    ("Composition", "subject", Release::R5),
+    ("ConceptMap", "identifier", Release::R5),
+    ("Consent", "provision", Release::R5),
+    ("Consent.verification", "verificationDate", Release::R5),
+    ("Coverage", "subscriberId", Release::R5),
+    ("Device", "type", Release::R5),
+    ("DocumentReference", "context", Release::R5),
+    ("Dosage", "maxDosePerPeriod", Release::R5),
+    ("Encounter", "class", Release::R5),
+    ("Encounter", "serviceType", Release::R5),
+    ("Encounter.diagnosis", "condition", Release::R5),
+    ("Encounter.diagnosis", "use", Release::R5),
+    ("Endpoint", "connectionType", Release::R5),
+    ("EpisodeOfCare.diagnosis", "condition", Release::R5),
+    ("ExampleScenario.process.step", "process", Release::R4),
+    ("ExplanationOfBenefit.addItem", "bodySite", Release::R5),
+    ("ExplanationOfBenefit.item", "bodySite", Release::R5),
+    ("GuidanceResponse", "evaluationMessage", Release::R4),
+    ("GuidanceResponse", "result", Release::R5),
+    (
+        "ImmunizationRecommendation.recommendation",
+        "targetDisease",
+        Release::R5,
+    ),
+    ("List", "subject", Release::R5),
+    ("MeasureReport.group.stratifier", "code", Release::R4),
+    ("MedicationAdministration", "category", Release::R5),
+    ("MedicationDispense", "category", Release::R5),
+    (
+        "MedicationDispense.substitution",
+        "responsibleParty",
+        Release::R4,
+    ),
+    ("MedicationKnowledge", "packaging", Release::R5),
+    ("MedicationRequest", "performer", Release::R5),
+    ("MedicationStatement", "category", Release::R5),
+    ("MedicationStatement", "informationSource", Release::R5),
+    ("MessageDefinition", "graph", Release::R4),
+    ("NutritionOrder.oralDiet", "schedule", Release::R4),
+    ("NutritionOrder.supplement", "schedule", Release::R4),
+    ("ObservationDefinition", "identifier", Release::R4),
+    ("Person", "photo", Release::R5),
+    ("PlanDefinition.action", "code", Release::R4),
+    ("Procedure", "category", Release::R5),
+    ("QuestionnaireResponse", "identifier", Release::R5),
+    ("ResearchSubject", "consent", Release::R5),
+    ("ServiceRequest", "patientInstruction", Release::R5),
+    ("Slot", "appointmentType", Release::R5),
+    ("Substance", "instance", Release::R4),
+    ("SubstancePolymer", "modification", Release::R4),
+    ("SupplyDelivery", "suppliedItem", Release::R5),
+    ("TestScript", "identifier", Release::R5),
+];
+
+/// The only release in which the element repeats. `None` for one that is the
+/// same in both, or that is not in both.
+pub fn repeats_only_in(owner: &str, name: &str) -> Option<Release> {
+    let i = REPEATS_IN_ONE
+        .binary_search_by(|(o, n, _)| (*o, *n).cmp(&(owner, name)))
+        .ok()?;
+    Some(REPEATS_IN_ONE[i].2)
+}
+
 /// A choice element by its JSON name: `valueQuantity` is `value[x]` as a
 /// Quantity, `valueString` as a string. `(repeats, type)`.
 pub fn choice_by_json_name(owner: &str, name: &str) -> Option<(bool, &'static str)> {
@@ -495,6 +595,30 @@ mod tests {
         assert!(element("Observation", "bodyStructure").await.is_some());
         // string in R4, markdown in R5: no type.
         assert!(element("Account", "description").await.is_none());
+    }
+
+    #[test]
+    fn elements_that_repeat_in_one_release_are_in_the_table() {
+        assert!(REPEATS_IN_ONE.is_sorted_by_key(|(owner, name, _)| (*owner, *name)));
+        for (owner, name, _) in REPEATS_IN_ONE {
+            assert!(super::element(owner, name).unwrap().0, "{owner}.{name}");
+        }
+        let only = repeats_only_in("SupplyDelivery", "suppliedItem");
+        assert_eq!(only, Some(Release::R5));
+        assert_eq!(repeats_only_in("Patient", "name"), None);
+    }
+
+    #[test]
+    fn versions_are_of_one_release_or_none() {
+        let of = |versions: &[&str]| {
+            let versions: Vec<String> = versions.iter().map(|v| v.to_string()).collect();
+            Release::of(&versions)
+        };
+        assert_eq!(of(&["4.0.1", "4.3.0"]), Some(Release::R4));
+        assert_eq!(of(&["5.0.0"]), Some(Release::R5));
+        assert_eq!(of(&["4.0.1", "5.0.0"]), None);
+        assert_eq!(of(&["6.0.0-ballot3"]), None);
+        assert_eq!(of(&[]), None);
     }
 
     #[test]

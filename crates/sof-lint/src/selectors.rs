@@ -6,11 +6,12 @@
 
 use std::ops::Range;
 
-use fhir_pipes_sof::{SelectColumn, ViewDefinition, fhir_model};
+use fhir_pipes_sof::fhir_model::{self, Release};
+use fhir_pipes_sof::{SelectColumn, ViewDefinition};
 use octofhir_fhirpath::{ExpressionNode, parse_ast};
 
 use crate::finding::{Finding, Severity};
-use crate::model::{CoreTypes, ElementKind, ElementModel};
+use crate::model::{CoreTypes, CoreTypesOf, ElementKind, ElementModel};
 use crate::paths::lint_paths;
 use crate::walk;
 
@@ -65,7 +66,9 @@ const REDUCING: &[&str] = &[
 
 /// Lint a ViewDefinition against the FHIR R4 and R5 core types built into
 /// fhir-pipes-sof: structural validation, [`lint_paths`], and
-/// [`lint_selectors`] with [`CoreTypes`]. Needs no FHIR package.
+/// [`lint_selectors`] with [`CoreTypes`]. An element that is a list in only one
+/// of R4 and R5 is taken as the view's `fhirVersion` has it; when that names
+/// neither, or both, it is not reported as a list. Needs no FHIR package.
 pub fn lint_core(view: &ViewDefinition) -> Vec<Finding> {
     let mut findings = crate::structure::validate_structure(view);
     // Without a known type, no selector can be checked.
@@ -73,7 +76,10 @@ pub fn lint_core(view: &ViewDefinition) -> Vec<Finding> {
         findings.push(unknown_type(&view.resource));
     }
     findings.extend(lint_paths(view));
-    findings.extend(lint_selectors(view, &CoreTypes));
+    findings.extend(match Release::of(&view.fhir_version) {
+        Some(release) => lint_selectors(view, &CoreTypesOf(release)),
+        None => lint_selectors(view, &CoreTypes),
+    });
     findings
 }
 
@@ -599,6 +605,38 @@ mod tests {
         assert!(column("Observation", "valueQuantity.value", false).is_empty());
         // An element the versions type differently is known, its kind is not.
         assert!(column("Account", "description", false).is_empty());
+    }
+
+    #[test]
+    fn a_list_in_one_release_only_is_reported_for_that_release() {
+        // The type, a path to a value, and the release it is a list in.
+        for (resource, path, list_in, single_in) in [
+            (
+                "SupplyDelivery",
+                "suppliedItem.quantity.unit",
+                "5.0.0",
+                "4.0.1",
+            ),
+            (
+                "PlanDefinition",
+                "action.first().code.text",
+                "4.0.1",
+                "5.0.0",
+            ),
+        ] {
+            let found = |versions: &[&str]| {
+                let mut v = view(
+                    resource,
+                    json!([{ "column": [{ "name": "c", "path": path }] }]),
+                );
+                v.fhir_version = versions.iter().map(|v| v.to_string()).collect();
+                lint_core(&v)
+            };
+            assert_eq!(codes(&found(&[list_in])), ["FH04"], "{path}");
+            for versions in [&[single_in][..], &[], &[list_in, single_in]] {
+                assert!(found(versions).is_empty(), "{path} {versions:?}");
+            }
+        }
     }
 
     #[test]
