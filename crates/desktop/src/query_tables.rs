@@ -23,7 +23,7 @@ use crate::progress::Progress;
 use crate::queries::{self, From, Table, Tables, table_name};
 use crate::ui::{choose_folder, first, muted, tick};
 use crate::views::{Library, View, Workbench, file_name};
-use crate::warehouses::Warehouses;
+use crate::warehouses::{Contents, Warehouse, Warehouses};
 
 /// The exports and the warehouses, with a name for each.
 fn sources(settings: &Path) -> Vec<(String, From)> {
@@ -61,6 +61,63 @@ struct Made {
     data: Vec<(String, u64, Option<SystemTime>)>,
 }
 
+/// What there is to make the tables of.
+struct Found {
+    /// For an export.
+    views: Vec<View>,
+    /// The parquet folder of a warehouse, and what is in it.
+    contents: Option<(PathBuf, Contents)>,
+    made: Made,
+}
+
+impl Found {
+    fn read(settings: &Path, from: From) -> Found {
+        let (views, contents, data) = match &from {
+            From::Export(folder) => (Library::of(settings).views, None, files_of(folder)),
+            From::Warehouse(id) => {
+                let contents = warehouse(settings, id).and_then(|w| {
+                    let contents = w.contents()?;
+                    Some((w.folder.join("parquet"), contents))
+                });
+                let refreshed = contents.iter().map(|(_, c)| c.refreshed_at.to_string());
+                let data = refreshed.map(|at| (at, 0, None)).collect();
+                (Vec::new(), contents, data)
+            }
+        };
+        let made = Made {
+            views: views.iter().map(|view| view.json.clone()).collect(),
+            data,
+            from,
+        };
+        Found {
+            views,
+            contents,
+            made,
+        }
+    }
+}
+
+fn warehouse(settings: &Path, id: &str) -> Option<Warehouse> {
+    Warehouses::read(settings).ok()?.get(id).cloned()
+}
+
+/// Where the tables are from when the page is opened: as before while that is
+/// there, else what was chosen last, else an export. The sample data can have
+/// been removed since.
+fn begin_with(settings: &Path, before: Option<From>) -> Option<From> {
+    let there = |from: &From| match from {
+        From::Export(folder) => folder.is_dir(),
+        From::Warehouse(id) => warehouse(settings, id).is_some(),
+    };
+    // A warehouse that was removed is still shown as that.
+    let kept = |from: &From| matches!(from, From::Warehouse(_)) || there(from);
+    let saved = || Workbench::read(settings).ok()?.saved.query;
+    before
+        .filter(kept)
+        .or_else(|| saved().filter(there))
+        .or_else(|| export_to_try(settings, None).map(From::Export))
+}
+
 enum State {
     /// Nothing is chosen.
     Empty,
@@ -80,6 +137,8 @@ pub struct QueryTables {
     /// are found.
     known: Option<Rc<[(String, From)]>>,
     finding: Option<Task<()>>,
+    /// Finds what the tables are to be made of.
+    looking: Option<Task<()>>,
     made: Option<Made>,
     state: State,
     /// The tables of value sets and concept maps, which are there whatever
@@ -103,6 +162,7 @@ impl QueryTables {
             from: None,
             known: None,
             finding: None,
+            looking: None,
             made: None,
             state: State::Empty,
             codes: codes::tables(settings),
@@ -154,24 +214,8 @@ impl QueryTables {
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.look_at_codes(cx);
         self.find_sources(cx);
-        // Such as the sample data, once it is removed.
-        if matches!(&self.from, Some(From::Export(folder)) if !folder.is_dir()) {
-            self.from = None;
-            self.made = None;
-            self.state = State::Empty;
-            cx.notify();
-        }
-        if self.from.is_none() {
-            let saved = Workbench::read(&self.settings).ok();
-            self.from = saved
-                .and_then(|w| w.saved.query)
-                .filter(|from| match from {
-                    From::Export(folder) => folder.is_dir(),
-                    From::Warehouse(id) => self.warehouse(id).is_some(),
-                })
-                .or_else(|| export_to_try(&self.settings, None).map(From::Export));
-        }
-        self.look(cx);
+        let (settings, from) = (self.settings.clone(), self.from.clone());
+        self.look(cx, move || begin_with(&settings, from));
     }
 
     /// Which value sets and concept maps are tables may have changed.
@@ -180,43 +224,48 @@ impl QueryTables {
         cx.notify();
     }
 
-    /// The parquet folder of a warehouse that was refreshed.
-    fn warehouse(&self, id: &str) -> Option<crate::warehouses::Warehouse> {
-        let warehouses = Warehouses::read(&self.settings).ok()?;
-        warehouses.get(id).cloned()
+    /// Makes or reads the tables of what `from` gives, unless they are of what
+    /// is there now. A folder can be on a disk that is slow to answer, so
+    /// `from` and what there is are found in the background.
+    fn look(
+        &mut self,
+        cx: &mut Context<Self>,
+        from: impl FnOnce() -> Option<From> + Send + 'static,
+    ) {
+        let settings = self.settings.clone();
+        let looking = cx.background_spawn(async move { from().map(|f| Found::read(&settings, f)) });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let found = looking.await;
+            let _ = this.update(cx, |this, cx| {
+                this.looking = None;
+                match found {
+                    Some(found) => this.take(found, cx),
+                    None => {
+                        this.from = None;
+                        this.made = None;
+                        this.state = State::Empty;
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
-    /// Makes or reads the tables, unless they are of what is there now.
-    fn look(&mut self, cx: &mut Context<Self>) {
-        let Some(from) = self.from.clone() else {
-            return;
-        };
-        let views = match &from {
-            From::Export(_) => self.views(),
-            From::Warehouse(_) => Vec::new(),
-        };
+    fn take(&mut self, found: Found, cx: &mut Context<Self>) {
+        let Found {
+            views,
+            contents,
+            made,
+        } = found;
+        let from = made.from.clone();
+        self.from = Some(from.clone());
         let texts = views.iter().map(|view| view.json.clone());
         self.checks.update(cx, |checks, cx| checks.check(texts, cx));
         self.texts = views
             .iter()
             .map(|view| (table_name(&view.name), view.json.clone()))
             .collect();
-        let contents = match &from {
-            From::Export(_) => None,
-            From::Warehouse(id) => self.warehouse(id).and_then(|w| {
-                let contents = w.contents()?;
-                Some((w.folder.join("parquet"), contents))
-            }),
-        };
-        let made = Made {
-            views: views.iter().map(|view| view.json.clone()).collect(),
-            data: match (&from, &contents) {
-                (From::Export(folder), _) => files_of(folder),
-                (_, Some((_, contents))) => vec![(contents.refreshed_at.to_string(), 0, None)],
-                _ => Vec::new(),
-            },
-            from: from.clone(),
-        };
         if self.made.as_ref() == Some(&made) && !matches!(self.state, State::Failed(_)) {
             return;
         }
@@ -278,8 +327,8 @@ impl QueryTables {
         if let Ok(mut workbench) = Workbench::read(&self.settings) {
             let _ = workbench.change(|saved| saved.query = Some(from.clone()));
         }
-        self.from = Some(from);
-        self.look(cx);
+        self.from = Some(from.clone());
+        self.look(cx, || Some(from));
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,6 +397,9 @@ impl QueryTables {
         let box_ = div().v_flex().gap(px(10.)).p(px(20.));
         match &self.state {
             State::Ready(_) => None,
+            State::Empty if self.looking.is_some() => {
+                Some(box_.child(muted("Looking for the tables…", cx)))
+            }
             State::Empty => Some(box_.child(muted(
                 "Choose an export or a warehouse above. The tables of an export are made from \
                  your views.",
@@ -388,7 +440,7 @@ impl QueryTables {
     }
 
     pub fn making(&self) -> bool {
-        matches!(self.state, State::Making { .. })
+        self.looking.is_some() || matches!(self.state, State::Making { .. })
     }
 
     fn table(&self, i: usize, table: &Table, cx: &Context<Self>) -> Div {
@@ -523,5 +575,36 @@ impl Render for QueryTables {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ChooseCodes))),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_begins_with_what_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path();
+        assert_eq!(begin_with(settings, None), None);
+        let export = |name: &str| {
+            let folder = settings.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            From::Export(folder)
+        };
+        let (before, saved) = (export("before"), export("saved"));
+        let mut workbench = Workbench::read(settings).unwrap();
+        workbench.change(|w| w.query = Some(saved.clone())).unwrap();
+        assert_eq!(begin_with(settings, None), Some(saved.clone()));
+        let begin = || begin_with(settings, Some(before.clone()));
+        assert_eq!(begin(), Some(before.clone()));
+        std::fs::remove_dir(settings.join("before")).unwrap();
+        assert_eq!(begin(), Some(saved));
+        std::fs::remove_dir(settings.join("saved")).unwrap();
+        assert_eq!(begin(), None);
+        // One that was removed is still shown, as that.
+        let removed = From::Warehouse("gone".into());
+        let begin = begin_with(settings, Some(removed.clone()));
+        assert_eq!(begin, Some(removed));
     }
 }

@@ -344,6 +344,9 @@ mod tests {
         let page = open(dir.path(), cx);
         update(&page, cx, |this, window, cx| {
             this.open(None, window, cx);
+        });
+        cx.run_until_parked();
+        update(&page, cx, |this, window, cx| {
             editor(this).update(cx, |editor, cx| {
                 editor.run(cx);
                 assert_eq!(editor.message.problem(), "Write a query first.");
