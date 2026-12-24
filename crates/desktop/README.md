@@ -96,6 +96,9 @@ The Views page lists the ViewDefinitions the app comes with and the person's own
 are the JSON files in `views` in the settings folder and in folders they add
 (`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each, and
 how many of its saved tests pass.
+The Tables page, the warehouse form and the list of tables in Queries show the mistakes
+too, and tables of a view with one are made only after a question: a column whose path is
+wrong would be empty. `src/checks.rs` keeps what was found for all of them.
 
 Opening a view shows the builder. Its left side lists the fields of the resource type and
 how many of the sample's resources have each; clicking one adds a column for it, in the
@@ -139,6 +142,7 @@ Tables page. That sorts the rows that are shown; `ORDER BY` sorts what the query
 
 Queries are saved in `queries` in the settings folder as [SQLQuery
 Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
+DuckDB says which those are, or the names in the SQL when it cannot, as for a `PIVOT`.
 Views without a `url` cannot be named there, and the app says which they are. The included
 views and new ones have one.
 
