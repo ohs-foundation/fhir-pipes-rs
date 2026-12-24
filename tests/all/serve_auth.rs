@@ -4,7 +4,7 @@
 //! rules for a non-loopback `--listen`, and what reaches the log.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;

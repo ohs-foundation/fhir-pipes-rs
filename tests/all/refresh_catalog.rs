@@ -1,7 +1,7 @@
 //! End-to-end runs of `fhir-pipes refresh`: the catalog step (catalog.sql,
 //! catalog.duckdb, the Spark catalog) and the push.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::io::Write as _;

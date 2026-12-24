@@ -1,7 +1,7 @@
 //! End-to-end runs of `fhir-pipes refresh`: staging and publishing a run, the
 //! tools it needs, hooks, and what a failure leaves behind.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

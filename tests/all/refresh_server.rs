@@ -1,7 +1,7 @@
 //! End-to-end runs of `fhir-pipes refresh` against a fake FHIR server serving
 //! the fixture NDJSON: downloads, incremental and bulk runs, auth.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;
