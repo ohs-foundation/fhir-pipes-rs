@@ -13,7 +13,8 @@ use serde::de::DeserializeOwned;
 const DIR_ENV: &str = "FHIR_PIPES_DESKTOP_DIR";
 
 /// `$FHIR_PIPES_DESKTOP_DIR`, else `FHIR Pipes` in the person's
-/// Application Support folder.
+/// Application Support folder: the app's earlier name, which finds what was
+/// saved then.
 pub fn dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DIR_ENV).filter(|d| !d.is_empty()) {
         return dir.into();

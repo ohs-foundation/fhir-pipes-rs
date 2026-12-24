@@ -1,14 +1,15 @@
-# fhir-pipes-desktop
+# FHIR Pipes Studio
 
-A window for `fhir-pipes`. It downloads FHIR resources from a saved server, keeps
+The desktop app for `fhir-pipes`. It downloads FHIR resources from a saved server, keeps
 exports as jobs to run again, and makes tables from what was downloaded. It is a
 prototype and is not released.
 
 It runs the `fhir-pipes` binary and links none of its code. The binary is
 `$FHIR_PIPES_BIN`, else the one in the same folder, else the one on the PATH.
-Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
+Placed next to `fhir-pipes`, it also starts as `fhir-pipes studio`. The
+program itself is `fhir-pipes-studio`.
 
-[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
+[macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes Studio.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
 A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP,
@@ -33,8 +34,9 @@ home folder, and a folder with no place to start from is in the home folder.
   `fhir-pipes-desktop://<id>`. A rebuilt app is another program to the
   Keychain, so macOS asks once more whether it may read the item.
 - The rest is in `~/Library/Application Support/FHIR Pipes/servers.json`, or
-  `$FHIR_PIPES_DESKTOP_DIR/servers.json`. A key file is not copied; only its
-  path is saved.
+  `$FHIR_PIPES_DESKTOP_DIR/servers.json`. The folder, the Keychain items and the bundle
+  identifier have the app's earlier name, so that what was saved is still found. A key
+  file is not copied; only its path is saved.
 - An export gets the credentials in its environment, not in its arguments. The
   `FHIR_PIPES_*` credentials the app was started with are not passed on.
 - "Test connection" runs `fhir-pipes check`, with `--hapi-db` for a HAPI FHIR database.
