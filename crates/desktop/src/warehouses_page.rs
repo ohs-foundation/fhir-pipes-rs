@@ -691,6 +691,7 @@ mod tests {
             libraries: Vec::new(),
             settings_file: None,
             locations: false,
+            tiles: None,
             schema: None,
             not_loaded: vec![],
             only_changes: false,
