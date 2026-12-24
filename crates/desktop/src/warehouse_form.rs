@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::checks::{self, Checks, count_badge};
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
-use crate::ui::{Message, body, choose_path, header, labelled, muted, page};
+use crate::ui::{Message, body, choose_path, header, labelled, muted, on_enter, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
 
@@ -50,7 +50,7 @@ pub struct WarehouseForm {
     /// The Keychain is being written.
     busy: bool,
     message: Message,
-    _source_chosen: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<Done> for WarehouseForm {}
@@ -108,6 +108,17 @@ impl WarehouseForm {
             Some(w) => w.views.iter().cloned().collect(),
             None => FIRST_VIEWS.map(String::from).into(),
         };
+        let mut subscriptions = on_enter(
+            &[&name, &folder, &schema, &connection],
+            window,
+            cx,
+            Self::save_checked,
+        );
+        subscriptions.push(
+            cx.subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
+                cx.notify()
+            }),
+        );
         let checks = Checks::shared(cx);
         cx.observe(&checks, |_, _, cx| cx.notify()).detach();
         let texts: Vec<String> = views.iter().map(|view| view.json.clone()).collect();
@@ -119,10 +130,7 @@ impl WarehouseForm {
             servers,
             views,
             name,
-            _source_chosen: cx
-                .subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
-                    cx.notify()
-                }),
+            _subscriptions: subscriptions,
             source,
             files,
             folder,
@@ -185,12 +193,22 @@ impl WarehouseForm {
 
     /// Saves it, after asking when one of its views has a mistake.
     fn save_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
         let chosen = self.views.iter().filter(|v| self.chosen.contains(&v.name));
         let views: Vec<View> = chosen.cloned().collect();
         cx.spawn_in(window, async move |this, cx| {
-            if checks::agreed(&views, "Save", cx).await {
-                let _ = this.update(cx, |this, cx| this.save(cx));
-            }
+            let agreed = checks::agreed(&views, "Save", cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                cx.notify();
+                if agreed {
+                    this.save(cx);
+                }
+            });
         })
         .detach();
     }

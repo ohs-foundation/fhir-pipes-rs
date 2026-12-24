@@ -15,7 +15,7 @@ use crate::jobs::precise_duration;
 use crate::process::{self, Call, Event, Outcome, Run};
 use crate::settings::typed_folder;
 use crate::ui::{
-    Message, body, choose_path, follow, header_under, labelled, muted, output_lines, page,
+    self, Message, body, choose_path, follow, header_under, labelled, muted, output_lines, page,
 };
 
 pub enum Done {
@@ -185,7 +185,7 @@ impl Render for FilesForm {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((run, _)) = &this.running {
                         run.stop();
-                        this.message = Message::Info("Stopping…".into());
+                        this.message = Message::Info(ui::STOPPING.into());
                         cx.notify();
                     }
                 }))

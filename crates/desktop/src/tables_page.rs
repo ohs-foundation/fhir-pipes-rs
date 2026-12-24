@@ -25,8 +25,8 @@ use crate::progress::Progress;
 use crate::settings::typed_folder;
 use crate::tables::{Format, PreviewWork, Work, table_made, types_in};
 use crate::ui::{
-    Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under, labelled,
-    list_head, list_row, muted, output_lines, page, section,
+    self, Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under,
+    labelled, list_head, list_row, muted, output_lines, page, section,
 };
 use crate::views::{Library, View};
 
@@ -548,7 +548,7 @@ impl TablesPage {
                     if let Some((run, _)) = &this.running {
                         run.stop();
                         this.progress.stop();
-                        this.message = Message::Info("Stopping…".into());
+                        this.message = Message::Info(ui::STOPPING.into());
                         cx.notify();
                     }
                 }))

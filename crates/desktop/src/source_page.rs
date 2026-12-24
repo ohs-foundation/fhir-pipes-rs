@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 
-use crate::export_page::note_problem;
+use crate::export_page::{note_problem, why_failed};
 use crate::jobs::{duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::settings::typed_folder;
@@ -25,7 +25,7 @@ use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
 use crate::sources::{Import, LastImport, Source};
 use crate::ui::{
-    Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
+    self, Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
 };
 
 /// What the page asks for.
@@ -143,6 +143,8 @@ impl SourcePage {
 
     fn problem(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.step = None;
+        // What an earlier run wrote is not about this problem.
+        self.lines.clear();
         self.message = Message::Problem(why.into());
         cx.notify();
     }
@@ -216,7 +218,7 @@ impl SourcePage {
         if let Some(run) = &self.run {
             run.stop();
             self.step = Some(Step::Stopping);
-            self.message = Message::Info("Stopping…".into());
+            self.message = Message::Info(ui::STOPPING.into());
             cx.notify();
         }
     }
@@ -273,7 +275,7 @@ impl SourcePage {
                 Message::Stopped(format!("Stopped after {took}. No resources were written.").into())
             }
             Outcome::Failed(why) => {
-                let why = started.problem.unwrap_or(why);
+                let why = why_failed(started.problem, why);
                 Message::Problem(format!("Failed after {took}: {why}").into())
             }
         };
@@ -520,11 +522,7 @@ mod tests {
                     page.on_event(Event::Err(line.into()), cx);
                 }
                 page.on_event(Event::Ended(Outcome::Failed("exit status: 1".into())), cx);
-                assert!(
-                    page.message
-                        .problem()
-                        .ends_with("fhir-pipes-dhis2: HTTP 401")
-                );
+                assert!(page.message.problem().ends_with("a second: HTTP 401"));
                 assert!(page.source.last.is_none());
 
                 begin(page, Step::Stopping);

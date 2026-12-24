@@ -20,7 +20,7 @@ use crate::process;
 use crate::progress::Progress;
 use crate::queries::{self, From, Table, Tables, table_name};
 use crate::ui::muted;
-use crate::view_editor::{counted, exports, first};
+use crate::view_editor::{counted, export_to_try, exports, first};
 use crate::views::{Library, View, Workbench, file_name};
 use crate::warehouses::Warehouses;
 
@@ -130,10 +130,7 @@ impl QueryTables {
                     From::Export(folder) => folder.is_dir(),
                     From::Warehouse(id) => self.warehouse(id).is_some(),
                 })
-                .or_else(|| {
-                    let newest = exports(&self.settings).into_iter().next();
-                    newest.map(|(_, folder)| From::Export(folder))
-                });
+                .or_else(|| export_to_try(&self.settings, None).map(From::Export));
         }
         self.look(cx);
     }

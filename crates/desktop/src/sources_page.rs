@@ -260,7 +260,7 @@ mod tests {
                         "s3cret",
                     ];
                     form.fill(fields, window, cx);
-                    form.save_for_test(cx);
+                    form.press_enter(cx);
                 });
             })
             .unwrap();

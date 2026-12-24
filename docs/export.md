@@ -13,7 +13,7 @@ Each file is written beside the target and renamed into place, so a file is neve
 | `--type` | | A resource type to download; repeat for several. |
 | `--incremental` | off | Fetch only what changed since the last run. |
 | `--since`, `--until` | | Only resources last updated from, or before, a date or instant ([Part of a server](#part-of-a-server)). |
-| `--patient` | | Only this patient's resources, by the Patient's id; repeat for several. |
+| `--patient` | `FHIR_PIPES_PATIENTS` | Only this patient's resources, by the Patient's id; repeat for several, or put commas between them. Other users of the computer can list a command's arguments, but not its variables. |
 | `--group` | | Only the resources of the patients in this Group, by its id. |
 | `--concurrency` | 4 | How many search requests are in flight at once. |
 | `--bulk` | off | Use Bulk Data `$export`. |

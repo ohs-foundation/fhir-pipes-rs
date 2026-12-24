@@ -165,11 +165,9 @@ impl Filter {
     fn args(&self) -> Vec<OsString> {
         let since = self.since.iter().map(|t| ("--since", t));
         let until = self.until.iter().map(|t| ("--until", t));
-        let patients = self.patients.iter().map(|id| ("--patient", id));
         let group = self.group.iter().map(|id| ("--group", id));
         since
             .chain(until)
-            .chain(patients)
             .chain(group)
             // As one argument, so that a value cannot be read as an option.
             .map(|(flag, value)| format!("{flag}={value}").into())
@@ -246,7 +244,12 @@ impl Export {
         }
         args.extend(self.filter.args());
         args.extend(progress::args());
-        Call::new(args, self.server.env(secret))
+        let mut env = self.server.env(secret);
+        if !self.filter.patients.is_empty() {
+            // Not arguments, which other users of the Mac can list.
+            env.push(("FHIR_PIPES_PATIENTS", self.filter.patients.join(",")));
+        }
+        Call::new(args, env)
     }
 }
 
@@ -399,11 +402,13 @@ mod tests {
         let export = Export::from_fields(Some(&server()), "Patient", "/x", false, filter).unwrap();
         let given = arguments(&export.call(None));
         assert!(
-            given.contains(
-                "--out /x --since=2026-01-01 --until=2026-02-01T00:00:00Z --patient=p1 --patient=p2 --progress"
-            ),
+            given.contains("--out /x --since=2026-01-01 --until=2026-02-01T00:00:00Z --progress"),
             "{given}"
         );
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), r#"echo "$FHIR_PIPES_PATIENTS""#);
+        let (_run, events) = export.call(None).start(&program).unwrap();
+        assert_eq!(collect(&events).0, ["p1,p2"]);
         let wrong = |since, until, patients, group| {
             Filter::from_fields(since, until, patients, group).unwrap_err()
         };

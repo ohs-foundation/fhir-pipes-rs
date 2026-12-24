@@ -537,7 +537,7 @@ fi; echo '[]'"#;
     }
 
     /// Finds an error in a query that has `nam ` in it, and gives no rows.
-    const QUERY: &str = r#"for sql; do :; done; case "$sql" in
+    const QUERY: &str = r#"sql=$(cat); case "$sql" in
 *"LIMIT 0") ;; *) echo '{"error":{"message":"Okoro was read"}}'; exit 1;; esac
 case "$sql" in *"nam "*)
 echo '{"error":{"message":"nam not found","offset":26,"length":3}}'; exit 1;; esac

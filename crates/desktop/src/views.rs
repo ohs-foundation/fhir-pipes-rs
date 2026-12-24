@@ -137,8 +137,9 @@ pub fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The view files in `dir`, by name. Its other JSON files are left out. A
-/// folder that is not there has none.
+/// The view files in `dir`, by name, with those that are not JSON, which can
+/// be views that broke. Its other JSON files are left out. A folder that is
+/// not there has none.
 pub fn files_in(dir: &Path) -> Result<Vec<ViewFile>, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -153,13 +154,17 @@ pub fn files_in(dir: &Path) -> Result<Vec<ViewFile>, String> {
     paths.sort();
     let file = |path: PathBuf| {
         let (json, view) = match std::fs::read_to_string(&path) {
-            Ok(json) if !json.contains("ViewDefinition") => return None,
+            Ok(json) if !json.contains("ViewDefinition") && is_json(&json) => return None,
             Ok(json) => (json.clone(), View::parse(json, true)),
             Err(e) => (String::new(), Err(e.to_string())),
         };
         Some(ViewFile { path, json, view })
     };
     Ok(paths.into_iter().filter_map(file).collect())
+}
+
+fn is_json(text: &str) -> bool {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
 }
 
 /// Writes the file whole or not at all, and keeps who may read it.
@@ -366,6 +371,7 @@ mod tests {
         write(&own, "c.json", "children");
         write(&own, "d.json", "../escape");
         std::fs::write(own.join("e.json"), r#"{"resourceType":"ViewDefinition""#).unwrap();
+        std::fs::write(own.join("g.json"), "{ not json").unwrap();
         std::fs::write(own.join("package.json"), r#"{"name":"x"}"#).unwrap();
         std::fs::write(own.join("notes.txt"), "a ViewDefinition").unwrap();
         write(&added, "f.json", "Births");
@@ -378,14 +384,14 @@ mod tests {
         assert_eq!(library.views[0].name, "patients");
         assert!(library.views[0].own);
         let problems = library.problems.join("\n");
-        assert_eq!(library.problems.len(), 3, "{problems}");
+        assert_eq!(library.problems.len(), 4, "{problems}");
         let same = "c.json is not used: b.json also has the name Children, and comes first.";
         assert!(problems.contains(same), "{problems}");
-        for file in ["c.json", "d.json", "e.json"] {
+        for file in ["c.json", "d.json", "e.json", "g.json"] {
             assert!(problems.contains(file), "{problems}");
         }
         let files = files_in(&own).unwrap();
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 6);
         assert_eq!(
             (files[1].name(), files[4].name()),
             ("Children".into(), "e.json".into())
