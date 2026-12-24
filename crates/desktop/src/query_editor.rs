@@ -1,0 +1,667 @@
+// ABOUTME: The page where a query is written: the tables it can read, its SQL, and the rows it gives with the time it took.
+// ABOUTME: query_tables.rs has the tables; queries.rs runs the SQL and saves it.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
+use gpui_kit::component::input::{
+    CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope, RopeExt as _,
+    TabSize,
+};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::table::TableState;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Context, Div, Entity, EventEmitter, PromptLevel, SharedString, Subscription, Task,
+    WeakEntity, Window, div, px,
+};
+use lsp_types::{
+    CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, TextEdit,
+};
+
+use crate::grid::{Grid, grid_state, grid_table};
+use crate::jobs::{precise_duration, thousands};
+use crate::process;
+use crate::queries::{self, Answer, Wrong, check_name, name_of, own_folder, quoted};
+use crate::query_tables::{Kind, QueryTables, Use, tick};
+use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
+use crate::view_editor::{counted, first, strip};
+
+/// The most rows that are shown.
+const SHOWN: usize = 1_000;
+/// The most that are exported: all of them are in memory once.
+const EXPORTED: usize = 1_000_000;
+
+/// The person wants to go back to the list.
+pub struct Close;
+
+/// What is running, and since when. Dropping it stops it.
+struct Running {
+    since: Instant,
+    exporting: bool,
+    _task: Task<()>,
+}
+
+pub struct QueryEditor {
+    settings: PathBuf,
+    /// Its `.sql` file, once it has one.
+    path: Option<PathBuf>,
+    /// The text in the file.
+    saved: String,
+    editor: Entity<EditorState>,
+    tables: Entity<QueryTables>,
+    running: Option<Running>,
+    /// The text of the last query that gave rows, and what it gave.
+    shown: Option<(String, Answer)>,
+    /// Why the last run gave nothing.
+    wrong: Option<Wrong>,
+    table: Entity<TableState<Grid>>,
+    /// The name it is going to be saved with.
+    naming: Option<Entity<InputState>>,
+    message: Message,
+    _subscriptions: [Subscription; 3],
+}
+
+impl EventEmitter<Close> for QueryEditor {}
+
+impl QueryEditor {
+    pub fn new(
+        settings: &Path,
+        saved: Option<queries::Saved>,
+        tables: Entity<QueryTables>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (path, text) = match saved {
+            Some(saved) => (Some(saved.path), saved.sql),
+            None => (None, String::new()),
+        };
+        let provider = Rc::new(Names(tables.downgrade()));
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .language("sql")
+                .tab_size(TabSize {
+                    tab_size: 2,
+                    hard_tabs: false,
+                })
+                .placeholder("SELECT …")
+                .default_value(text.clone());
+            editor.lsp_mut().completion_provider = Some(provider);
+            editor
+        });
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        let subscriptions = [
+            cx.observe(&tables, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&tables, window, |this, _, Use(name, kind), window, cx| {
+                this.use_name(name, *kind, window, cx)
+            }),
+            cx.subscribe(&editor, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.message = Message::None;
+                    this.wrong = None;
+                    this.mark(cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.run(cx),
+                _ => {}
+            }),
+        ];
+        QueryEditor {
+            settings: settings.to_path_buf(),
+            path,
+            saved: text,
+            editor,
+            tables,
+            running: None,
+            shown: None,
+            wrong: None,
+            table: cx.new(|cx| grid_state(window, cx)),
+            naming: None,
+            message: Message::None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn text(&self, cx: &Context<Self>) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    /// Whether there is something that is not saved.
+    pub fn changed(&self, cx: &Context<Self>) -> bool {
+        let text = self.text(cx);
+        text != self.saved && !(self.path.is_none() && text.trim().is_empty())
+    }
+
+    /// Puts a name at the cursor. A table's makes the first query.
+    fn use_name(&mut self, name: &str, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.text(cx).trim().is_empty();
+        let text = match kind {
+            Kind::Table if empty => format!("SELECT *\nFROM {}", quoted(name)),
+            _ => quoted(name),
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.insert(text, window, cx);
+            editor.focus(window, cx);
+        });
+    }
+
+    fn run(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        if text.trim().is_empty() {
+            self.message = Message::Problem("Write a query first.".into());
+            cx.notify();
+            return;
+        }
+        self.start(SHOWN, cx, move |this, answer, cx| {
+            this.table.update(cx, |table, cx| {
+                *table.delegate_mut() = Grid::of_query(&answer);
+                table.clear_selection(cx);
+                table.refresh(cx);
+            });
+            this.shown = Some((text, answer));
+        });
+    }
+
+    /// Runs the text and gives what it answers to `then`.
+    fn start(
+        &mut self,
+        limit: usize,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+    ) {
+        let Some(folder) = self.tables.read(cx).folder().map(Path::to_path_buf) else {
+            let wait = match self.tables.read(cx).making() {
+                true => "The tables are not ready yet.",
+                false => "Choose an export or a warehouse that has tables first.",
+            };
+            self.message = Message::Problem(wait.into());
+            cx.notify();
+            return;
+        };
+        self.message = Message::None;
+        self.wrong = None;
+        self.mark(cx);
+        let text = self.text(cx);
+        let task = cx.spawn(async move |this, cx| {
+            let program = process::program();
+            let running = queries::run(&program, &folder, &text, limit);
+            let answer = first(running, tick(this.clone(), cx.clone())).await;
+            let _ = this.update(cx, |this, cx| {
+                this.running = None;
+                match answer {
+                    Ok(answer) => then(this, answer, cx),
+                    Err(wrong) => {
+                        // It can have been edited since.
+                        let same = this.text(cx) == text;
+                        let at = wrong.at.filter(|_| same);
+                        this.wrong = Some(Wrong { at, ..wrong });
+                        this.mark(cx);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.running = Some(Running {
+            since: Instant::now(),
+            exporting: limit == EXPORTED,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.running = None;
+        self.message = Message::Stopped("Stopped".into());
+        cx.notify();
+    }
+
+    /// Marks in the text what the last run found wrong.
+    fn mark(&mut self, cx: &mut Context<Self>) {
+        let wrong = self.wrong.clone();
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text().clone();
+            if let Some(diagnostics) = editor.diagnostics_mut() {
+                diagnostics.reset(&text);
+                if let Some(Wrong {
+                    message,
+                    at: Some(at),
+                }) = wrong
+                {
+                    let place = text.offset_to_position(at.start)..text.offset_to_position(at.end);
+                    diagnostics.push(
+                        Diagnostic::new(place, message).with_severity(DiagnosticSeverity::Error),
+                    );
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// Asks where to, then writes all the rows of the query as CSV.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.path.as_deref().map_or("rows".to_string(), name_of);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let folder = home.unwrap_or_else(|| self.settings.clone());
+        let chosen = cx.prompt_for_new_path(&folder, Some(&format!("{name}.csv")));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = chosen.await {
+                let _ = this.update(cx, |this, cx| this.export_to(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.start(EXPORTED, cx, move |this, answer, _| {
+            let rows = counted(answer.rows.len() as u64, "row");
+            this.message = match queries::write_csv(&answer, &path) {
+                Ok(()) if answer.more => Message::Problem(
+                    format!("Saved the first {rows}. The query has more, which were left out.")
+                        .into(),
+                ),
+                Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
+                Err(why) => Message::Problem(why.into()),
+            };
+        });
+    }
+
+    /// Writes its file, after asking for a name if it has none, or what to
+    /// do if another program changed it.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            let naming = cx.new(|cx| InputState::new(window, cx).placeholder("VisitsByGender"));
+            naming.update(cx, |naming, cx| naming.focus(window, cx));
+            cx.subscribe_in(&naming, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_named(cx);
+                }
+            })
+            .detach();
+            self.naming = Some(naming);
+            cx.notify();
+            return;
+        };
+        let on_disk = std::fs::read_to_string(&path).ok();
+        if on_disk.is_none_or(|text| text == self.saved) {
+            self.write(path, cx);
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("{} was changed by another program", name_of(&path)),
+            Some("Saving replaces what is in the file now."),
+            &["Replace it", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Ok(0) = answer.await {
+                let _ = this.update(cx, |this, cx| this.write(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn save_named(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = &self.naming else {
+            return;
+        };
+        let name = naming.read(cx).value().trim().to_string();
+        let path = own_folder(&self.settings).join(format!("{name}.sql"));
+        let good = check_name(&name).and_then(|()| match path.exists() {
+            true => Err(format!("There is already a query {name}.")),
+            false => Ok(()),
+        });
+        match good {
+            Ok(()) => self.write(path, cx),
+            Err(why) => self.message = Message::Problem(why.into()),
+        }
+        cx.notify();
+    }
+
+    fn write(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let views = self.tables.read(cx).views();
+        self.message = match queries::save(&path, &text, &views) {
+            Ok(no_url) => {
+                self.saved = text;
+                self.path = Some(path);
+                self.naming = None;
+                match no_url.as_slice() {
+                    [] => Message::Good("Saved".into()),
+                    views => Message::Info(
+                        format!(
+                            "Saved. For fhir-pipes refresh to run it, these views need a url: {}.",
+                            views.join(", ")
+                        )
+                        .into(),
+                    ),
+                }
+            }
+            Err(why) => Message::Problem(why.into()),
+        };
+        cx.notify();
+    }
+
+    /// Does `then` once no edit would be lost by it.
+    pub fn leave(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.changed(cx) {
+            return then(self, window, cx);
+        }
+        let name = self.path.as_deref().map(name_of);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &match name {
+                Some(name) => format!("Save the changes to {name}?"),
+                None => "Save the new query?".to_string(),
+            },
+            Some("They are lost if you don't."),
+            &["Save", "Don't save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| match answer {
+                Ok(0) => {
+                    this.save(window, cx);
+                    // Else it needs a name or another answer first.
+                    if !this.changed(cx) {
+                        then(this, window, cx);
+                    }
+                }
+                Ok(1) => then(this, window, cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn header(&self, cx: &Context<Self>) -> Div {
+        let name = self.path.as_deref().map(name_of);
+        let mut badges = vec![badge("Query", Tone::Plain, cx)];
+        if self.changed(cx) {
+            badges.push(badge("Not saved", Tone::Warning, cx));
+        }
+        let back =
+            Button::new("close-query")
+                .link()
+                .label("Queries")
+                .accessibility_label("Back to queries")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.leave(|_, _, cx| cx.emit(Close), window, cx)
+                }));
+        let ready = self.running.is_none();
+        header_marked(back, name.unwrap_or("New query".into()), badges, "", cx)
+            .child(
+                Button::new("export-rows")
+                    .label("Export rows…")
+                    .disabled(!ready || self.shown.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
+            )
+            .child(
+                Button::new("save-query")
+                    .label("Save")
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            )
+            .child(match ready {
+                true => Button::new("run-query")
+                    .primary()
+                    .label("Run")
+                    .tooltip("⌘↩")
+                    .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                false => Button::new("stop-query")
+                    .label("Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            })
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let (source, about) = self.tables.update(cx, |tables, cx| {
+            (tables.source_button(cx).into_any_element(), tables.about())
+        });
+        strip(cx)
+            .child(muted("Tables from", cx))
+            .child(source)
+            .children(about.map(|about| muted(about, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_flex()
+                    .justify_end()
+                    .children(self.message.line(cx).map(|line| line.truncate())),
+            )
+    }
+
+    fn name_strip(&self, naming: &Entity<InputState>, cx: &Context<Self>) -> Div {
+        strip(cx)
+            .child(muted("Name", cx))
+            .child(div().w(px(260.)).child(Input::new(naming).small()))
+            .child(
+                Button::new("save-named")
+                    .primary()
+                    .small()
+                    .label("Save query")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_named(cx))),
+            )
+            .child(
+                Button::new("cancel-name")
+                    .ghost()
+                    .small()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.naming = None;
+                        this.message = Message::None;
+                        cx.notify();
+                    })),
+            )
+            .child(muted("Letters, digits and _.", cx))
+    }
+
+    /// The bar above the rows: how many there are and how long the query took.
+    fn results_bar(&self, cx: &Context<Self>) -> Div {
+        let rows = self.shown.as_ref().map(|(_, answer)| {
+            let count = answer.rows.len() as u64;
+            muted(
+                match answer.more {
+                    true => format!("First {} rows", thousands(count)),
+                    false => format!("{} from the full tables", counted(count, "row")),
+                },
+                cx,
+            )
+        });
+        let time = match (&self.running, &self.shown) {
+            (Some(running), _) => {
+                let what = match running.exporting {
+                    true => "Exporting",
+                    false => "Running",
+                };
+                Some(format!(
+                    "{what}… {}",
+                    precise_duration(running.since.elapsed())
+                ))
+            }
+            (None, Some((_, answer))) => Some(format!("Ran in {}", precise_duration(answer.took))),
+            (None, None) => None,
+        };
+        let old = self
+            .shown
+            .as_ref()
+            .filter(|(text, _)| *text != self.text(cx))
+            .map(|_| badge("Rows from before the last edit", Tone::Warning, cx));
+        strip(cx)
+            .bg(cx.theme().background)
+            .h(px(42.))
+            .child(section("Rows"))
+            .child(div().flex_1())
+            .children(old)
+            .children(rows)
+            .children(time.map(|time| {
+                div()
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .child(SharedString::from(time))
+            }))
+    }
+
+    fn problem(&self, wrong: &Wrong, cx: &Context<Self>) -> Div {
+        let place = wrong.at.as_ref().map(|at| {
+            let place = self.editor.read(cx).text().offset_to_position(at.start);
+            Button::new("go-to")
+                .link()
+                .small()
+                .label(format!("Line {}", place.line + 1))
+                .accessibility_label("Go to the mistake")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.editor.update(cx, |editor, cx| {
+                        editor.set_cursor_position(place, window, cx);
+                        editor.focus(window, cx);
+                    })
+                }))
+        });
+        div()
+            .h_flex()
+            .items_start()
+            .flex_none()
+            .gap(px(10.))
+            .px(GUTTER)
+            .py(px(10.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(place)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(cx.theme().danger)
+                    .child(SharedString::from(wrong.message.clone())),
+            )
+    }
+
+    fn results(&self, cx: &mut Context<Self>) -> Div {
+        let status = self.tables.update(cx, |tables, cx| tables.status(cx));
+        let ready = status.is_none();
+        div()
+            .v_flex()
+            .size_full()
+            .child(self.results_bar(cx))
+            .children(status)
+            .children(self.wrong.as_ref().map(|wrong| self.problem(wrong, cx)))
+            .when(self.shown.is_some(), |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(grid_table(&self.table, "Rows").bordered(false)),
+                )
+            })
+            .when(
+                ready && self.shown.is_none() && self.wrong.is_none(),
+                |this| {
+                    this.child(
+                        muted("Press Run, or ⌘↩ in the query, to see its rows.", cx)
+                            .px(GUTTER)
+                            .py(px(12.)),
+                    )
+                },
+            )
+    }
+}
+
+impl Render for QueryEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = px(420.).min(window.viewport_size().height * 0.45);
+        let naming = self.naming.as_ref().map(|n| self.name_strip(n, cx));
+        page()
+            .child(self.header(cx))
+            .children(naming)
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(262.))
+                            .h_full()
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .child(self.tables.clone()),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            v_resizable("query-and-rows")
+                                .child(
+                                    resizable_panel().child(
+                                        Editor::new(&self.editor)
+                                            .h_full()
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .aria_label("The query's SQL"),
+                                    ),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(rows)
+                                        .size_range(px(120.)..px(2_000.))
+                                        .child(self.results(cx)),
+                                ),
+                        ),
+                    ),
+            )
+    }
+}
+
+/// Completes the names of the tables and their columns.
+struct Names(WeakEntity<QueryTables>);
+
+impl CompletionProvider for Names {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: CompletionContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<CompletionResponse>> {
+        let sql = text.to_string();
+        let (start, found) = match self.0.upgrade() {
+            Some(tables) => queries::suggest(tables.read(cx).tables(), &sql, offset),
+            None => (offset, Vec::new()),
+        };
+        let range = lsp_types::Range {
+            start: text.offset_to_position(start),
+            end: text.offset_to_position(offset),
+        };
+        let items = found.into_iter().map(|suggestion| CompletionItem {
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range,
+                new_text: quoted(&suggestion.name),
+            })),
+            // The part of the name that is shown as typed.
+            filter_text: Some(sql[start..offset].to_string()),
+            label: suggestion.name,
+            detail: Some(suggestion.what),
+            ..Default::default()
+        });
+        Task::ready(Ok(CompletionResponse::Array(items.collect())))
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        let mut typed = new_text.chars();
+        matches!((typed.next(), typed.next()), (Some(c), None) if c.is_alphanumeric() || c == '_' || c == '.')
+    }
+}

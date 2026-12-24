@@ -1,0 +1,439 @@
+// ABOUTME: The tables that a query can read: the choice of where they are from, and a list of them with their columns.
+// ABOUTME: An export's are made when the page is shown, and again when its files or the views have changed.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AsyncApp, Context, Div, EventEmitter, PathPromptOptions, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, px,
+};
+
+use crate::jobs::precise_duration;
+use crate::process;
+use crate::progress::Progress;
+use crate::queries::{self, From, Table, Tables};
+use crate::ui::muted;
+use crate::view_editor::{counted, exports, first};
+use crate::views::{Library, View, Workbench, file_name};
+use crate::warehouses::Warehouses;
+
+/// The person clicked this table or column, to have it in the query.
+pub struct Use(pub String, pub Kind);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Table,
+    Column,
+}
+
+/// What the tables were made of. They are made again when it differs.
+#[derive(Debug, Clone, PartialEq)]
+struct Made {
+    from: From,
+    /// The views' text, for an export.
+    views: Vec<String>,
+    /// The export's files with their sizes and times, or the time of the
+    /// warehouse's refresh.
+    data: Vec<(String, u64, Option<SystemTime>)>,
+}
+
+enum State {
+    /// Nothing is chosen.
+    Empty,
+    Making {
+        since: Instant,
+        progress: Progress,
+        _task: Task<()>,
+    },
+    Ready(Tables),
+    Failed(String),
+}
+
+pub struct QueryTables {
+    settings: PathBuf,
+    from: Option<From>,
+    made: Option<Made>,
+    state: State,
+    _quit: Subscription,
+}
+
+impl EventEmitter<Use> for QueryTables {}
+
+impl QueryTables {
+    pub fn new(settings: &Path, cx: &mut Context<Self>) -> Self {
+        QueryTables {
+            settings: settings.to_path_buf(),
+            from: None,
+            made: None,
+            state: State::Empty,
+            // The tables of an export hold patients' data. Nothing is
+            // dropped when the app ends.
+            _quit: cx.on_app_quit(|this, _| {
+                this.state = State::Empty;
+                async {}
+            }),
+        }
+    }
+
+    /// Where queries read, once there are tables.
+    pub fn folder(&self) -> Option<&Path> {
+        match &self.state {
+            State::Ready(tables) => Some(tables.folder()),
+            _ => None,
+        }
+    }
+
+    pub fn tables(&self) -> &[Table] {
+        match &self.state {
+            State::Ready(tables) => &tables.tables,
+            _ => &[],
+        }
+    }
+
+    pub fn views(&self) -> Vec<View> {
+        Library::of(&self.settings).views
+    }
+
+    /// The page was opened: what the tables are of may have changed.
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        if self.from.is_none() {
+            let saved = Workbench::read(&self.settings).ok();
+            self.from = saved
+                .and_then(|w| w.saved.query)
+                .filter(|from| match from {
+                    From::Export(folder) => folder.is_dir(),
+                    From::Warehouse(id) => self.warehouse(id).is_some(),
+                })
+                .or_else(|| {
+                    let newest = exports(&self.settings).into_iter().next();
+                    newest.map(|(_, folder)| From::Export(folder))
+                });
+        }
+        self.look(cx);
+    }
+
+    /// The parquet folder of a warehouse that was refreshed.
+    fn warehouse(&self, id: &str) -> Option<crate::warehouses::Warehouse> {
+        let warehouses = Warehouses::read(&self.settings).ok()?;
+        warehouses.get(id).cloned()
+    }
+
+    /// Makes or reads the tables, unless they are of what is there now.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(from) = self.from.clone() else {
+            return;
+        };
+        let views = match &from {
+            From::Export(_) => self.views(),
+            From::Warehouse(_) => Vec::new(),
+        };
+        let contents = match &from {
+            From::Export(_) => None,
+            From::Warehouse(id) => self.warehouse(id).and_then(|w| {
+                let contents = w.contents()?;
+                Some((w.folder.join("parquet"), contents))
+            }),
+        };
+        let made = Made {
+            views: views.iter().map(|view| view.json.clone()).collect(),
+            data: match (&from, &contents) {
+                (From::Export(folder), _) => files_of(folder),
+                (_, Some((_, contents))) => vec![(contents.refreshed_at.to_string(), 0, None)],
+                _ => Vec::new(),
+            },
+            from: from.clone(),
+        };
+        if self.made.as_ref() == Some(&made) && !matches!(self.state, State::Failed(_)) {
+            return;
+        }
+        self.made = Some(made);
+        if matches!(from, From::Warehouse(_)) && contents.is_none() {
+            self.state = State::Failed("The warehouse has no tables yet. Refresh it first.".into());
+            cx.notify();
+            return;
+        }
+        let since = Instant::now();
+        let task = cx.spawn(async move |this, cx| {
+            let program = process::program();
+            let making = async {
+                match (from, contents) {
+                    (From::Export(folder), _) => {
+                        let (this, mut cx) = (this.clone(), cx.clone());
+                        let progress = move |line: &str| {
+                            this.update(&mut cx, |this, cx| this.on_line(line, cx))
+                                .unwrap_or(false)
+                        };
+                        queries::make(program, folder, views, progress).await
+                    }
+                    (_, Some((folder, contents))) => {
+                        queries::read(&program, &folder, &contents.rows).await
+                    }
+                    (_, None) => Err("The warehouse has no tables yet.".to_string()),
+                }
+            };
+            // The time goes on between the events.
+            let made = first(making, tick(this.clone(), cx.clone())).await;
+            let _ = this.update(cx, |this, cx| {
+                this.state = match made {
+                    Ok(tables) => State::Ready(tables),
+                    Err(why) => State::Failed(why),
+                };
+                cx.notify();
+            });
+        });
+        self.state = State::Making {
+            since,
+            progress: Progress::default(),
+            _task: task,
+        };
+        cx.notify();
+    }
+
+    /// Whether the line was one of its progress.
+    fn on_line(&mut self, line: &str, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        match &mut self.state {
+            State::Making { progress, .. } => progress.take(line),
+            _ => false,
+        }
+    }
+
+    fn choose(&mut self, from: From, cx: &mut Context<Self>) {
+        // Which is chosen is only a convenience, so a file that cannot be
+        // written is no problem here.
+        if let Ok(mut workbench) = Workbench::read(&self.settings) {
+            let _ = workbench.change(|saved| saved.query = Some(from.clone()));
+        }
+        self.from = Some(from);
+        self.look(cx);
+    }
+
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.choose(From::Export(folder), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The exports and the warehouses, with a name for each.
+    fn sources(&self) -> Vec<(String, From)> {
+        let exports = exports(&self.settings)
+            .into_iter()
+            .map(|(name, folder)| (name, From::Export(folder)));
+        let warehouses = Warehouses::read(&self.settings)
+            .map(|w| w.warehouses)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| (format!("{} (warehouse)", w.name), From::Warehouse(w.id)));
+        exports.chain(warehouses).collect()
+    }
+
+    /// The button that chooses where the tables are from.
+    pub fn source_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let known = self.sources();
+        let current = self.from.clone();
+        let label = match &current {
+            None => "Choose an export".to_string(),
+            Some(from) => known
+                .iter()
+                .find(|(_, other)| other == from)
+                .map(|(name, _)| name.clone())
+                .unwrap_or_else(|| match from {
+                    From::Export(folder) => file_name(folder),
+                    From::Warehouse(_) => "A removed warehouse".to_string(),
+                }),
+        };
+        let this = cx.entity();
+        Button::new("tables-from")
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let menu = known.iter().fold(menu, |menu, (name, from)| {
+                    let (this, chosen) = (this.clone(), from.clone());
+                    menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current.as_ref() == Some(from))
+                            .on_click(move |_, _, cx| {
+                                let from = chosen.clone();
+                                this.update(cx, |this, cx| this.choose(from, cx));
+                            }),
+                    )
+                });
+                let this = this.clone();
+                menu.item(PopupMenuItem::new("Choose an export's folder…").on_click(
+                    move |_, window, cx| this.update(cx, |this, cx| this.choose_folder(window, cx)),
+                ))
+            })
+    }
+
+    /// How the making of the tables is going, or why there are none.
+    pub fn status(&self, cx: &Context<Self>) -> Option<Div> {
+        let box_ = div().v_flex().gap(px(10.)).p(px(20.));
+        match &self.state {
+            State::Ready(_) => None,
+            State::Empty => Some(box_.child(muted(
+                "Choose an export or a warehouse above. The tables of an export are made from \
+                 your views.",
+                cx,
+            ))),
+            State::Failed(why) => Some(
+                box_.child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(SharedString::from(why.clone())),
+                ),
+            ),
+            State::Making {
+                since, progress, ..
+            } => Some(
+                box_.child(format!(
+                    "Making the tables of your views… {}",
+                    precise_duration(since.elapsed())
+                ))
+                .children(progress.bars("query-tables", cx)),
+            ),
+        }
+    }
+
+    /// What was made and how long it took.
+    pub fn about(&self) -> Option<String> {
+        let State::Ready(tables) = &self.state else {
+            return None;
+        };
+        let count = counted(tables.tables.len() as u64, "table");
+        Some(match self.from {
+            Some(From::Export(_)) => {
+                let took = precise_duration(tables.took);
+                format!("{count}, made from your views in {took}")
+            }
+            _ => count,
+        })
+    }
+
+    pub fn making(&self) -> bool {
+        matches!(self.state, State::Making { .. })
+    }
+
+    fn table(&self, i: usize, table: &Table, cx: &Context<Self>) -> Div {
+        let hover = cx.theme().list_hover;
+        let entry = |id: (&'static str, usize), label: String, name: String, kind: Kind| {
+            div()
+                .id(id)
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .h_flex()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(cx.theme().radius)
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |this| this.bg(hover))
+                .focus_visible(move |this| this.bg(hover))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Use(name.clone(), kind))))
+        };
+        let head = entry(
+            ("query-table", i),
+            format!("Use {}", table.name),
+            table.name.clone(),
+            Kind::Table,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .child(table.name.clone()),
+        )
+        .children(table.rows.map(|rows| muted(counted(rows, "row"), cx)))
+        .test_support();
+        let columns = table.columns.iter().enumerate().map(|(j, (name, ty))| {
+            entry(
+                // No table has a thousand columns; ids must differ.
+                ("query-column", i * 1_000 + j),
+                format!("Use {}.{name}", table.name),
+                name.clone(),
+                Kind::Column,
+            )
+            .pl(px(18.))
+            .text_size(px(12.))
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(muted(ty.to_lowercase(), cx).max_w(px(110.)).truncate())
+            .test_support()
+        });
+        div().v_flex().child(head).children(columns)
+    }
+}
+
+/// Draws the page again while something runs, for the time it shows. Never
+/// ends by itself.
+pub async fn tick<T: 'static, R>(this: WeakEntity<T>, mut cx: AsyncApp) -> R {
+    loop {
+        let pause = Duration::from_millis(100);
+        cx.background_executor().timer(pause).await;
+        if this.update(&mut cx, |_, cx| cx.notify()).is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// The NDJSON files of an export.
+fn files_of(folder: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut files: Vec<_> = entries
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "ndjson"))
+        .filter_map(|entry| {
+            let about = entry.path().metadata().ok()?;
+            Some((file_name(&entry.path()), about.len(), about.modified().ok()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+impl Render for QueryTables {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (tables, failed) = match &self.state {
+            State::Ready(tables) => (tables.tables.as_slice(), tables.failed.as_slice()),
+            _ => (&[][..], &[][..]),
+        };
+        let danger = cx.theme().danger;
+        let failed = failed.iter().map(|(view, why)| {
+            div()
+                .px(px(8.))
+                .text_size(px(12.))
+                .text_color(danger)
+                .child(format!("{view} has no table: {why}"))
+        });
+        div()
+            .id("query-tables")
+            .v_flex()
+            .size_full()
+            .p(px(10.))
+            .gap(px(12.))
+            .overflow_y_scroll()
+            .children(failed)
+            .children(
+                tables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, table)| self.table(i, table, cx)),
+            )
+    }
+}

@@ -19,8 +19,8 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, PromptLevel,
-    SharedString, StyledText, Subscription, Task, Window, div, px,
+    App, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions,
+    PromptLevel, SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 use serde_json::Value;
 
@@ -1010,7 +1010,7 @@ impl Render for ViewEditor {
 }
 
 /// Whichever of the two ends first; the other is dropped.
-async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+pub async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
     let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
     std::future::poll_fn(|cx| match a.as_mut().poll(cx) {
         std::task::Poll::Pending => b.as_mut().poll(cx),
@@ -1034,7 +1034,7 @@ pub fn named(message: &str) -> StyledText {
 }
 
 /// A bar across the page.
-fn strip(cx: &Context<ViewEditor>) -> Div {
+pub fn strip(cx: &App) -> Div {
     div()
         .h_flex()
         .flex_none()
@@ -1072,7 +1072,7 @@ pub fn short(path: &Path) -> String {
 
 /// The folders of the exports that were run and of the saved jobs, newest
 /// first, with a name for each.
-fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
+pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
     let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
     let jobs = Jobs::read(settings).map(|j| j.jobs).unwrap_or_default();
     let all = runs

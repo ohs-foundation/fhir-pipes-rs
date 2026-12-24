@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+use crate::queries;
 use crate::settings;
 
 const STARTERS: [&str; 12] = [
@@ -197,6 +198,8 @@ pub struct Saved {
     pub data: Option<PathBuf>,
     /// How many of its resources they are tried on.
     pub sample: usize,
+    /// Where the tables of queries are from.
+    pub query: Option<queries::From>,
 }
 
 impl Default for Saved {
@@ -205,6 +208,7 @@ impl Default for Saved {
             folders: Vec::new(),
             data: None,
             sample: 500,
+            query: None,
         }
     }
 }

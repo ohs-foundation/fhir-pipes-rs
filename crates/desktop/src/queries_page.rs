@@ -1,0 +1,175 @@
+// ABOUTME: The page that lists the saved queries, and opens and starts them.
+// ABOUTME: One is written in query_editor.rs; the tables they read are kept here, so they are made once.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Context, Entity, Subscription, TestSupportExt as _, Window, div};
+
+use crate::queries::{Saved, own_folder, saved_in};
+use crate::query_editor::{Close, QueryEditor};
+use crate::query_tables::QueryTables;
+use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
+use crate::view_editor::short;
+
+const COLS: [Col; 2] = [Col::new("Name", 0.3), Col::new("SQL", 0.7)];
+
+pub struct QueriesPage {
+    settings: PathBuf,
+    queries: Vec<Saved>,
+    tables: Entity<QueryTables>,
+    editor: Option<(Entity<QueryEditor>, Subscription)>,
+    message: Message,
+}
+
+impl QueriesPage {
+    pub fn new(settings: &Path, cx: &mut Context<Self>) -> Self {
+        QueriesPage {
+            settings: settings.to_path_buf(),
+            queries: Vec::new(),
+            tables: cx.new(|cx| QueryTables::new(settings, cx)),
+            editor: None,
+            message: Message::None,
+        }
+    }
+
+    /// The page was opened: files may have changed since.
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            self.tables.update(cx, |tables, cx| tables.shown(cx));
+        }
+        self.look(cx);
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        (self.queries, self.message) = match saved_in(&own_folder(&self.settings)) {
+            Ok(queries) => (queries, Message::None),
+            Err(why) => (Vec::new(), Message::Problem(why.into())),
+        };
+        cx.notify();
+    }
+
+    fn open(&mut self, saved: Option<Saved>, window: &mut Window, cx: &mut Context<Self>) {
+        let (settings, tables) = (self.settings.clone(), self.tables.clone());
+        tables.update(cx, |tables, cx| tables.shown(cx));
+        let editor = cx.new(|cx| QueryEditor::new(&settings, saved, tables, window, cx));
+        let closed = cx.subscribe(&editor, |this, _, _: &Close, cx| {
+            this.editor = None;
+            this.look(cx);
+        });
+        self.editor = Some((editor, closed));
+        cx.notify();
+    }
+
+    /// Whether a query has edits that are not saved.
+    pub fn changed(&self, cx: &mut Context<Self>) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|(editor, _)| editor.update(cx, |editor, cx| editor.changed(cx)))
+    }
+
+    /// Does `then` once no edit would be lost by it.
+    pub fn leave(
+        &mut self,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.editor {
+            Some((editor, _)) => editor.update(cx, |editor, cx| {
+                editor.leave(|_, window, cx| then(window, cx), window, cx)
+            }),
+            None => then(window, cx),
+        }
+    }
+
+    fn row(&self, i: usize, query: &Saved, cx: &Context<Self>) -> AnyElement {
+        let hover = cx.theme().list_hover;
+        let opened = query.clone();
+        list_row(
+            &COLS,
+            [
+                div()
+                    .font_semibold()
+                    .truncate()
+                    .child(query.name())
+                    .into_any_element(),
+                div()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(query.sql.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .into_any_element(),
+            ],
+            cx,
+        )
+        .id(("query", i))
+        .role(gpui_kit::Role::Button)
+        .aria_label(format!("Open {}", query.name()))
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(move |this| this.bg(hover))
+        .focus_visible(move |this| this.bg(hover))
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.open(Some(opened.clone()), window, cx)),
+        )
+        .test_support()
+        .into_any_element()
+    }
+}
+
+impl Render for QueriesPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((editor, _)) = &self.editor {
+            return editor.clone().into_any_element();
+        }
+        let folder = own_folder(&self.settings);
+        let rows: Vec<AnyElement> = self
+            .queries
+            .iter()
+            .enumerate()
+            .map(|(i, query)| self.row(i, query, cx))
+            .collect();
+        let list = match rows.is_empty() {
+            true => muted(
+                "There are no queries yet. A query joins and counts the rows of your views' \
+                 tables, for an export or a warehouse.",
+                cx,
+            ),
+            false => card(cx)
+                .flex_none()
+                .child(list_head(&COLS, cx))
+                .children(rows),
+        };
+        let about = folder.is_dir().then(|| {
+            div()
+                .h_flex()
+                .child(muted(short(&folder), cx).flex_1().min_w_0().truncate())
+                .child(
+                    Button::new("open-queries")
+                        .small()
+                        .label("Show in Finder")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder))),
+                )
+        });
+        page()
+            .child(
+                header("Queries", "SQL over the tables of your views", cx).child(
+                    Button::new("new-query")
+                        .primary()
+                        .label("New query")
+                        .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
+                ),
+            )
+            .child(
+                body()
+                    .id("queries")
+                    .overflow_y_scroll()
+                    .children(self.message.line(cx))
+                    .children(about)
+                    .child(list),
+            )
+            .into_any_element()
+    }
+}

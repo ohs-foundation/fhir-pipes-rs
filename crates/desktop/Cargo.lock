@@ -1814,11 +1814,13 @@ dependencies = [
 name = "fhir-pipes-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-channel",
  "csv",
  "gpui-kit",
  "jiff 1.1.1",
  "libc",
+ "lsp-types",
  "serde",
  "serde_json",
  "tempfile",

@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use crate::process::Outcome;
 use crate::settings::make_private_dir;
 use crate::tables::{Format, Work, table_made, types_in};
-use crate::trial::{end, start};
+use crate::trial::{end, end_with, start};
 use crate::views::{View, file_name, replace_file};
 
 /// Every table with its columns, in their order.
@@ -66,8 +66,14 @@ pub fn table_name(view: &str) -> String {
     name
 }
 
-/// Makes the table of each view that reads what `export` has.
-pub async fn make(program: PathBuf, export: PathBuf, views: Vec<View>) -> Result<Tables, String> {
+/// Makes the table of each view that reads what `export` has. `progress` is
+/// given the events of the runs, and says `true` to what is one.
+pub async fn make(
+    program: PathBuf,
+    export: PathBuf,
+    views: Vec<View>,
+    mut progress: impl FnMut(&str) -> bool,
+) -> Result<Tables, String> {
     let since = Instant::now();
     let types = types_in(&export).map_err(|e| format!("Could not read the folder: {e}"))?;
     let views: Vec<&View> = views
@@ -81,11 +87,11 @@ pub async fn make(program: PathBuf, export: PathBuf, views: Vec<View>) -> Result
     let mut rows = BTreeMap::new();
     let mut failed = Vec::new();
     // One view that fails ends the run of all, so then each has its own.
-    if let Ok(made) = make_some(&program, &export, &views, dir.path()).await {
+    if let Ok(made) = make_some(&program, &export, &views, dir.path(), &mut progress).await {
         rows = made;
     } else {
         for view in views {
-            match make_some(&program, &export, &[view], dir.path()).await {
+            match make_some(&program, &export, &[view], dir.path(), &mut progress).await {
                 Ok(made) => rows.extend(made),
                 Err(why) => failed.push((view.name.clone(), why)),
             }
@@ -108,10 +114,11 @@ async fn make_some(
     export: &Path,
     views: &[&View],
     out: &Path,
+    progress: impl FnMut(&str) -> bool,
 ) -> Result<BTreeMap<String, u64>, String> {
     let unmade = |e: std::io::Error| format!("Could not make the tables: {e}");
     let work = Work::new(export, out, views, Format::Parquet).map_err(unmade)?;
-    let ended = end(start(program, work.call())?).await;
+    let ended = end_with(start(program, work.call())?, progress).await;
     if ended.outcome != Outcome::Succeeded {
         return Err(ended.why());
     }
@@ -282,9 +289,9 @@ pub fn write_csv(answer: &Answer, path: &Path) -> Result<(), String> {
     written.map_err(|e| format!("Could not save the rows: {e}"))
 }
 
-/// The names in `sql` that can be a table's or a column's, in small letters.
-fn names_in(sql: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+/// The names and keywords in `sql`, in their order and in small letters.
+fn names_in(sql: &str) -> Vec<String> {
+    let mut names = Vec::new();
     let mut rest = sql;
     let after = |text: &str, end: &str| text.find(end).map_or(text.len(), |i| i + end.len());
     while let Some(c) = rest.chars().next() {
@@ -296,13 +303,13 @@ fn names_in(sql: &str) -> BTreeSet<String> {
             1 + after(&rest[1..], "'")
         } else if c == '"' {
             let end = 1 + after(&rest[1..], "\"");
-            names.insert(rest[..end].trim_matches('"').to_lowercase());
+            names.push(rest[..end].trim_matches('"').to_lowercase());
             end
         } else if c.is_alphabetic() || c == '_' {
             let end = rest
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(rest.len());
-            names.insert(rest[..end].to_lowercase());
+            names.push(rest[..end].to_lowercase());
             end
         } else {
             c.len_utf8()
@@ -310,6 +317,99 @@ fn names_in(sql: &str) -> BTreeSet<String> {
         rest = &rest[taken..];
     }
     names
+}
+
+/// Words that a table's or a column's name cannot be without quotes, and
+/// that are not another name for the table before them.
+const RESERVED: &str = " all and anti any array as asc asof both case cast check collate column \
+    constraint create cross default desc distinct do else end except false fetch for foreign from \
+    full group having in initially inner intersect into is isnull join lambda lateral leading left \
+    like limit natural not notnull null offset on only or order outer overlaps pivot positional \
+    primary qualify references returning right select semi show similar some summarize table \
+    tablesample then to trailing true union unique unpivot using variadic when where window with ";
+
+fn reserved(name: &str) -> bool {
+    RESERVED.contains(&format!(" {name} "))
+}
+
+/// A name as SQL has it: in quotes when it needs them.
+pub fn quoted(name: &str) -> String {
+    let plain = !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    match plain && !name.is_empty() && !reserved(name) {
+        true => name.to_string(),
+        false => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+/// A table or column whose name can go on from what is typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub name: String,
+    /// A column's type, or that it is a table.
+    pub what: String,
+}
+
+/// What the word before byte `at` of `sql` can become, and where the word
+/// starts. After `v.` those are the columns of the table that `v` is.
+pub fn suggest(tables: &[Table], sql: &str, at: usize) -> (usize, Vec<Suggestion>) {
+    let Some(before) = sql.get(..at) else {
+        return (at, Vec::new());
+    };
+    let word = |text: &str| {
+        let start = text.rfind(|c: char| !c.is_alphanumeric() && c != '_');
+        start.map_or(0, |i| {
+            i + text[i..].chars().next().map_or(1, char::len_utf8)
+        })
+    };
+    let start = word(before);
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    if line.contains("--") || before.matches('\'').count() % 2 == 1 {
+        return (start, Vec::new());
+    }
+    let typed = before[start..].to_lowercase();
+    let names = names_in(sql);
+    let named = |table: &&Table| names.contains(&table.name);
+    let owner = before[..start].strip_suffix('.').map(|text| {
+        let owner = text[word(text)..].to_lowercase();
+        let known = |name: &str| tables.iter().find(|t| t.name == name);
+        known(&owner).or_else(|| {
+            names.iter().enumerate().find_map(|(i, name)| {
+                let mut after = names[i + 1..].iter().filter(|n| *n != "as");
+                let alias = after.next().filter(|alias| !reserved(alias))?;
+                known(name).filter(|_| *alias == owner)
+            })
+        })
+    });
+    if owner.is_none() && typed.is_empty() {
+        return (start, Vec::new());
+    }
+    let from: Vec<&Table> = match owner {
+        Some(owner) => owner.into_iter().collect(),
+        None => tables.iter().filter(named).collect(),
+    };
+    let columns = from.iter().flat_map(|table| &table.columns);
+    let columns = columns.map(|(name, ty)| (name, ty.to_lowercase()));
+    let all = tables
+        .iter()
+        .filter(|_| owner.is_none())
+        .map(|table| (&table.name, "table".to_string()));
+    let mut seen = BTreeSet::new();
+    let suggestions: Vec<Suggestion> = columns
+        .chain(all)
+        .filter(|(name, _)| name.to_lowercase().starts_with(&typed) && seen.insert(*name))
+        .map(|(name, what)| Suggestion {
+            name: name.clone(),
+            what,
+        })
+        .collect();
+    // The word is there already; Enter then starts a new line.
+    match suggestions.as_slice() {
+        [only] if only.name == typed => (start, Vec::new()),
+        _ => (start, suggestions),
+    }
 }
 
 /// A query that was saved.
@@ -323,12 +423,6 @@ pub struct Saved {
 impl Saved {
     pub fn name(&self) -> String {
         name_of(&self.path)
-    }
-
-    /// Its first line that says something, for a list.
-    pub fn first_line(&self) -> &str {
-        let mut lines = self.sql.lines().map(str::trim);
-        lines.find(|line| !line.is_empty()).unwrap_or_default()
     }
 }
 
@@ -537,7 +631,7 @@ done
             view("Vitals", "Observation", None),
             view("Visits", "Encounter", None),
         ];
-        let tables = wait(make(program.clone(), dir.path().into(), views)).unwrap();
+        let tables = wait(make(program.clone(), dir.path().into(), views, |_| false)).unwrap();
         assert_eq!(
             tables.failed,
             [("Broken".to_string(), "Broken is broken".to_string())]
@@ -552,8 +646,53 @@ done
         drop(tables);
         assert!(!folder.exists());
 
-        let none = wait(make(program, dir.path().into(), Vec::new()));
+        let none = wait(make(program, dir.path().into(), Vec::new(), |_| false));
         assert!(none.unwrap_err().contains("no resources of the types"));
+    }
+
+    #[test]
+    fn names_are_suggested_as_they_are_typed() {
+        let table = |name: &str, columns: &[&str]| Table {
+            name: name.into(),
+            rows: None,
+            columns: columns
+                .iter()
+                .map(|c| (c.to_string(), "VARCHAR".to_string()))
+                .collect(),
+        };
+        let tables = [
+            table("patients", &["id", "gender", "given"]),
+            table("visits", &["id", "patient", "end"]),
+        ];
+        // `|` is the cursor.
+        let of = |sql: &str| -> Vec<String> {
+            let at = sql.find('|').unwrap();
+            let (_, found) = suggest(&tables, &sql.replace('|', ""), at);
+            found.into_iter().map(|s| s.name).collect()
+        };
+        assert_eq!(of("SELECT * FROM p|"), ["patients"]);
+        assert_eq!(of("SELECT g| FROM patients"), ["gender", "given"]);
+        assert_eq!(of("SELECT G| FROM visits"), Vec::<String>::new());
+        assert_eq!(
+            of("SELECT v.| FROM patients p JOIN visits AS v"),
+            ["id", "patient", "end"]
+        );
+        assert_eq!(of("SELECT p.gi| FROM patients p JOIN visits v"), ["given"]);
+        assert_eq!(of("SELECT visits.e|"), ["end"]);
+        assert_eq!(of("SELECT pa| FROM visits"), ["patient", "patients"]);
+        for none in [
+            "SELECT |",
+            "SELECT x.|",
+            "-- p|",
+            "SELECT 'p|",
+            "FROM patients|",
+            "é|",
+        ] {
+            assert_eq!(of(none), Vec::<String>::new(), "{none}");
+        }
+        assert_eq!(quoted("end"), r#""end""#);
+        assert_eq!(quoted("Given"), r#""Given""#);
+        assert_eq!(quoted("birth_date"), "birth_date");
     }
 
     #[test]
@@ -599,7 +738,7 @@ done
         let saved = saved_in(&folder).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name(), "Tall");
-        assert_eq!(saved[0].first_line(), "SELECT * FROM visits, places");
+        assert_eq!(saved[0].sql, "SELECT * FROM visits, places");
         assert!(check_name("Tall_2").is_ok());
         for bad in ["", "2x", "a b", "../x"] {
             assert!(check_name(bad).is_err(), "{bad}");

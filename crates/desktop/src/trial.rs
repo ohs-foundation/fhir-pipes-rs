@@ -292,6 +292,12 @@ pub fn start(program: &Path, call: impl Into<Call>) -> Result<Started, String> {
 }
 
 pub async fn end(started: Started) -> Ended {
+    end_with(started, |_| false).await
+}
+
+/// As [`end`], with `take` given each line of standard error first. What it
+/// takes in, for which it says `true`, is not collected.
+pub async fn end_with(started: Started, mut take: impl FnMut(&str) -> bool) -> Ended {
     let mut ended = Ended {
         out: String::new(),
         err: Vec::new(),
@@ -304,6 +310,7 @@ pub async fn end(started: Started) -> Ended {
                 ended.out.push_str(&line);
                 ended.out.push('\n');
             }
+            Event::Err(line) if take(&line) => {}
             Event::Err(line) => ended.err.push(line),
             Event::Ended(outcome) => {
                 ended.outcome = outcome;
