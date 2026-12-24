@@ -64,6 +64,13 @@ resource it came from. The file changes only on Save, which asks first if anothe
 program has changed it. Included views are changed by editing a copy, which is then used
 in their place.
 
+Under Tests are the view's tests: a few resources each, and the rows the view should make
+of them. They run after each edit, and a failed one shows the expected rows beside the
+view's. "Keep as test…" on a row's resource starts one from real data, with only the
+fields the view's paths name, and warns that what is left can still identify a person.
+They are saved in `tests` beside the view, in a file of the same name, in the format
+[`fhir-pipes views test`](../../docs/views.md#tests) runs.
+
 `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.
 

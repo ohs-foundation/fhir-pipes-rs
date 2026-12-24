@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::cases;
 use crate::process::{Call, Event, Outcome};
 use crate::tables::{Rows, read_rows};
 
@@ -390,6 +391,33 @@ async fn make_rows(
         },
         ended.took,
     ))
+}
+
+/// Runs the tests in `doc`, a file of the SQL-on-FHIR test format, with the
+/// view in `text`. Gives how each ended, and the time the run took. Dropping
+/// the future stops the run.
+pub async fn test(
+    program: PathBuf,
+    text: String,
+    doc: Value,
+) -> Result<(Vec<cases::Ended>, Duration), String> {
+    let unwritten = |e: std::io::Error| format!("Could not write a temporary file: {e}");
+    let dir = TempDir::new().map_err(unwritten)?;
+    let (view, tests) = (dir.path().join("view.json"), dir.path().join("tests.json"));
+    std::fs::write(&view, text).map_err(unwritten)?;
+    std::fs::write(&tests, doc.to_string()).map_err(unwritten)?;
+    let args = vec![
+        "views".into(),
+        "test".into(),
+        tests.into(),
+        "--view".into(),
+        view.into(),
+        "--json".into(),
+    ];
+    let ended = end(start(&program, args)?).await;
+    // It also ends as failed when only a test did.
+    let results = serde_json::from_str(&ended.out).map_err(|_| ended.why())?;
+    Ok((results, ended.took))
 }
 
 /// Whether it can be a resource type, which is also a file's name here.
