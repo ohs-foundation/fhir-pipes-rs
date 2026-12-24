@@ -143,6 +143,7 @@ Run `fhir-pipes <command> --help` for every option.
 | `refresh` | Build or refresh a SQL-on-FHIR Parquet warehouse | [refresh.md](docs/refresh.md) |
 | `serve` | Run refreshes over HTTP or on a schedule; notify destinations; run approved SQLQuery Libraries (Unix only) | [serve.md](docs/serve.md) |
 | `views run`, `sql`, `validate`, `lint`, `test` | Run ViewDefinitions over local files or PostgreSQL, generate SQL, check them | [views.md](docs/views.md) |
+| `query` | Run SQL over a folder of view tables with DuckDB and print the rows as JSON; read-only | [query.md](docs/query.md) |
 | `export` | Download resources as NDJSON by search, Bulk Data `$export` or from a HAPI database | [export.md](docs/export.md) |
 | `split` | Turn NDJSON, Bundle and JSON files into one NDJSON file per type | [export.md](docs/export.md#from-files) |
 | `sync` | Copy what `export` downloaded to a second FHIR server | [sync.md](docs/sync.md) |
