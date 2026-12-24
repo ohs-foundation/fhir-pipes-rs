@@ -6,6 +6,7 @@ mod ai_panel;
 mod builder;
 mod builder_pane;
 mod cases;
+mod checks;
 mod draft;
 mod export;
 mod export_page;

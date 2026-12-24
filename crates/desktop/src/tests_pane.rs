@@ -216,6 +216,16 @@ impl TestsPane {
         .detach();
     }
 
+    #[cfg(test)]
+    pub fn fill(&self, title: &str, expected: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.form.as_ref().unwrap();
+        let (title, expected) = (title.to_string(), expected.to_string());
+        form.title
+            .update(cx, |f, cx| f.set_value(title, window, cx));
+        form.expected
+            .update(cx, |f, cx| f.set_value(expected, window, cx));
+    }
+
     /// Starts a test of the row that a resource of an export gave.
     pub fn keep(&mut self, resource: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let view = serde_json::from_str(&self.text).unwrap_or(Value::Null);
@@ -390,8 +400,10 @@ impl TestsPane {
         })
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.form else { return };
+    /// Saves the test in the form and closes it, or says there what is wrong.
+    /// Whether nothing is left to save.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &self.form else { return true };
         let index = form.index;
         let title = form.title.read(cx).value().trim().to_string();
         let rows = list_in(&form.expected, "The expected rows", cx);
@@ -424,6 +436,7 @@ impl TestsPane {
             _ => {}
         }
         cx.notify();
+        self.form.is_none()
     }
 
     fn list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -728,7 +741,9 @@ impl TestsPane {
                         Button::new("save-test")
                             .primary()
                             .label("Save test")
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save(cx);
+                            })),
                     ),
             )
             .children(real)

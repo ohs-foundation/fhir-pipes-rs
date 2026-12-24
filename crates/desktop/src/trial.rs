@@ -439,6 +439,13 @@ pub async fn test(
     Ok((results, ended.took))
 }
 
+/// The types of resource there are.
+pub async fn types(program: PathBuf) -> Result<Vec<String>, String> {
+    let args = vec!["views".into(), "fields".into(), "--json".into()];
+    let ended = end(start(&program, args)?).await;
+    serde_json::from_str(&ended.out).map_err(|_| ended.why())
+}
+
 /// The fields of a resource type and of the types they lead to.
 pub async fn fields(program: PathBuf, resource: String) -> Result<Types, String> {
     let args = vec![

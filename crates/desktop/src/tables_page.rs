@@ -14,8 +14,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, Entity, SharedString, Subscription, Window, div, px};
+use gpui_kit::{Context, Div, Entity, SharedString, Subscription, Task, Window, div, px};
 
+use crate::checks::{self, Checks, count_badge};
 use crate::files_form::{self, FilesForm};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{precise_duration, thousands};
@@ -55,6 +56,9 @@ pub struct TablesPage {
     /// The names of the views whose tables are not wanted.
     left_out: BTreeSet<String>,
     running: Option<(Run, Work)>,
+    checks: Option<Entity<Checks>>,
+    /// Whether to make tables of views with mistakes.
+    asking: Option<Task<()>>,
     /// When the last run started.
     started: Instant,
     progress: Progress,
@@ -101,6 +105,8 @@ impl TablesPage {
             default_out: String::new(),
             left_out: BTreeSet::new(),
             running: None,
+            checks: None,
+            asking: None,
             started: Instant::now(),
             progress: Progress::default(),
             made: BTreeMap::new(),
@@ -183,6 +189,13 @@ impl TablesPage {
     /// Reads the views folder and the input folder again.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.library = Library::of(&self.settings);
+        let checks = self.checks.get_or_insert_with(|| {
+            let checks = Checks::shared(cx);
+            cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+            checks
+        });
+        let texts: Vec<String> = self.library.views.iter().map(|v| v.json.clone()).collect();
+        checks.update(cx, |checks, cx| checks.check(texts, cx));
         let dir = self.input.read(cx).value().trim().to_string();
         if dir != self.looked_at {
             self.made.clear();
@@ -227,7 +240,21 @@ impl TablesPage {
         typed_folder(&self.looked_at)
     }
 
-    fn create(&mut self, cx: &mut Context<Self>) {
+    /// Makes the tables, after asking when a view has a mistake.
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let views: Vec<View> = self.chosen().into_iter().cloned().collect();
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let agreed = checks::agreed(&views, "Make the tables", cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = None;
+                if agreed && this.running.is_none() {
+                    this.make(cx);
+                }
+            });
+        }));
+    }
+
+    fn make(&mut self, cx: &mut Context<Self>) {
         let out = self.out.read(cx).value().trim().to_string();
         let row = self.format.read(cx).selected_index(cx);
         let format = Format::ALL[row.map_or(0, |i| i.row)];
@@ -408,13 +435,16 @@ impl TablesPage {
         let name = view.name.clone();
         let busy = self.running.is_some();
         let made = self.made.get(&name).map(|rows| thousands(*rows));
+        let checks = self.checks.as_ref().map(|checks| checks.read(cx));
+        let problems = checks.and_then(|checks| checks.found(&view.json));
         let source = div()
             .h_flex()
             .gap_2()
             .child(view.resource.clone())
             .when(view.own, |this| {
                 this.child(badge("Your view", Tone::Plain, cx))
-            });
+            })
+            .children(problems.and_then(|problems| count_badge(problems, cx)));
         let previewed = view.clone();
         let label = view.title.clone();
         let check = Checkbox::new(SharedString::from(format!("view-{name}")))
@@ -526,7 +556,7 @@ impl TablesPage {
             Button::new("create-tables")
                 .primary()
                 .label("Create tables")
-                .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))
         };
         let made = matches!(self.message, Message::Good(_));
         let out = typed_folder(&self.out.read(cx).value());
@@ -652,10 +682,38 @@ mod tests {
                 page.use_export(Path::new("/nonexistent"), window, cx);
                 assert!(page.types.is_err() && page.chosen().is_empty());
                 assert_eq!(page.out.read(cx).value(), "/mine");
-                page.create(cx);
+                page.make(cx);
                 assert!(page.message.problem().contains("at least one table"));
             })
             .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_view_with_a_mistake_is_asked_about(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Patient.ndjson"), "").unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| TablesPage::new(Path::new("/nonexistent"), window, cx));
+        // No program is there to check it, which counts as a mistake.
+        for (answer, made) in [("Cancel", false), ("Make the tables", true)] {
+            window
+                .update(cx, |page, window, cx| {
+                    page.use_view("Patients", Some(dir.path()), window, cx);
+                    page.create(window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            window
+                .update(cx, |page, _, _| {
+                    assert!(page.asking.is_none());
+                    assert_eq!(!page.message.problem().is_empty(), made);
+                })
+                .unwrap();
+        }
     }
 
     #[gpui_kit::test]
