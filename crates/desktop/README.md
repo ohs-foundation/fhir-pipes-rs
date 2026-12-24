@@ -11,8 +11,8 @@ Placed next to `fhir-pipes`, it also starts as `fhir-pipes desktop`.
 [macos/bundle.sh](macos/bundle.sh) builds `FHIR Pipes.app` with `fhir-pipes`
 inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
-A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses and
-External sources. Views lists the ViewDefinitions that tables are made from.
+A sidebar lists its places: Servers, Exports, Jobs, Views, Tables, Warehouses,
+External sources and Settings. Views lists the ViewDefinitions that tables are made from.
 The app is light or dark as macOS is.
 
 The menu bar has the usual Mac items. Quitting, or closing the window, asks first while an
@@ -49,6 +49,15 @@ new enough to have those options. It appears at once, and the counts fill in as
 the server answers. Types with no resources are hidden until "Show the empty
 types" is on.
 
+## Part of a server
+
+"Only some dates, patients or a group" exports the resources that were last updated in a
+range of dates, or belong to some patients or to the members of a Group. These are
+`--since`, `--until`, `--patient` and `--group` of `fhir-pipes export`, which has
+[the details](../../docs/export.md#part-of-a-server). `fhir-pipes` refuses to write such
+an export into a folder that has a complete one. It cannot be combined with "Only what
+changed", or used with a HAPI FHIR database.
+
 ## Progress
 
 Exports, jobs and warehouse refreshes show a bar for each resource type while they run.
@@ -58,13 +67,14 @@ option. A bar without a length means that the server has not said how many there
 
 ## Jobs
 
-"Save as job…" keeps the server, types, output folder and "Only what changed"
-under a name. Saving again under the same name updates the job. The Jobs page runs
+"Save as job…" keeps the server, types, output folder, "Only what changed" and the
+dates, patients or group under a name. Saving again under the same name updates the job. The Jobs page runs
 jobs, and lists the last 200 exports with how each ended and how many resources
 its files had.
 
 Jobs are in `jobs.json` and past exports in `history.json`, next to
-`servers.json`. They hold no secrets and no resources. A job is run only when its
+`servers.json`. They hold no secrets and no resources, but a job for some patients
+has their ids. The history has only how many patients there were. A job is run only when its
 button is clicked; there is no schedule.
 
 ## Views
@@ -94,9 +104,53 @@ fields the view's paths name, and warns that what is left can still identify a p
 They are saved in `tests` beside the view, in a file of the same name, in the format
 [`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
-The fields come from `fhir-pipes views fields`. `src/fields.rs` makes them a tree and
-`src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking and running, on private temporary files that are
-deleted afterwards.
+### Drafting with AI
+
+"Draft with AI" beside a view takes a request in plain words, such as "a row for each
+phone number, with the patient". Claude or Gemini writes the view or changes the one that
+is open. `fhir-pipes` checks each draft, and one with errors goes back with what is wrong,
+at most twice. The draft is then an edit in the editor: it can be undone, runs on the
+sample like any other, and is saved only with Save.
+
+- Settings has the service, the model and the API key. The key is the person's own, from
+  the [Claude Console](https://platform.claude.com/settings/keys) or
+  [Google AI Studio](https://aistudio.google.com/apikey), and they pay for its use.
+- The key is in the macOS Keychain, under `fhir-pipes-desktop://ai/claude` or
+  `fhir-pipes-desktop://ai/gemini`. `ai.json`, next to `servers.json`, has the choices and
+  which services have a key.
+- The service gets the request, the view, what the check found, and the names and JSON
+  types of the fields in the first 200 resources of each type in the export. It does not
+  get values or rows. "Show what is sent" shows the text. The request is sent as written.
+- With a Gemini key whose Google project has no billing, Google may use what is sent to
+  improve its products, and people may read it.
+- The instructions to the model are in `src/draft_task.md`, the requests in `src/ai.rs`,
+  and the drafting and checking in `src/draft.rs`.
+- A debug build sends the requests to `$FHIR_PIPES_DESKTOP_AI_URL` when that is set, with
+  a made-up key.
+
+The fields in the builder come from `fhir-pipes views fields`. `src/fields.rs` makes them
+a tree and `src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking
+and running, on private temporary files that are deleted afterwards.
+
+## Queries
+
+A query is SQL over the tables of the views. They are those of an export, which the app
+makes of all the views that read what it has, or those of a warehouse. An export's are
+Parquet files in a private temporary folder, made again when the export or the views
+change and deleted when the app quits. They have the names `fhir-pipes refresh` gives
+them (`PatientNames` is `patient_names`), so a query works on both.
+
+Clicking a table or column puts its name in the query, and names are completed as they are
+typed. Run, or ⌘↩, shows the first 1,000 rows and how long the query took, or marks the
+mistake. "Export rows…" writes them all, up to a million, as CSV.
+
+Queries are saved in `queries` in the settings folder as [SQLQuery
+Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
+Views without a `url` cannot be named there, and the app says which they are.
+
+[`fhir-pipes query`](../../docs/query.md) runs the SQL with DuckDB. `src/queries.rs` makes
+the tables, runs it and reads and writes the files; `src/query_tables.rs` and
+`src/query_editor.rs` are the page.
 
 ## External sources
 

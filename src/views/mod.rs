@@ -22,6 +22,8 @@ mod rows;
 pub mod run;
 mod test_cases;
 
+pub(crate) use diagnostic::position;
+
 pub(crate) use rows::{close_sink, open_sink, select_writer};
 
 use std::fs;

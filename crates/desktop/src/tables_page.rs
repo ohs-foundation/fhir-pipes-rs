@@ -20,6 +20,7 @@ use crate::files_form::{self, FilesForm};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
+use crate::progress::Progress;
 use crate::settings::typed_folder;
 use crate::tables::{Format, PreviewWork, Work, table_made, types_in};
 use crate::ui::{
@@ -56,6 +57,7 @@ pub struct TablesPage {
     running: Option<(Run, Work)>,
     /// When the last run started.
     started: Instant,
+    progress: Progress,
     /// The rows of each table the last run made.
     made: BTreeMap<String, u64>,
     message: Message,
@@ -100,6 +102,7 @@ impl TablesPage {
             left_out: BTreeSet::new(),
             running: None,
             started: Instant::now(),
+            progress: Progress::default(),
             made: BTreeMap::new(),
             message: Message::None,
             lines: Vec::new(),
@@ -226,6 +229,7 @@ impl TablesPage {
         let format = Format::ALL[row.map_or(0, |i| i.row)];
         self.made.clear();
         self.lines.clear();
+        self.progress = Progress::default();
         self.message = if self.chosen().is_empty() {
             Message::Problem("Choose at least one table.".into())
         } else if out.is_empty() {
@@ -257,6 +261,7 @@ impl TablesPage {
 
     fn on_event(&mut self, event: Event) {
         match event {
+            Event::Err(line) if self.progress.take(&line) => {}
             Event::Out(line) | Event::Err(line) => match table_made(&line) {
                 Some((name, rows)) => {
                     self.made.insert(name.to_string(), rows);
@@ -328,6 +333,8 @@ impl TablesPage {
             return;
         };
         match event {
+            // A preview is too short for a bar.
+            Event::Err(line) if Progress::default().take(&line) => {}
             Event::Out(line) | Event::Err(line) => {
                 if table_made(&line).is_none() {
                     self.lines.push(line.into());
@@ -506,6 +513,7 @@ impl TablesPage {
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((run, _)) = &this.running {
                         run.stop();
+                        this.progress.stop();
                         this.message = Message::Info("Stopping…".into());
                         cx.notify();
                     }
@@ -574,6 +582,10 @@ impl TablesPage {
             body()
                 .child(folders)
                 .child(title)
+                .children(
+                    busy.then(|| self.progress.bars("tables-progress", cx))
+                        .flatten(),
+                )
                 .when(!self.lines.is_empty(), |this| {
                     this.child(
                         output_lines("table-line", &self.lines, cx)

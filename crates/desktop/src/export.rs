@@ -6,12 +6,107 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Deserialize;
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 
 use crate::process::Call;
 use crate::progress;
 use crate::servers::{Kind, Server};
 use crate::settings::typed_folder;
+
+/// Which resources of each type to download. The default is all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    /// A date or an instant: the first time of last update to include.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// A date or an instant: the first time of last update to leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patients: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+impl Filter {
+    /// The filter for the text typed into the window, or what is wrong with
+    /// it. Patients are separated by commas or spaces.
+    pub fn from_fields(
+        since: &str,
+        until: &str,
+        patients: &str,
+        group: &str,
+    ) -> Result<Filter, &'static str> {
+        let typed = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        let filter = Filter {
+            since: typed(since),
+            until: typed(until),
+            patients: split_words(patients),
+            group: typed(group),
+        };
+        if filter.is_all() {
+            return Err("Enter a date, a patient or a group.");
+        }
+        let start = |text: &Option<String>| text.as_deref().map(start).transpose();
+        let (since, until) = (start(&filter.since)?, start(&filter.until)?);
+        if let (Some(since), Some(until)) = (since, until)
+            && since >= until
+        {
+            return Err("“Updated from” must be earlier than “Updated before”.");
+        }
+        if !filter.patients.is_empty() && filter.group.is_some() {
+            return Err("Enter patients or a group, not both.");
+        }
+        Ok(filter)
+    }
+
+    pub fn is_all(&self) -> bool {
+        *self == Filter::default()
+    }
+
+    /// Such as `updated from 2026-01-01, 2 patients`; empty for everything.
+    /// It does not name the patients.
+    pub fn note(&self) -> String {
+        let parts = [
+            self.since.as_ref().map(|t| format!("updated from {t}")),
+            self.until.as_ref().map(|t| format!("updated before {t}")),
+            match self.patients.len() {
+                0 => None,
+                1 => Some("1 patient".to_string()),
+                n => Some(format!("{n} patients")),
+            },
+            self.group.as_ref().map(|id| format!("group {id}")),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        let since = self.since.iter().map(|t| ("--since", t));
+        let until = self.until.iter().map(|t| ("--until", t));
+        let patients = self.patients.iter().map(|id| ("--patient", id));
+        let group = self.group.iter().map(|id| ("--group", id));
+        since
+            .chain(until)
+            .chain(patients)
+            .chain(group)
+            // As one argument, so that a value cannot be read as an option.
+            .map(|(flag, value)| format!("{flag}={value}").into())
+            .collect()
+    }
+}
+
+/// The instant that a date, at its start in UTC, or a typed instant is.
+fn start(text: &str) -> Result<Timestamp, &'static str> {
+    let instant = match text.parse::<Date>() {
+        Ok(_) if text.len() == 10 => format!("{text}T00:00:00Z"),
+        _ => text.to_string(),
+    };
+    instant
+        .parse()
+        .map_err(|_| "Enter dates such as 2026-01-31, or times such as 2026-01-31T09:00:00Z.")
+}
 
 /// What the window asks to have downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,16 +115,19 @@ pub struct Export {
     pub types: Vec<String>,
     pub out: PathBuf,
     pub incremental: bool,
+    pub filter: Filter,
 }
 
 impl Export {
     /// The export for the text typed into the window, or what is missing
-    /// from it. Types are separated by commas or spaces.
+    /// from it. Types are separated by commas or spaces. Give `incremental`
+    /// or a filter, not both.
     pub fn from_fields(
         server: Option<&Server>,
         types: &str,
         out: &str,
         incremental: bool,
+        filter: Filter,
     ) -> Result<Export, &'static str> {
         let out = out.trim();
         let types = split_types(types);
@@ -42,11 +140,15 @@ impl Export {
         if out.is_empty() {
             return Err("Choose an output folder.");
         }
+        if server.kind == Kind::HapiDatabase && !filter.is_all() {
+            return Err("Dates, patients and groups do not work with a HAPI FHIR database.");
+        }
         Ok(Export {
             server: server.clone(),
             types,
             out: typed_folder(out),
             incremental,
+            filter,
         })
     }
 
@@ -62,6 +164,7 @@ impl Export {
         if self.incremental {
             args.push("--incremental".into());
         }
+        args.extend(self.filter.args());
         args.extend(progress::args());
         Call::new(args, self.server.env(secret))
     }
@@ -82,13 +185,18 @@ pub fn list_types(server: &Server, secret: Option<&str>) -> Call {
 
 /// The resource types in typed text, separated by commas or spaces.
 pub fn split_types(text: &str) -> Vec<String> {
-    let mut types: Vec<String> = Vec::new();
-    for t in text.split(|c: char| c == ',' || c.is_whitespace()) {
-        if !t.is_empty() && !types.iter().any(|seen| seen == t) {
-            types.push(t.to_string());
+    split_words(text)
+}
+
+/// The words in `text`, separated by commas or spaces, each once.
+fn split_words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !word.is_empty() && !words.iter().any(|seen| seen == word) {
+            words.push(word.to_string());
         }
     }
-    types
+    words
 }
 
 /// The part of an export folder's `.export-state.json` this app reads.
@@ -165,7 +273,7 @@ mod tests {
     #[test]
     fn missing_fields_are_named() {
         let server = server();
-        let missing = |s, t, o| Export::from_fields(s, t, o, false).unwrap_err();
+        let missing = |s, t, o| Export::from_fields(s, t, o, false, Filter::default()).unwrap_err();
         assert!(missing(None, "Patient", "/tmp/x").contains("server"));
         assert!(missing(Some(&server), " , ", "/tmp/x").contains("resource type"));
         assert!(missing(Some(&server), "Patient", "").contains("folder"));
@@ -174,7 +282,9 @@ mod tests {
     #[test]
     fn the_program_gets_the_export_as_arguments() {
         let types = "Patient, Encounter\nObservation Patient";
-        let export = Export::from_fields(Some(&server()), types, "/data/raw", true).unwrap();
+        let export =
+            Export::from_fields(Some(&server()), types, "/data/raw", true, Filter::default())
+                .unwrap();
         assert_eq!(
             arguments(&export.call(Some("s3cret"))),
             "export --server https://example.org/fhir --server-kind generic --type Patient --type Encounter \
@@ -194,6 +304,34 @@ mod tests {
             ..Server::default()
         };
         assert_eq!(arguments(&check(&database, None)), "check --hapi-db");
+        let group = Filter::from_fields("", "", "", "g1").unwrap();
+        assert!(Export::from_fields(Some(&database), "Patient", "/x", false, group).is_err());
+    }
+
+    #[test]
+    fn a_filter_is_checked_and_passed_on() {
+        let filter = Filter::from_fields(" 2026-01-01 ", "2026-02-01T00:00:00Z", "p1, p2 p1", "");
+        let filter = filter.unwrap();
+        assert_eq!(
+            filter.note(),
+            "updated from 2026-01-01, updated before 2026-02-01T00:00:00Z, 2 patients"
+        );
+        let export = Export::from_fields(Some(&server()), "Patient", "/x", false, filter).unwrap();
+        let given = arguments(&export.call(None));
+        assert!(
+            given.contains(
+                "--out /x --since=2026-01-01 --until=2026-02-01T00:00:00Z --patient=p1 --patient=p2 --progress"
+            ),
+            "{given}"
+        );
+        let wrong = |since, until, patients, group| {
+            Filter::from_fields(since, until, patients, group).unwrap_err()
+        };
+        assert!(wrong("", " ", ",", "").contains("Enter a date, a patient or a group"));
+        assert!(wrong("31/01/2026", "", "", "").contains("2026-01-31"));
+        assert!(wrong("2026-02-30", "", "", "").contains("2026-01-31"));
+        assert!(wrong("2026-02-01", "2026-02-01", "", "").contains("earlier"));
+        assert!(wrong("", "", "p1", "g1").contains("not both"));
     }
 
     #[test]

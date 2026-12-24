@@ -10,6 +10,7 @@ use gpui_kit::{App, Context, Entity, Pixels, SharedString, Window, div, px};
 use serde_json::Value;
 
 use crate::jobs::thousands;
+use crate::queries::Answer;
 use crate::tables::Rows;
 use crate::ui::muted;
 
@@ -38,13 +39,24 @@ impl Grid {
     /// `view` is the ViewDefinition that made the rows.
     pub fn new(rows: Rows, view: &str) -> Grid {
         let kinds = kinds(view);
-        let columns = rows
-            .columns
+        let kind = |name: &String| kinds.get(name).copied().unwrap_or(Kind::Text);
+        let columns = rows.columns.into_iter().map(|name| (kind(&name), name));
+        Grid::of(columns.collect(), rows.rows)
+    }
+
+    /// The rows that a query gave.
+    pub fn of_query(answer: &Answer) -> Grid {
+        let columns = answer.columns.iter();
+        let columns = columns.map(|(name, ty)| (kind_of(ty), name.clone()));
+        Grid::of(columns.collect(), answer.rows.clone())
+    }
+
+    fn of(columns: Vec<(Kind, String)>, rows: Vec<Vec<String>>) -> Grid {
+        let columns = columns
             .into_iter()
             .enumerate()
-            .map(|(i, name)| {
-                let kind = kinds.get(&name).copied().unwrap_or(Kind::Text);
-                let values = || rows.rows.iter().map(|row| row[i].as_str());
+            .map(|(i, (kind, name))| {
+                let values = || rows.iter().map(|row| row[i].as_str());
                 let summary = summary(values(), kind);
                 // Most of a column's values should fit, not its longest.
                 let mut lengths: Vec<usize> =
@@ -60,10 +72,7 @@ impl Grid {
                 }
             })
             .collect();
-        Grid {
-            columns,
-            rows: rows.rows,
-        }
+        Grid { columns, rows }
     }
 }
 
@@ -83,6 +92,18 @@ pub fn grid_table(
         .small()
         .header_row_height(px(46.))
         .accessibility_label(label)
+}
+
+/// What a DuckDB type holds.
+fn kind_of(ty: &str) -> Kind {
+    match ty.split('(').next().unwrap_or(ty) {
+        // Not a list, such as INTEGER[].
+        _ if ty.ends_with(']') => Kind::Text,
+        "FLOAT" | "DOUBLE" | "DECIMAL" => Kind::Number,
+        whole if whole.ends_with("INT") || whole.ends_with("INTEGER") => Kind::Number,
+        date if date == "DATE" || date.starts_with("TIMESTAMP") => Kind::Date,
+        _ => Kind::Text,
+    }
 }
 
 /// What the view says its columns hold.
@@ -246,6 +267,25 @@ mod tests {
         assert_eq!(of(&[], Kind::Text), "");
         // A number the type did not promise.
         assert_eq!(of(&["a", "1"], Kind::Number), "2 different");
+    }
+
+    #[test]
+    fn duckdb_types_have_kinds() {
+        for ty in ["UBIGINT", "INTEGER", "HUGEINT", "DECIMAL(38,2)", "DOUBLE"] {
+            assert_eq!(kind_of(ty), Kind::Number, "{ty}");
+        }
+        for ty in ["DATE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP_NS"] {
+            assert_eq!(kind_of(ty), Kind::Date, "{ty}");
+        }
+        for ty in [
+            "VARCHAR",
+            "INTEGER[]",
+            "STRUCT(a INTEGER)",
+            "BOOLEAN",
+            "INTERVAL",
+        ] {
+            assert_eq!(kind_of(ty), Kind::Text, "{ty}");
+        }
     }
 
     #[test]

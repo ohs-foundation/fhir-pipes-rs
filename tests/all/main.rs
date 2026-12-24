@@ -33,6 +33,7 @@ mod population;
 mod profile;
 mod profile_check;
 mod progress;
+mod query;
 mod refresh_catalog;
 mod refresh_database;
 mod refresh_files;

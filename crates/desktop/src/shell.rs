@@ -11,7 +11,9 @@ use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
 use crate::menus;
 use crate::process;
+use crate::queries_page::QueriesPage;
 use crate::servers_page::{ServersChanged, ServersPage};
+use crate::settings_page::{OpenSettings, SettingsPage};
 use crate::sources_page::{MakeTables, SourcesPage};
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
@@ -34,20 +36,28 @@ enum Place {
     Exports,
     Jobs,
     Views,
+    Queries,
     Tables,
     Warehouses,
     Sources,
+    Settings,
 }
 
 impl Place {
     /// The sidebar's groups, in order.
-    const GROUPS: [(&'static str, &'static [Place]); 3] = [
+    const GROUPS: [(&'static str, &'static [Place]); 4] = [
         ("FHIR data", &[Place::Servers, Place::Exports, Place::Jobs]),
         (
             "Analysis",
-            &[Place::Views, Place::Tables, Place::Warehouses],
+            &[
+                Place::Views,
+                Place::Queries,
+                Place::Tables,
+                Place::Warehouses,
+            ],
         ),
         ("Other systems", &[Place::Sources]),
+        ("App", &[Place::Settings]),
     ];
 
     fn title(self) -> &'static str {
@@ -56,9 +66,11 @@ impl Place {
             Place::Exports => "Exports",
             Place::Jobs => "Jobs",
             Place::Views => "Views",
+            Place::Queries => "Queries",
             Place::Tables => "Tables",
             Place::Warehouses => "Warehouses",
             Place::Sources => "External sources",
+            Place::Settings => "Settings",
         }
     }
 }
@@ -69,9 +81,11 @@ pub struct Shell {
     exports: Entity<ExportPage>,
     jobs: Entity<JobsPage>,
     views: Entity<ViewsPage>,
+    queries: Entity<QueriesPage>,
     tables: Entity<TablesPage>,
     warehouses: Entity<WarehousesPage>,
     sources: Entity<SourcesPage>,
+    settings: Entity<SettingsPage>,
     /// The export page asked for the server form, and is shown again when
     /// it closes.
     back_to_exports: bool,
@@ -133,6 +147,13 @@ impl Shell {
                 .unwrap_or(true)
         };
         menus::close_when(may_close, window, cx);
+        let shell = cx.weak_entity();
+        App::on_action(cx, move |_: &OpenSettings, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                this.place = Place::Settings;
+                cx.notify();
+            });
+        });
         let sources = cx.new(|_| SourcesPage::new(settings));
         cx.subscribe_in(&sources, window, |this, _, MakeTables(out), window, cx| {
             this.make_tables(out, window, cx)
@@ -144,20 +165,32 @@ impl Shell {
             exports,
             jobs,
             views,
+            queries: cx.new(|cx| QueriesPage::new(settings, cx)),
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
+            settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
             back_to_exports: false,
         }
     }
 
-    /// Whether the window can close now. Else it closes once a view with
-    /// edits is saved or given up, and what is running may be stopped.
+    /// Whether the window can close now. Else it closes once each view and
+    /// query with edits is saved or given up, and what is running may be
+    /// stopped. It asks about one after the other.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.views.update(cx, |views, cx| views.changed(cx)) {
             self.go(Place::Views, window, cx);
-            self.views
-                .update(cx, |views, cx| views.leave(menus::close, window, cx));
+            let shell = cx.weak_entity();
+            self.views.update(cx, |views, cx| {
+                let then = move |window: &mut Window, cx: &mut App| {
+                    let _ = shell.update(cx, |this, cx| this.close_queries(window, cx));
+                };
+                views.leave(then, window, cx)
+            });
+            return false;
+        }
+        if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
+            self.close_queries(window, cx);
             return false;
         }
         if process::running() {
@@ -165,6 +198,15 @@ impl Shell {
             return false;
         }
         true
+    }
+
+    /// Closes the window once no edit of a query would be lost by it.
+    fn close_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
+            self.go(Place::Queries, window, cx);
+        }
+        self.queries
+            .update(cx, |queries, cx| queries.leave(menus::close, window, cx));
     }
 
     fn servers_changed(
@@ -223,6 +265,7 @@ impl Shell {
         self.back_to_exports = false;
         match place {
             Place::Views => self.views.update(cx, |views, cx| views.shown(window, cx)),
+            Place::Queries => self.queries.update(cx, |queries, cx| queries.shown(cx)),
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             _ => {}
         }
@@ -235,9 +278,11 @@ impl Shell {
             Place::Exports => self.exports.clone().into_any_element(),
             Place::Jobs => self.jobs.clone().into_any_element(),
             Place::Views => self.views.clone().into_any_element(),
+            Place::Queries => self.queries.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Warehouses => self.warehouses.clone().into_any_element(),
             Place::Sources => self.sources.clone().into_any_element(),
+            Place::Settings => self.settings.clone().into_any_element(),
         }
     }
 

@@ -48,6 +48,12 @@ pub struct Call {
     env: Vec<(&'static str, String)>,
 }
 
+impl From<Vec<OsString>> for Call {
+    fn from(args: Vec<OsString>) -> Call {
+        Call::new(args, Vec::new())
+    }
+}
+
 impl Call {
     pub fn new(args: Vec<OsString>, env: Vec<(&'static str, String)>) -> Call {
         Call { args, env }

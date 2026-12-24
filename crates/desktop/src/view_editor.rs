@@ -16,14 +16,15 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, PromptLevel,
-    SharedString, StyledText, Subscription, Task, Window, div, px,
+    App, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, Pixels,
+    PromptLevel, SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::ai_panel::{AiPanel, Drafted};
 use crate::builder_pane::{self, BuilderPane};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
@@ -66,6 +67,9 @@ impl Origin {
         }
     }
 }
+
+/// How wide the panel for drafting is.
+const AI_WIDTH: Pixels = px(340.);
 
 /// What the page shows of the view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +120,10 @@ pub struct ViewEditor {
     mode: Mode,
     builder: Entity<BuilderPane>,
     tests: Entity<TestsPane>,
-    _subscriptions: [Subscription; 4],
+    ai: Entity<AiPanel>,
+    /// The panel for drafting with AI is open.
+    ai_open: bool,
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<Ask> for ViewEditor {}
@@ -144,9 +151,16 @@ impl ViewEditor {
         let table = cx.new(|cx| grid_state(window, cx));
         let file = origin.file().map(Path::to_path_buf);
         let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
+        let ai = cx.new(|cx| AiPanel::new(settings, window, cx));
         let builder = cx.new(|cx| BuilderPane::new(text.clone(), window, cx));
         builder.update(cx, |builder, _| builder.fixed = origin == Origin::Included);
         let subscriptions = [
+            cx.subscribe_in(&ai, window, |this, _, draft: &Drafted, window, cx| {
+                if this.origin == Origin::Included {
+                    this.edit_copy(cx);
+                }
+                this.take_draft(draft.0.clone(), window, cx);
+            }),
             cx.subscribe_in(&builder, window, |this, _, ask, window, cx| match ask {
                 builder_pane::Ask::Edited(text) => this.take_draft(text.clone(), window, cx),
                 builder_pane::Ask::Fix(problem) => this.fix(*problem, window, cx),
@@ -173,6 +187,8 @@ impl ViewEditor {
                 Origin::New(_) => String::new(),
                 Origin::File(_) | Origin::Included => text,
             },
+            // For a new view it is the quickest start, when it can be used.
+            ai_open: matches!(origin, Origin::New(_)) && !is_narrow(window) && ai.read(cx).ready(),
             origin,
             editor,
             marks,
@@ -188,6 +204,7 @@ impl ViewEditor {
             mode: Mode::Builder,
             builder,
             tests,
+            ai,
             _subscriptions: subscriptions,
         };
         if let Err(why) = &this.workbench {
@@ -274,6 +291,9 @@ impl ViewEditor {
         if let Some(name) = field(&text, "name").filter(|name| !name.is_empty()) {
             self.name = Some(name);
         }
+        let folder = self.data().cloned();
+        self.ai
+            .update(cx, |ai, cx| ai.set_view(text.clone(), folder, cx));
         self.builder
             .update(cx, |builder, cx| builder.set_text(text.clone(), cx));
         let data = match self.data() {
@@ -737,6 +757,15 @@ impl ViewEditor {
             .child(sample)
             .child(div().flex_1().min_w_0().children(self.message.line(cx)))
             .child(muted("Updates as you edit", cx))
+            .child(
+                Button::new("draft-with-ai")
+                    .label("Draft with AI")
+                    .selected(self.ai_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_open = !this.ai_open;
+                        cx.notify();
+                    })),
+            )
     }
 
     fn problem_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -965,6 +994,7 @@ impl ViewEditor {
 
 impl Render for ViewEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = is_narrow(window);
         let text = div()
             .h_flex()
             .items_start()
@@ -979,12 +1009,32 @@ impl Render for ViewEditor {
                         .aria_label("The view's JSON"),
                 ),
             )
-            .when(!self.problems.is_empty(), |this| {
-                this.child(self.problem_list(cx))
-            });
-        let top = match self.mode {
+            // They are marked in the text too.
+            .when(
+                !self.problems.is_empty() && !(narrow && self.ai_open),
+                |this| this.child(self.problem_list(cx)),
+            );
+        let made = match self.mode {
             Mode::Builder => self.builder.clone().into_any_element(),
             _ => text.into_any_element(),
+        };
+        let ai = self.ai_open.then(|| {
+            div()
+                .flex_none()
+                .w(AI_WIDTH)
+                .h_full()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .child(self.ai.clone())
+        });
+        let top = div().relative().h_flex().items_start().size_full();
+        let top = if narrow && self.mode == Mode::Builder {
+            // The builder needs the width, so the panel is over its fields.
+            top.child(div().size_full().child(made))
+                .children(ai.map(|ai| ai.absolute().top_0().left_0().border_r_1().occlude()))
+        } else {
+            top.child(div().flex_1().min_w_0().h_full().child(made))
+                .children(ai.map(|ai| ai.border_l_1()))
         };
         let page = page().child(self.header(cx));
         if self.mode == Mode::Tests {
@@ -1009,8 +1059,13 @@ impl Render for ViewEditor {
     }
 }
 
+/// Whether the view and the panel for drafting do not fit side by side.
+fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(1_200.)
+}
+
 /// Whichever of the two ends first; the other is dropped.
-async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+pub async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
     let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
     std::future::poll_fn(|cx| match a.as_mut().poll(cx) {
         std::task::Poll::Pending => b.as_mut().poll(cx),
@@ -1034,7 +1089,7 @@ pub fn named(message: &str) -> StyledText {
 }
 
 /// A bar across the page.
-fn strip(cx: &Context<ViewEditor>) -> Div {
+pub fn strip(cx: &App) -> Div {
     div()
         .h_flex()
         .flex_none()
@@ -1072,7 +1127,7 @@ pub fn short(path: &Path) -> String {
 
 /// The folders of the exports that were run and of the saved jobs, newest
 /// first, with a name for each.
-fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
+pub fn exports(settings: &Path) -> Vec<(String, PathBuf)> {
     let runs = History::read(settings).map(|h| h.runs).unwrap_or_default();
     let jobs = Jobs::read(settings).map(|j| j.jobs).unwrap_or_default();
     let all = runs
@@ -1237,6 +1292,22 @@ mod tests {
             this.tried("{}".into(), trial, cx);
             assert!(this.shown.is_some());
             assert_eq!(this.failed.as_deref(), Some("no"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_is_an_edit_and_an_included_view_becomes_a_copy(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = open(dir.path(), Origin::Included, cx);
+        let draft = VIEW.replace("familly", "family");
+        update(&page, cx, |this, _, cx| {
+            let draft = Drafted(draft.clone());
+            this.ai.update(cx, |_, cx| cx.emit(draft));
+        });
+        cx.run_until_parked();
+        update(&page, cx, |this, _, cx| {
+            assert_eq!(this.text(cx), draft);
+            assert!(matches!(this.origin, Origin::New(_)) && this.changed(cx));
         });
     }
 

@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::process;
+use crate::settings_page::OpenSettings;
 
 actions!(
     fhir_pipes,
@@ -21,6 +22,7 @@ pub fn install(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
@@ -33,6 +35,8 @@ pub fn install(cx: &mut App) {
     cx.set_menus([
         Menu::new("FHIR Pipes").items([
             MenuItem::action("About FHIR Pipes", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
