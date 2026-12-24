@@ -35,7 +35,11 @@ file for each type. A type whose file is missing has no records.
 Members that are null are read as absent, and members that the models do not
 describe are left out (`[records]` in `import.toml`).
 
+`fhir-pipes digit extract` writes them (see
+[docs/digit.md](../../../docs/digit.md)).
+
 ```sh
+fhir-pipes digit extract --digit https://digit.example.org --tenant mz --digit-user reader --out records
 fhir-pipes import check --package examples/import/icr-digit --in records
 fhir-pipes import run   --package examples/import/icr-digit --in records --out fhir \
   --param instance=example --param instanceTitle="Example DIGIT"

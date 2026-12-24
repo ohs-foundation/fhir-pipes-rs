@@ -147,31 +147,52 @@ fn campaigns(digit: &Digit, each: impl FnMut(&Value) -> Result<()>) -> Result<()
 }
 
 /// The project that each campaign made, and all those under it. The project
-/// search needs an id: it does not list a tenant's projects.
+/// search needs an id or a campaign's number: it does not list a tenant's
+/// projects.
 fn projects(digit: &Digit, out: &Path) -> Result<()> {
+    let text = |campaign: &Value, member: &str| {
+        let text = campaign[member].as_str().filter(|text| !text.is_empty());
+        text.map(str::to_string)
+    };
     let mut roots: Vec<String> = Vec::new();
+    let mut numbers: Vec<String> = Vec::new();
+    // The numbers of campaigns that name their project.
+    let mut named = HashSet::new();
     campaigns(digit, |campaign| {
-        let project = campaign["projectId"].as_str().filter(|id| !id.is_empty());
-        roots.extend(project.map(str::to_string));
+        let number = text(campaign, "campaignNumber");
+        match text(campaign, "projectId") {
+            Some(project) => {
+                roots.push(project);
+                named.extend(number);
+            }
+            None => numbers.extend(number.filter(|number| !numbers.contains(number))),
+        }
         Ok(())
     })?;
+    numbers.retain(|number| !named.contains(number));
     let mut file = Records::create(out, "DIGITProject")?;
     let mut seen = HashSet::new();
-    for root in roots {
-        if seen.contains(&root) {
+    let by_id = roots.into_iter().map(|root| ("id", root));
+    // Its projects can still name a campaign that does not name them.
+    let by_number = numbers.into_iter().map(|number| ("referenceID", number));
+    for (member, value) in by_id.chain(by_number) {
+        if member == "id" && seen.contains(&value) {
             continue;
         }
-        let query = [
-            ("tenantId", digit.tenant()),
-            ("limit", "1"),
-            ("offset", "0"),
-            ("includeDescendants", "true"),
-        ];
-        let criteria = json!({"Projects": [{"tenantId": digit.tenant(), "id": root}]});
-        let mut got = digit.search("/project/v1/_search", &query, &criteria)?;
-        for project in list(&mut got["Project"]) {
-            write_projects(project, &mut seen, &mut file)?;
-        }
+        let criteria = json!({"Projects": [{"tenantId": digit.tenant(), member: value}]});
+        let page = |limit: usize, offset: usize| {
+            let (limit, offset) = (limit.to_string(), offset.to_string());
+            let query = [
+                ("tenantId", digit.tenant()),
+                ("limit", &limit),
+                ("offset", &offset),
+                ("includeDescendants", "true"),
+            ];
+            digit.search("/project/v1/_search", &query, &criteria)
+        };
+        digit.pages("Project", page, |project| {
+            write_projects(project.clone(), &mut seen, &mut file)
+        })?;
     }
     file.finish()
 }

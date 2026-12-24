@@ -32,6 +32,7 @@ pub struct SourceForm {
     id: String,
     name: Entity<InputState>,
     url: Entity<InputState>,
+    tenant: Entity<InputState>,
     instance: Entity<InputState>,
     sign_in: Entity<SelectState<Vec<&'static str>>>,
     user: Entity<InputState>,
@@ -58,6 +59,10 @@ impl SourceForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = saved.clone().unwrap_or_default();
+        let address = match kind {
+            Kind::Digit => "https://digit.example.org",
+            _ => "https://dhis2.example.org",
+        };
         let mut field = |value: &str, placeholder: &'static str, masked: bool| {
             let value = value.to_string();
             cx.new(|cx| {
@@ -73,7 +78,8 @@ impl SourceForm {
             ""
         };
         let name = field(&source.name, "Such as Sierra Leone", false);
-        let url = field(&source.url, "https://dhis2.example.org", false);
+        let url = field(&source.url, address, false);
+        let tenant = field(&source.tenant, "Such as mz", false);
         let instance = field(&source.instance, "Made from the name if empty", false);
         let user = field(&source.user, "", false);
         let secret = field("", kept, true);
@@ -84,7 +90,7 @@ impl SourceForm {
         });
         name.update(cx, |field, cx| field.focus(window, cx));
         let mut subscriptions = on_enter(
-            &[&name, &url, &instance, &user, &secret],
+            &[&name, &url, &tenant, &instance, &user, &secret],
             window,
             cx,
             |this, _, cx| this.save(cx),
@@ -101,6 +107,7 @@ impl SourceForm {
             saved,
             name,
             url,
+            tenant,
             instance,
             _subscriptions: subscriptions,
             sign_in,
@@ -128,6 +135,7 @@ impl SourceForm {
             kind: self.kind,
             name: text(&self.name),
             url: text(&self.url),
+            tenant: text(&self.tenant),
             instance: text(&self.instance),
             sign_in: self.sign_in(cx),
             user: text(&self.user),
@@ -137,7 +145,7 @@ impl SourceForm {
         if let Some(why) = self.sources.taken(&source) {
             return Err(why);
         }
-        if self.kind != Kind::Dhis2 {
+        if !self.kind.is_server() {
             return Ok((source, None));
         }
         let secret = text(&self.secret).trim().to_string();
@@ -147,7 +155,8 @@ impl SourceForm {
         // The saved secret is still the source's when the same account signs
         // in at the same address.
         let same = |s: &Source| {
-            (s.sign_in, &s.user, &s.url) == (source.sign_in, &source.user, &source.url)
+            (s.sign_in, &s.user, &s.url, &s.tenant)
+                == (source.sign_in, &source.user, &source.url, &source.tenant)
         };
         if self.saved.as_ref().is_some_and(same) {
             return Ok((source, None));
@@ -204,7 +213,7 @@ impl SourceForm {
         if let Err(why) = sources.remove(&saved.id) {
             return self.problem(why, cx);
         }
-        if saved.kind == Kind::Dhis2 {
+        if saved.kind.is_server() {
             forget_secret(saved.keychain_url(), cx);
         }
         cx.emit(Done::Removed(sources, saved.id.clone()));
@@ -226,7 +235,7 @@ impl SourceForm {
         cx.spawn(async move |this, cx| {
             let secret = secret.await;
             let _ = this.update(cx, |this, cx| {
-                match secret.and_then(|secret| process::start(&source.list_levels(&secret))) {
+                match secret.and_then(|secret| process::start(&source.try_it(&secret))) {
                     Ok((run, events)) => {
                         this.test = Some(run);
                         follow(events, cx, |this, event, _| this.on_event(event));
@@ -240,7 +249,7 @@ impl SourceForm {
 
     fn on_event(&mut self, event: Event) {
         match event {
-            // The levels, which only show that signing in worked.
+            // What it lists only shows that signing in worked.
             Event::Out(_) => {}
             Event::Err(line) => self.lines.push(line.into()),
             Event::Ended(outcome) => {
@@ -279,6 +288,7 @@ impl Render for SourceForm {
             .gap(px(14.))
             .child(labelled("Name", Input::new(&self.name).disabled(busy)));
         let dhis2 = self.kind == Kind::Dhis2;
+        let server = self.kind.is_server();
         let fields = if self.kind == Kind::Places {
             fields.child(muted(
                 "For a country's administrative boundaries in a GeoJSON file, and its facilities, \
@@ -286,7 +296,7 @@ impl Render for SourceForm {
                  next.",
                 cx,
             ))
-        } else if !dhis2 {
+        } else if !server {
             fields.child(muted(
                 "For a system whose records are already in files, one NDJSON file for each type \
                  of record. You choose the files and the conversion next.",
@@ -295,13 +305,22 @@ impl Render for SourceForm {
         } else {
             fields
                 .child(labelled(
-                    "DHIS2 address",
+                    if dhis2 {
+                        "DHIS2 address"
+                    } else {
+                        "DIGIT address"
+                    },
                     Input::new(&self.url).disabled(busy),
                 ))
-                .child(labelled(
-                    "Sign-in",
-                    Select::new(&self.sign_in).disabled(busy),
-                ))
+                .when(!dhis2, |this| {
+                    this.child(labelled("Tenant", Input::new(&self.tenant).disabled(busy)))
+                })
+                .when(dhis2, |this| {
+                    this.child(labelled(
+                        "Sign-in",
+                        Select::new(&self.sign_in).disabled(busy),
+                    ))
+                })
                 .when(sign_in == SignIn::Password, |this| {
                     this.child(labelled("Username", Input::new(&self.user).disabled(busy)))
                 })
@@ -324,15 +343,16 @@ impl Render for SourceForm {
                         )),
                 )
                 .child(muted(
-                    "Nothing is written to DHIS2. An account that can only read is enough.",
+                    format!(
+                        "Nothing is written to {}. An account that can only read is enough.",
+                        self.kind.title()
+                    ),
                     cx,
                 ))
         };
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
-            None if dhis2 => "Add DHIS2 server".into(),
-            None if self.kind == Kind::Places => "Add boundaries and sites".into(),
-            None => "Add other system".into(),
+            None => format!("Add {}", self.kind.adds()),
         };
         let header = header(title, "", cx)
             .when(self.saved.is_some(), |this| {
@@ -353,7 +373,7 @@ impl Render for SourceForm {
                     .label("Cancel")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled))),
             )
-            .when(dhis2, |this| {
+            .when(server, |this| {
                 this.child(
                     Button::new("test")
                         .label("Test connection")

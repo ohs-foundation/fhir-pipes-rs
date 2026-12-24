@@ -72,7 +72,12 @@ fn projects_are_those_of_the_campaigns_and_all_under_them() {
     sign_ins(&server, 1);
     let at =
         |offset: u64| move |body: &Value| body["CampaignDetails"]["pagination"]["offset"] == offset;
-    let campaigns = json!([{"id": "C-1", "projectId": "P-1"}, {"id": "C-2", "projectId": null}]);
+    let campaigns = json!([
+        {"id": "C-1", "campaignNumber": "N-1", "projectId": "P-1"},
+        {"id": "C-2", "campaignNumber": "N-1", "projectId": null},
+        {"id": "C-3", "campaignNumber": "N-2", "projectId": null},
+        {"id": "C-4", "campaignNumber": null},
+    ]);
     answer(
         &server,
         CAMPAIGNS,
@@ -80,13 +85,20 @@ fn projects_are_those_of_the_campaigns_and_all_under_them() {
         json!({"CampaignDetails": campaigns}),
     );
     // There is no total, so the end is a page with nothing new.
-    answer(&server, CAMPAIGNS, at(2), json!({"CampaignDetails": []}));
+    answer(&server, CAMPAIGNS, at(4), json!({"CampaignDetails": []}));
     let tree = json!([{"id": "P-1", "descendants": [{"id": "P-2"}, {"id": "P-3"}]}]);
     answer(
         &server,
         "/project/v1/_search",
         |body| body["Projects"] == json!([{"tenantId": "mz", "id": "P-1"}]),
-        json!({"Project": tree}),
+        json!({"Project": tree, "TotalCount": 1}),
+    );
+    // A campaign that names no project can be named by one.
+    answer(
+        &server,
+        "/project/v1/_search",
+        |body| body["Projects"] == json!([{"tenantId": "mz", "referenceID": "N-2"}]),
+        json!({"Project": [{"id": "P-9", "descendants": null}], "TotalCount": 1}),
     );
     let dir = tempfile::tempdir().unwrap();
     digit(&server, "extract")
@@ -94,8 +106,8 @@ fn projects_are_those_of_the_campaigns_and_all_under_them() {
         .arg(dir.path())
         .assert()
         .success()
-        .stdout(says("DIGITProject: 3"));
-    assert_eq!(ids(dir.path(), "DIGITProject"), ["P-1", "P-2", "P-3"]);
+        .stdout(says("DIGITProject: 4"));
+    assert_eq!(ids(dir.path(), "DIGITProject"), ["P-1", "P-2", "P-3", "P-9"]);
 }
 
 #[test]

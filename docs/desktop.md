@@ -42,13 +42,17 @@ Click **Open files…** on Start and choose NDJSON files, Bundles or JSON resour
 
 Open **External sources** and add your DHIS2 server. Its org units, indicators and values are imported as FHIR resources. See [dhis2.md](dhis2.md) for what they become.
 
+### From DIGIT
+
+In **External sources**, choose **Add source…**, then **DIGIT server**. Enter the address, the tenant and an account that can read, and click **Test connection**. Choose what to import: campaigns, projects and their targets, project types, products, boundaries or facilities. They become FHIR resources with the included conversion for DIGIT. See [digit.md](digit.md) for what is read. This has not been tried on a real DIGIT server yet.
+
 ### From files of another system
 
-In **External sources**, click **Add other system…** and give it a name. Choose the conversion, the folder with the system's records, and where the FHIR files go. The folder has one NDJSON file for each type of record, and the page lists the names the conversion reads. A conversion for the campaigns, places and products of DIGIT is included.
+In **External sources**, choose **Add source…**, then **Other system**, and give it a name. Choose the conversion, the folder with the system's records, and where the FHIR files go. The folder has one NDJSON file for each type of record, and the page lists the names the conversion reads.
 
 ### From files of boundaries and facilities
 
-In **External sources**, click **Add boundaries and sites…** to make Locations of a country's administrative units, and of its facilities, settlements or schools.
+In **External sources**, choose **Add source…**, then **Boundaries and sites**, to make Locations of a country's administrative units, and of its facilities, settlements or schools.
 
 1. Choose the boundaries: a GeoJSON file in WGS 84 with one feature for each unit of the lowest level, and the names of the units above it as properties. Files from OCHA, GADM and GRID3 are like this.
 2. Enter the country and its code. The code is the start of every unit's id.

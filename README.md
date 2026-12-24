@@ -40,7 +40,8 @@ release (`fhir-pipes-dhis2-<target>`). Install it as `fhir-pipes-dhis2` in
 the folder of `fhir-pipes` or on the `PATH`, and `fhir-pipes dhis2 …` runs
 it; or build it with
 `cargo install --git https://github.com/ohs-foundation/fhir-pipes-rs --locked fhir-pipes-dhis2`.
-See [docs/dhis2.md](docs/dhis2.md#installing-fhir-pipes-dhis2).
+See [docs/dhis2.md](docs/dhis2.md#installing-fhir-pipes-dhis2). The DIGIT
+connector, `fhir-pipes-digit`, is installed in the same way.
 
 `--server-kind`, `--token-auth` and `--scope` need v0.6.0 or later.
 
@@ -80,7 +81,7 @@ An import has three parts:
 
 1. A **connector** reads the source system and writes its records as NDJSON,
    one file per record type. `fhir-pipes-dhis2`, run as
-   `fhir-pipes dhis2 extract`, is one. Any program in any language can be one.
+   `fhir-pipes dhis2 extract`, is one, and `fhir-pipes-digit` another. Any program in any language can be one.
 2. An **import package** is a folder that says how the records become FHIR
    resources: a logical model of each record type and FHIR Mapping Language
    maps, with ViewDefinitions and SQL where records have to be joined or
@@ -130,6 +131,7 @@ for a run: `import run --param base=https://example.org`.
 | Packages, `import.toml`, parameters, joining records with views and SQL, tests | [docs/import.md](docs/import.md) |
 | Writing a connector, and running it as `fhir-pipes NAME` | [docs/connectors.md](docs/connectors.md) |
 | The DHIS2 connector and its options | [docs/dhis2.md](docs/dhis2.md) |
+| The DIGIT connector and its options | [docs/digit.md](docs/digit.md) |
 | Writing and checking maps | [docs/maps.md](docs/maps.md) |
 
 ## OMOP
@@ -154,6 +156,7 @@ Run `fhir-pipes <command> --help` for every option.
 | `diff`, `load` | Edited GeoJSON or GeoParquet to changed resources; send NDJSON to a server with version checks | [locations.md](docs/locations.md), [qgis.md](docs/qgis.md) |
 | `import location-boundaries`, `import location-sites`, `index`, `population` | Build Locations, spatial indexes and population Groups offline | [locations.md](docs/locations.md) |
 | `dhis2 extract`, `dhis2 locations`, `measures`, `reports` | DHIS2 org units, indicators and data as records for `import run` with [examples/import/icr-dhis2](examples/import/icr-dhis2); `locations`, `measures` and `reports` also map them with a package and write FHIR NDJSON. Needs the separate program `fhir-pipes-dhis2` | [dhis2.md](docs/dhis2.md) |
+| `digit extract`, `digit check` | A DIGIT server's campaigns, projects, products, boundaries and facilities as records for `import run` with [examples/import/icr-digit](examples/import/icr-digit). Needs the separate program `fhir-pipes-digit` | [digit.md](docs/digit.md) |
 | `libraries build`, `libraries sql` | SQL on FHIR Libraries: build Library JSON from SQL files, print the SQL to run one | [libraries.md](docs/libraries.md) |
 | `profile check` | Compare a profile with its IG | [profiles.md](docs/profiles.md#checking-a-profile-against-its-ig) |
 | `terminology valueset`, `conceptmap` | A value set or concept map from FHIR packages as a table | [terminology.md](docs/terminology.md) |
@@ -231,7 +234,7 @@ the agent's skills directory, such as `~/.claude/skills/`.
 Requires a stable Rust toolchain.
 
 ```sh
-cargo build --release --workspace     # fhir-pipes and fhir-pipes-dhis2
+cargo build --release --workspace     # fhir-pipes, fhir-pipes-dhis2 and fhir-pipes-digit
 cargo test --workspace
 ```
 
