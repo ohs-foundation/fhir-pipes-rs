@@ -35,7 +35,7 @@ struct Refresh {
 }
 
 pub struct WarehousesPage {
-    views_dir: PathBuf,
+    settings: PathBuf,
     /// `Err` when the file could not be read; it is then not written over.
     warehouses: Result<Warehouses, String>,
     servers: Vec<Server>,
@@ -49,7 +49,7 @@ pub struct WarehousesPage {
 impl WarehousesPage {
     pub fn new(settings: &Path) -> Self {
         WarehousesPage {
-            views_dir: settings.join("views"),
+            settings: settings.to_path_buf(),
             warehouses: Warehouses::read(settings),
             servers: Vec::new(),
             form: None,
@@ -80,7 +80,7 @@ impl WarehousesPage {
             return;
         };
         let servers = self.servers.clone();
-        let views = Library::read(&self.views_dir).views;
+        let views = Library::of(&self.settings).views;
         let form = cx.new(|cx| WarehouseForm::new(warehouses, saved, servers, views, window, cx));
         let done = cx.subscribe(&form, |this, _, done: &Done, cx| {
             if let Done::Saved(warehouses) = done {
@@ -179,7 +179,7 @@ impl WarehousesPage {
 
     /// Writes the files the refresh reads.
     fn prepare(&self, warehouse: &Warehouse, server: Option<&Server>) -> Result<(), String> {
-        let library = Library::read(&self.views_dir);
+        let library = Library::of(&self.settings);
         let views: Vec<&View> = warehouse
             .views
             .iter()

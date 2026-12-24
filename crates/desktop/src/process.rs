@@ -157,7 +157,12 @@ pub fn start(call: &Call) -> Result<(Run, Receiver<Event>), String> {
 
 /// The fhir-pipes binary to run: `$FHIR_PIPES_BIN`, else the one in this
 /// program's folder, else whichever the PATH has.
-fn program() -> PathBuf {
+pub fn program() -> PathBuf {
+    // Tests of pages run nothing, whatever this computer has installed: the
+    // test executor fails when another thread wakes it.
+    if cfg!(test) {
+        return "/nonexistent/fhir-pipes".into();
+    }
     if let Some(path) = std::env::var_os(PROGRAM_ENV).filter(|p| !p.is_empty()) {
         return path.into();
     }

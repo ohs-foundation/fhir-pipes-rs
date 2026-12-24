@@ -13,7 +13,7 @@ use crate::servers_page::{ServersChanged, ServersPage};
 use crate::sources_page::SourcesPage;
 use crate::tables_page::TablesPage;
 use crate::ui::{drag_area, muted};
-use crate::views_page::ViewsPage;
+use crate::views_page::{self, ViewsPage};
 use crate::warehouses_page::WarehousesPage;
 
 /// The app's version as the sidebar shows it, such as 0.1.
@@ -112,17 +112,47 @@ impl Shell {
         .detach();
         cx.subscribe_in(&exports, window, Self::export_asks)
             .detach();
+        let views = cx.new(|_| ViewsPage::new(settings));
+        cx.subscribe_in(
+            &views,
+            window,
+            |this, _, views_page::Build(name, data), window, cx| {
+                this.go(Place::Tables, window, cx);
+                this.tables.update(cx, |tables, cx| {
+                    tables.use_view(name, data.as_deref(), window, cx)
+                });
+            },
+        )
+        .detach();
+        // The window closes once a view with edits is saved or given up.
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         Shell {
             place,
             servers,
             exports,
             jobs,
-            views: cx.new(|_| ViewsPage::new(settings)),
+            views,
             tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
             warehouses,
             sources: cx.new(|_| SourcesPage),
             back_to_exports: false,
         }
+    }
+
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.views.update(cx, |views, cx| views.changed(cx)) {
+            return true;
+        }
+        self.go(Place::Views, window, cx);
+        self.views.update(cx, |views, cx| {
+            views.leave(|window, _| window.remove_window(), window, cx)
+        });
+        false
     }
 
     fn servers_changed(
@@ -177,7 +207,7 @@ impl Shell {
         self.place = place;
         self.back_to_exports = false;
         match place {
-            Place::Views => self.views.update(cx, |views, cx| views.shown(cx)),
+            Place::Views => self.views.update(cx, |views, cx| views.shown(window, cx)),
             Place::Tables => self.tables.update(cx, |t, cx| t.shown(window, cx)),
             _ => {}
         }

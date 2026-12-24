@@ -42,10 +42,22 @@ pub fn header_under(
     note: impl Into<SharedString>,
     cx: &App,
 ) -> Div {
+    header_marked(back, title, None, note, cx)
+}
+
+/// As [`header_under`], with badges beside the title.
+pub fn header_marked(
+    back: impl IntoElement,
+    title: impl Into<SharedString>,
+    badges: impl IntoIterator<Item = Div>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
     bar(cx)
         .child(back)
         .child(muted("/", cx))
         .child(heading(title))
+        .children(badges)
         .child(
             drag_area("header-drag")
                 .flex_1()

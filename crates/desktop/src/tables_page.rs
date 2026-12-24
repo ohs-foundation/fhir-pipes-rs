@@ -9,16 +9,17 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::table::TableState;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Window, div, px};
+use gpui_kit::{Context, Div, Entity, SharedString, Subscription, Window, div, px};
 
+use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
-use crate::tables::{Format, PreviewWork, Rows, Work, table_made, types_in};
+use crate::tables::{Format, PreviewWork, Work, table_made, types_in};
 use crate::ui::{
     Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under, labelled,
     list_head, list_row, muted, output_lines, page, section,
@@ -28,14 +29,16 @@ use crate::views::{Library, View};
 struct Preview {
     title: String,
     started: Instant,
-    table: Entity<TableState<Rows>>,
+    /// The view's JSON.
+    view: String,
+    table: Entity<TableState<Grid>>,
     /// While it is being made.
     running: Option<(Run, PreviewWork)>,
     message: Message,
 }
 
 pub struct TablesPage {
-    views_dir: PathBuf,
+    settings: PathBuf,
     library: Library,
     input: Entity<InputState>,
     out: Entity<InputState>,
@@ -76,10 +79,9 @@ impl TablesPage {
         let titles = Format::ALL.iter().map(|f| f.title()).collect();
         let first = Some(IndexPath::default());
         let format = cx.new(|cx| SelectState::new(titles, first, window, cx));
-        let views_dir = settings.join("views");
         TablesPage {
-            library: Library::read(&views_dir),
-            views_dir,
+            library: Library::of(settings),
+            settings: settings.to_path_buf(),
             _input_changed: cx.observe_in(&input, window, |this, _, window, cx| {
                 if this.input.read(cx).value().trim() != this.looked_at {
                     this.look(window, cx);
@@ -115,6 +117,31 @@ impl TablesPage {
         self.look(window, cx);
     }
 
+    /// Makes the table of one view, from the export in `dir` when there is one.
+    pub fn use_view(
+        &mut self,
+        name: &str,
+        dir: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running.is_some() {
+            return;
+        }
+        match dir {
+            Some(dir) => self.use_export(dir, window, cx),
+            None => self.look(window, cx),
+        }
+        self.left_out = self
+            .library
+            .views
+            .iter()
+            .map(|v| v.name.clone())
+            .filter(|other| other != name)
+            .collect();
+        cx.notify();
+    }
+
     /// The page was opened: files may have been added since.
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_none() && self.preview.is_none() {
@@ -124,7 +151,7 @@ impl TablesPage {
 
     /// Reads the views folder and the input folder again.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.library = Library::read(&self.views_dir);
+        self.library = Library::of(&self.settings);
         let dir = self.input.read(cx).value().trim().to_string();
         if dir != self.looked_at {
             self.made.clear();
@@ -238,11 +265,7 @@ impl TablesPage {
 
     fn open_preview(&mut self, view: &View, window: &mut Window, cx: &mut Context<Self>) {
         self.lines.clear();
-        let table = cx.new(|cx| {
-            TableState::new(Rows::default(), window, cx)
-                .sortable(false)
-                .col_movable(false)
-        });
+        let table = cx.new(|cx| grid_state(window, cx));
         let started = PreviewWork::new(&self.input_dir(), view)
             .map_err(|e| format!("Could not read the {} file: {e}", view.resource))
             .and_then(|work| {
@@ -260,6 +283,7 @@ impl TablesPage {
         };
         self.preview = Some(Preview {
             title: view.title.clone(),
+            view: view.json.clone(),
             started: Instant::now(),
             table,
             running,
@@ -299,7 +323,7 @@ impl TablesPage {
                             "{first}{shown} rows, from the first {resources} resources in the file, in {took}"
                         );
                         preview.table.update(cx, |table, cx| {
-                            *table.delegate_mut() = rows;
+                            *table.delegate_mut() = Grid::new(rows, &preview.view);
                             table.refresh(cx);
                         });
                         Message::Info(text.into())
@@ -329,15 +353,14 @@ impl TablesPage {
                     .when(!self.lines.is_empty(), |this| {
                         this.child(output_lines("preview-line", &self.lines, cx).flex_none())
                     })
-                    .child(div().flex_1().min_h(px(0.)).when(
-                        matches!(preview.message, Message::Info(_)),
-                        |this| {
-                            this.child(
-                                DataTable::new(&preview.table)
-                                    .accessibility_label(preview.title.clone()),
-                            )
-                        },
-                    )),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .when(matches!(preview.message, Message::Info(_)), |this| {
+                                this.child(grid_table(&preview.table, preview.title.clone()))
+                            }),
+                    ),
             )
     }
 
@@ -546,35 +569,6 @@ impl Render for TablesPage {
     }
 }
 
-impl TableDelegate for Rows {
-    fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
-    }
-
-    fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
-    }
-
-    fn column(&self, col: usize, _: &App) -> Column {
-        let name = &self.columns[col];
-        Column::new(name.clone(), name.clone()).width(px(160.))
-    }
-
-    fn render_td(
-        &mut self,
-        row: usize,
-        col: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div().truncate().child(self.rows[row][col].clone())
-    }
-
-    fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
-        Some(self.rows.get(row)?.get(col)?.clone().into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +585,9 @@ mod tests {
         window
             .update(cx, |page, window, cx| {
                 assert!(page.chosen().is_empty());
-                page.use_export(dir.path(), window, cx);
+                page.use_view("Patients", Some(dir.path()), window, cx);
+                assert!(!page.left_out.contains("Patients"));
+                assert!(page.left_out.contains("Encounters"));
                 let names: Vec<_> = page.chosen().iter().map(|v| v.name.clone()).collect();
                 assert_eq!(names, ["Patients"]);
                 assert_eq!(page.out.read(cx).value(), default);

@@ -3,6 +3,7 @@
 
 mod export;
 mod export_page;
+mod grid;
 mod jobs;
 mod jobs_page;
 mod process;
@@ -15,8 +16,10 @@ mod sources_page;
 mod style;
 mod tables;
 mod tables_page;
+mod trial;
 mod type_picker;
 mod ui;
+mod view_editor;
 mod views;
 mod views_page;
 mod warehouse_form;

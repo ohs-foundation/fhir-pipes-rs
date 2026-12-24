@@ -1,10 +1,12 @@
 // ABOUTME: The ViewDefinitions that tables are made from: the ones in the app and the person's own.
-// ABOUTME: Their own are JSON files in the settings folder's `views` folder.
+// ABOUTME: Their own are JSON files in the settings folder's `views` folder and the folders they add.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+
+use crate::settings;
 
 const STARTERS: [&str; 12] = [
     include_str!("../views/Patients.json"),
@@ -67,7 +69,7 @@ impl Select {
 }
 
 impl View {
-    fn parse(json: String, own: bool) -> Result<View, String> {
+    pub fn parse(json: String, own: bool) -> Result<View, String> {
         let d: Definition = serde_json::from_str(&json).map_err(|e| e.to_string())?;
         if d.resource_type != "ViewDefinition" {
             return Err(format!("it is a {}, not a ViewDefinition", d.resource_type));
@@ -95,6 +97,116 @@ impl View {
     }
 }
 
+/// The app's own views.
+pub fn starters() -> Vec<View> {
+    let view = |json: &&str| View::parse(json.to_string(), false);
+    let views: Result<_, _> = STARTERS.iter().map(view).collect();
+    views.expect("the app's views are valid")
+}
+
+/// The folder of the person's views that is always there. It is made when
+/// something is put in it.
+pub fn own_folder(settings: &Path) -> PathBuf {
+    settings.join("views")
+}
+
+/// A file with a ViewDefinition, or with what was meant to be one.
+#[derive(Debug, Clone)]
+pub struct ViewFile {
+    pub path: PathBuf,
+    pub json: String,
+    /// The view, or why it cannot be used.
+    pub view: Result<View, String>,
+}
+
+impl ViewFile {
+    /// The view's name, or else the file's.
+    pub fn name(&self) -> String {
+        match &self.view {
+            Ok(view) => view.name.clone(),
+            Err(_) => file_name(&self.path),
+        }
+    }
+}
+
+/// The last part of a path.
+pub fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// The view files in `dir`, by name. Its other JSON files are left out. A
+/// folder that is not there has none.
+pub fn files_in(dir: &Path) -> Result<Vec<ViewFile>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Could not read {}: {e}", dir.display())),
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json") && path.is_file())
+        .collect();
+    paths.sort();
+    let file = |path: PathBuf| {
+        let (json, view) = match std::fs::read_to_string(&path) {
+            Ok(json) if !json.contains("ViewDefinition") => return None,
+            Ok(json) => (json.clone(), View::parse(json, true)),
+            Err(e) => (String::new(), Err(e.to_string())),
+        };
+        Some(ViewFile { path, json, view })
+    };
+    Ok(paths.into_iter().filter_map(file).collect())
+}
+
+/// What the views page remembers between runs of the app, and its file.
+#[derive(Debug, Clone)]
+pub struct Workbench {
+    path: PathBuf,
+    pub saved: Saved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    /// The folders of views that were added.
+    pub folders: Vec<PathBuf>,
+    /// The export that views are tried on.
+    pub data: Option<PathBuf>,
+    /// How many of its resources they are tried on.
+    pub sample: usize,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved {
+            folders: Vec::new(),
+            data: None,
+            sample: 500,
+        }
+    }
+}
+
+impl Workbench {
+    /// Reads `workbench.json` in `settings`.
+    pub fn read(settings: &Path) -> Result<Workbench, String> {
+        let path = settings.join("workbench.json");
+        let saved = settings::read(&path)?;
+        Ok(Workbench { path, saved })
+    }
+
+    /// Changes what is remembered. When the file cannot be written, nothing
+    /// changes.
+    pub fn change(&mut self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
+        let mut saved = self.saved.clone();
+        change(&mut saved);
+        settings::write(&self.path, &saved)?;
+        self.saved = saved;
+        Ok(())
+    }
+}
+
 /// The views to choose from.
 #[derive(Debug, Default)]
 pub struct Library {
@@ -104,42 +216,32 @@ pub struct Library {
 }
 
 impl Library {
-    /// The app's views and the ones in `dir`, which need not exist. One in
-    /// `dir` takes the place of the app's with the same name.
-    pub fn read(dir: &Path) -> Library {
+    /// The app's views and the person's own, in the folders that `settings`
+    /// names. One of theirs takes the place of the app's with the same name.
+    pub fn of(settings: &Path) -> Library {
         let mut library = Library {
-            views: STARTERS
-                .iter()
-                .map(|json| {
-                    View::parse(json.to_string(), false).expect("the app's views are valid")
-                })
-                .collect(),
+            views: starters(),
             problems: Vec::new(),
         };
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return library,
-            Err(e) => {
-                library.problems.push(format!("{}: {e}", dir.display()));
-                return library;
-            }
-        };
-        let mut files: Vec<_> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|e| e == "json"))
-            .collect();
-        files.sort();
-        for path in files {
-            let view = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|json| View::parse(json, true));
-            if let Err(why) = view.and_then(|view| library.add(view)) {
-                let file = path.file_name().unwrap_or_default().to_string_lossy();
-                library.problems.push(format!("{file}: {why}"));
+        let mut folders = vec![own_folder(settings)];
+        match Workbench::read(settings) {
+            Ok(workbench) => folders.extend(workbench.saved.folders),
+            Err(why) => library.problems.push(why),
+        }
+        for folder in folders {
+            match files_in(&folder) {
+                Ok(files) => files.into_iter().for_each(|file| library.add_file(file)),
+                Err(why) => library.problems.push(why),
             }
         }
         library
+    }
+
+    fn add_file(&mut self, file: ViewFile) {
+        if let Err(why) = file.view.and_then(|view| self.add(view)) {
+            self.problems
+                .push(format!("{}: {why}", file_name(&file.path)));
+        }
     }
 
     fn add(&mut self, view: View) -> Result<(), String> {
@@ -174,24 +276,34 @@ mod tests {
     #[test]
     fn the_persons_own_views_are_added_or_replace_the_apps() {
         let dir = tempfile::tempdir().unwrap();
-        let starters = Library::read(&dir.path().join("none"));
-        assert_eq!(starters.views.len(), STARTERS.len());
-        assert!(starters.problems.is_empty());
+        let none = Library::of(dir.path());
+        assert_eq!(none.views.len(), STARTERS.len());
+        assert!(none.problems.is_empty());
 
-        let write = |file: &str, name: &str| {
+        let (own, added) = (own_folder(dir.path()), dir.path().join("added"));
+        for folder in [&own, &added] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let write = |folder: &Path, file: &str, name: &str| {
             let json = format!(
                 r#"{{"resourceType":"ViewDefinition","name":"{name}","resource":"Patient","select":[]}}"#
             );
-            std::fs::write(dir.path().join(file), json).unwrap();
+            std::fs::write(folder.join(file), json).unwrap();
         };
-        write("a.json", "patients");
-        write("b.json", "Children");
-        write("c.json", "children");
-        write("d.json", "../escape");
-        std::fs::write(dir.path().join("e.json"), "{").unwrap();
-        std::fs::write(dir.path().join("notes.txt"), "not a view").unwrap();
-        let library = Library::read(dir.path());
-        assert_eq!(library.views.len(), STARTERS.len() + 1);
+        write(&own, "a.json", "patients");
+        write(&own, "b.json", "Children");
+        write(&own, "c.json", "children");
+        write(&own, "d.json", "../escape");
+        std::fs::write(own.join("e.json"), r#"{"resourceType":"ViewDefinition""#).unwrap();
+        std::fs::write(own.join("package.json"), r#"{"name":"x"}"#).unwrap();
+        std::fs::write(own.join("notes.txt"), "a ViewDefinition").unwrap();
+        write(&added, "f.json", "Births");
+        let mut workbench = Workbench::read(dir.path()).unwrap();
+        assert_eq!(workbench.saved, Saved::default());
+        workbench.change(|s| s.folders.push(added)).unwrap();
+
+        let library = Library::of(dir.path());
+        assert_eq!(library.views.len(), STARTERS.len() + 2);
         assert_eq!(library.views[0].name, "patients");
         assert!(library.views[0].own);
         let problems = library.problems.join("\n");
@@ -199,5 +311,11 @@ mod tests {
         for file in ["c.json", "d.json", "e.json"] {
             assert!(problems.contains(file), "{problems}");
         }
+        let files = files_in(&own).unwrap();
+        assert_eq!(files.len(), 5);
+        assert_eq!(
+            (files[1].name(), files[4].name()),
+            ("Children".into(), "e.json".into())
+        );
     }
 }
