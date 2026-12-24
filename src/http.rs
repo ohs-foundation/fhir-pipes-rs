@@ -63,7 +63,7 @@ use auth::Authorizer;
 pub use body::DEFAULT_BODY_LIMIT;
 use body::{decoded, exchanged, fetched};
 use gate::Gate;
-use retry::{Attempt, server_wait};
+use retry::{Attempt, server_wait, unless_stopped};
 
 #[derive(Debug)]
 pub enum FetchError {
@@ -278,7 +278,7 @@ impl FhirClient {
 
     /// GET with the retry policy. Sleeps between attempts.
     pub fn get(&self, url: &str) -> std::result::Result<Fetched, FetchError> {
-        self.send(|| self.fhir_get(url), |r| fetched(r, self.body_limit))
+        self.read(|| self.fhir_get(url))
     }
 
     /// A FHIR GET: `no-cache`, so a search or count is not answered from a
@@ -291,15 +291,12 @@ impl FhirClient {
     /// DHIS2 marks analytics responses cacheable for up to two weeks, and a
     /// proxy could otherwise answer from before the last analytics run.
     pub fn get_json(&self, url: &str) -> std::result::Result<Fetched, FetchError> {
-        self.send(
-            || {
-                self.http
-                    .get(url)
-                    .header(ACCEPT, "application/json")
-                    .header(CACHE_CONTROL, "no-cache")
-            },
-            |r| fetched(r, self.body_limit),
-        )
+        self.read(|| {
+            self.http
+                .get(url)
+                .header(ACCEPT, "application/json")
+                .header(CACHE_CONTROL, "no-cache")
+        })
     }
 
     /// POST a FHIR JSON body with the same retry policy. The body is cloned
@@ -389,13 +386,27 @@ impl FhirClient {
                 self.http.request(method.clone(), url)
             }
         };
+        let limit = self.body_limit;
+        // Only a GET can be given up on a stop.
+        let reads = method == Method::GET;
+        let kind = if reads {
+            Attempt::Read
+        } else {
+            Attempt::Authorized
+        };
         // Every status is the caller's: only connection errors are retried.
         self.retrying_by(
-            Attempt::Authorized,
+            kind,
             request,
             |_| true,
             deadline,
-            |r| exchanged(r, self.body_limit),
+            |r| {
+                if reads {
+                    unless_stopped(move || exchanged(r, limit))?
+                } else {
+                    exchanged(r, limit)
+                }
+            },
         )
     }
 
