@@ -2,7 +2,7 @@
 // ABOUTME: omop.rs does the converting, with fhir-pipes and duckdb.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -22,6 +22,9 @@ use crate::ui::{
 };
 use crate::vocabulary;
 use crate::vocabulary_page::{self, VocabularyPage, about, athena_link};
+
+/// How long a step has to end by itself after Stop.
+const STOP_AT_ONCE: Duration = Duration::from_millis(300);
 
 const DUCKDB: &str = "https://duckdb.org/install";
 
@@ -52,6 +55,7 @@ struct Running {
     run: Run,
     work: Work,
     duckdb: PathBuf,
+    stopping: bool,
 }
 
 pub struct OmopPage {
@@ -258,6 +262,7 @@ impl OmopPage {
                     run,
                     work,
                     duckdb,
+                    stopping: false,
                 });
                 follow(events, cx, |this, event, cx| this.on_event(event, cx));
                 Message::Info("Converting…".into())
@@ -276,12 +281,18 @@ impl OmopPage {
             stage,
             work,
             duckdb,
+            stopping,
             ..
         }) = self.running.take()
         else {
             return;
         };
         let took = precise_duration(self.started.elapsed());
+        // A step can end well just as it is stopped; the next one must not run.
+        let outcome = match (outcome, stage) {
+            (Outcome::Succeeded, Stage::Build | Stage::Convert) if stopping => Outcome::Stopped,
+            (outcome, _) => outcome,
+        };
         self.message = match (outcome, stage) {
             (Outcome::Succeeded, Stage::Build) => {
                 // It lists the files it wrote, which are not the person's.
@@ -309,13 +320,28 @@ impl OmopPage {
         };
     }
 
+    /// Everything a step writes is in a temporary folder until the last one
+    /// has ended, so fhir-pipes need not finish the file it is writing: the
+    /// second signal makes it, and the duckdb it runs, exit at once.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(running) = &self.running {
-            running.run.stop();
-            self.progress.stop();
-            self.message = Message::Info("Stopping…".into());
-            cx.notify();
-        }
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        running.stopping = true;
+        running.run.stop();
+        self.progress.stop();
+        self.message = Message::Info("Stopping…".into());
+        let soon = cx.background_executor().timer(STOP_AT_ONCE);
+        cx.spawn(async move |this, cx| {
+            soon.await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(running) = this.running.as_ref().filter(|r| r.stopping) {
+                    running.run.stop();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// A folder's field, with a button that chooses it.
