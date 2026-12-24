@@ -35,6 +35,9 @@ ureq = { version = "3", features = ["platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 zstd = "0.14"
 flate2 = "1"
+# An implementation guide's package.tgz, which has its views in Binary resources.
+tar = { version = "0.4", default-features = false }
+base64 = "0.22"
 
 [features]
 # Lets a script click, type and take screenshots in a debug build's window

@@ -16,11 +16,13 @@ mod export_page;
 mod fields;
 mod files_form;
 mod grid;
+mod guides;
 mod jobs;
 mod jobs_page;
 mod menus;
 mod omop;
 mod omop_page;
+mod package;
 mod process;
 mod progress;
 mod queries;
@@ -56,6 +58,7 @@ mod vocabulary_page;
 mod warehouse_form;
 mod warehouses;
 mod warehouses_page;
+mod web;
 
 use std::time::Duration;
 
@@ -74,6 +77,8 @@ fn main() {
             gpui_kit::init(cx);
             style::install(style::Appearance::read(&settings::dir()), cx);
             menus::install(cx);
+            cx.background_spawn(async { guides::tidy(&settings::dir()) })
+                .detach();
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             // By the time this is polled the pages are gone and have told what
             // they run to stop. An app that ended now would leave its files.
