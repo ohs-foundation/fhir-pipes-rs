@@ -64,6 +64,8 @@ pub enum Command {
     /// Run, check and test SQL-on-FHIR ViewDefinitions directly: run, sql,
     /// validate, lint, test
     Views(crate::views::ViewsArgs),
+    /// Run a SQL query over a folder of view tables with DuckDB, and print the rows as JSON (offline; read-only)
+    Query(QueryArgs),
     /// Build SQL on FHIR Libraries (SQLView, SQLQuery) from .sql files
     Libraries(crate::library::LibrariesArgs),
     /// Turn a snapshot of FHIR resources into a dataset for another tool (offline)
@@ -641,6 +643,27 @@ pub struct SplitArgs {
     /// gone; a directory with other NDJSON files is refused
     #[arg(long)]
     pub out: PathBuf,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct QueryArgs {
+    /// The query: one SELECT (or WITH, FROM, SUMMARIZE, DESCRIBE) in
+    /// DuckDB's SQL. `-` reads it from stdin
+    pub sql: String,
+    /// The folder of tables: DIR/<table>.parquet, as `views run --output
+    /// parquet` writes them, or DIR/<table>/, as in a warehouse's parquet
+    /// folder. The query can read no other files
+    #[arg(long, value_name = "DIR")]
+    pub tables: PathBuf,
+    /// The most rows to return
+    #[arg(long, default_value_t = 1000)]
+    pub limit: u32,
+    /// Stop the query after this many seconds
+    #[arg(long, value_name = "SECS", default_value_t = 60)]
+    pub timeout: u64,
+    /// The duckdb program. One beside fhir-pipes is used before one on PATH
+    #[arg(long, value_name = "PROGRAM", default_value = "duckdb")]
+    pub duckdb: String,
 }
 
 #[derive(clap::Args, Debug, Clone)]

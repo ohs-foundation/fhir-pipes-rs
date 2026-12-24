@@ -83,6 +83,15 @@ All `views` subcommands work offline on files, except `run --db`.
 In Parquet, a value that does not fit its column's type is written as null
 and counted on stderr; the run does not fail.
 
+## query
+
+`fhir-pipes query --tables DIR [--limit 1000] [--timeout 60] [--duckdb PROGRAM] SQL`:
+run one SELECT with DuckDB over `DIR/<table>.parquet` or `DIR/<table>/`
+(a warehouse's `parquet` folder); `-` reads the SQL from stdin. Prints one JSON
+object: `columns` (`name`, `type`), `rows` (arrays), `row_count`, `truncated`,
+`elapsed_ms`. A query error exits 1 with `{"error": {type, message, offset,
+length, line, column}}`. Read-only, and limited to DIR. See docs/query.md.
+
 ## export
 
 `fhir-pipes export [AUTH] --server URL --type TYPE [--type TYPE …] --out DIR`
