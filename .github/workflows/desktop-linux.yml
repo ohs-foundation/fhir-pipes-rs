@@ -3,6 +3,7 @@ name: desktop-linux
 # often has no macOS machine for hours, and two pull requests that each pass
 # can break main together. The app's code has nothing of macOS's own, so this
 # compiles it and runs its tests on Linux, where there is always a machine.
+# desktop.yml lints: the C types of the two systems differ, and lints with them.
 on:
   push:
     branches: [main]
@@ -26,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/desktop
@@ -37,8 +38,6 @@ jobs:
           libfontconfig-dev libwayland-dev libx11-xcb-dev
           libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo fmt --check
-        working-directory: crates/desktop
-      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: crates/desktop
       - run: cargo test --locked
         working-directory: crates/desktop
