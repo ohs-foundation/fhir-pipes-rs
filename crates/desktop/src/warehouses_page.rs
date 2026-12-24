@@ -20,14 +20,19 @@ use crate::servers::Server;
 use crate::ui::{
     self, Col, Message, body, card, follow, header, list_head, list_row, muted, output_lines, page,
 };
+use crate::upload::{Preview, Upload};
 use crate::views::{Library, View};
 use crate::warehouse_form::{Done, WarehouseForm};
-use crate::warehouses::{Contents, Source, Warehouse, Warehouses};
+use crate::warehouses::{Contents, Source, Warehouse, Warehouses, Work};
 
 const COLS: [Col; 2] = [Col::new("Table", 0.7), Col::number("Rows", 0.3)];
 
-/// The refresh that is running, or the last one that did.
+/// The refresh or upload that is running, or the last one that did.
 struct Refresh {
+    work: Work,
+    /// Where it uploads to, and once a preview has ended, what it found.
+    upload: Option<Upload>,
+    preview: Option<Preview>,
     /// The warehouse's id.
     of: String,
     /// `None` while the Keychain is read, and once it has ended.
@@ -130,13 +135,15 @@ impl WarehousesPage {
             self.removing = Some(id.to_string());
         } else if let Ok(warehouses) = &mut self.warehouses {
             self.removing = None;
-            let keychain = warehouses
-                .get(id)
-                .filter(|w| w.schema.is_some())
-                .map(|w| w.keychain_url());
+            let keychain = warehouses.get(id).map_or([None, None], |w| {
+                [
+                    w.schema.is_some().then(|| w.keychain_url()),
+                    w.upload.is_some().then(|| w.upload_url()),
+                ]
+            });
             self.message = match warehouses.remove(id) {
                 Ok(()) => {
-                    if let Some(url) = keychain {
+                    for url in keychain.into_iter().flatten() {
                         forget_secret(url, cx);
                     }
                     Message::Info("Removed from the list. Its folder is still there.".into())
@@ -154,7 +161,7 @@ impl WarehousesPage {
         }
     }
 
-    fn start(&mut self, warehouse: Warehouse, full: bool, cx: &mut Context<Self>) {
+    fn start(&mut self, warehouse: Warehouse, work: Work, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
@@ -164,6 +171,9 @@ impl WarehousesPage {
         let prepared = self.prepare(&warehouse, server.as_ref());
         let ready = prepared.is_ok();
         self.refresh = Some(Refresh {
+            work,
+            upload: warehouse.upload.clone().filter(|_| warehouse.uploads(work)),
+            preview: None,
             of: warehouse.id.clone(),
             run: None,
             busy: ready,
@@ -172,7 +182,14 @@ impl WarehousesPage {
             progress: Progress::default(),
             lines: Vec::new(),
             message: match prepared {
-                Ok(()) => Message::Info("Refreshing…".into()),
+                Ok(()) => Message::Info(
+                    match work {
+                        Work::Refresh | Work::Full => "Refreshing…",
+                        Work::PreviewUpload => "Comparing with the bucket…",
+                        Work::Upload => "Uploading…",
+                    }
+                    .into(),
+                ),
                 Err(why) => Message::Problem(why.into()),
             },
         });
@@ -180,17 +197,34 @@ impl WarehousesPage {
         if !ready {
             return;
         }
+        // An upload alone does not reach the server or the database.
+        let refreshes = matches!(work, Work::Refresh | Work::Full);
         let secret = match &server {
-            Some(server) => saved_secret(server, cx),
-            None => Task::ready(Ok(None)),
+            Some(server) if refreshes => saved_secret(server, cx),
+            _ => Task::ready(Ok(None)),
         };
-        let database = connection_string(&warehouse, cx);
+        let database = match refreshes && warehouse.schema.is_some() {
+            true => own_secret(&warehouse.keychain_url(), "connection string", cx),
+            false => Task::ready(Ok(None)),
+        };
+        let bucket_key = match warehouse.uploads(work) {
+            true => own_secret(&warehouse.upload_url(), "secret access key", cx),
+            false => Task::ready(Ok(None)),
+        };
         cx.spawn(async move |this, cx| {
-            let secrets = async { Ok::<_, String>((secret.await?, database.await?)) }.await;
+            let secrets = async {
+                let secrets = (secret.await?, database.await?, bucket_key.await?);
+                Ok::<_, String>(secrets)
+            }
+            .await;
             let _ = this.update(cx, |this, cx| {
-                let started = secrets.and_then(|(secret, database)| {
+                let started = secrets.and_then(|(secret, database, bucket_key)| {
                     let server = server.as_ref().map(|s| (s, secret.as_deref()));
-                    process::start(&warehouse.call(server, database.as_deref(), full))
+                    let upload = match (&warehouse.upload, bucket_key) {
+                        (Some(upload), Some(key)) => upload.env(&key)?,
+                        _ => Vec::new(),
+                    };
+                    process::start(&warehouse.call(server, database.as_deref(), upload, work))
                 });
                 let Some(refresh) = &mut this.refresh else {
                     return;
@@ -240,7 +274,31 @@ impl WarehousesPage {
                 refresh.run = None;
                 let took = precise_duration(refresh.started.elapsed());
                 refresh.message = match outcome {
-                    Outcome::Succeeded => Message::Good(format!("Refreshed in {took}").into()),
+                    Outcome::Succeeded => match (refresh.work, &refresh.upload) {
+                        (Work::PreviewUpload, Some(upload)) => {
+                            let lines = refresh.lines.iter().map(|line| line.as_ref());
+                            let preview = Preview::of(lines);
+                            let message = would_change(&preview, upload);
+                            refresh.preview = Some(preview);
+                            message
+                        }
+                        (Work::Upload, Some(upload)) => {
+                            match mark_started(&mut self.warehouses, &refresh.of, upload) {
+                                Ok(()) => Message::Good(
+                                    format!(
+                                        "Uploaded in {took}. From now on each refresh ends with \
+                                         an upload."
+                                    )
+                                    .into(),
+                                ),
+                                Err(why) => Message::Problem(why.into()),
+                            }
+                        }
+                        (_, Some(_)) => {
+                            Message::Good(format!("Refreshed and uploaded in {took}").into())
+                        }
+                        (_, None) => Message::Good(format!("Refreshed in {took}").into()),
+                    },
                     Outcome::Stopped => Message::Stopped(format!("Stopped after {took}").into()),
                     Outcome::Failed(why) => {
                         let warehouse = self
@@ -251,6 +309,11 @@ impl WarehousesPage {
                         let why = warehouse
                             .and_then(|w| w.last_error(refresh.at))
                             .unwrap_or(why);
+                        // Its own message has only the exit code of rclone.
+                        let why = match why.contains("rclone") {
+                            true => format!("{why}. The output says more."),
+                            false => why,
+                        };
                         Message::Problem(format!("Failed after {took}: {why}").into())
                     }
                 };
@@ -300,7 +363,9 @@ impl WarehousesPage {
                 .small()
                 .label("Refresh")
                 .disabled(self.busy() || !usable)
-                .on_click(cx.listener(move |this, _, _, cx| this.start(again.clone(), false, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.start(again.clone(), Work::Refresh, cx)),
+                )
         };
         let from_server = matches!(warehouse.source, Source::Server(_));
         let about = div()
@@ -327,7 +392,7 @@ impl WarehousesPage {
                                 .label("Download all again")
                                 .disabled(self.busy() || !usable)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.start(full.clone(), true, cx)
+                                    this.start(full.clone(), Work::Full, cx)
                                 })),
                         )
                     })
@@ -385,6 +450,12 @@ impl WarehousesPage {
                         )
                     }),
             )
+            .children(
+                warehouse
+                    .upload
+                    .as_ref()
+                    .map(|upload| self.upload_row(warehouse, upload, contents.is_some(), cx)),
+            )
             .children(refresh.and_then(|r| r.message.line(cx)))
             .children(
                 refresh
@@ -404,6 +475,100 @@ impl WarehousesPage {
     }
 }
 
+impl WarehousesPage {
+    /// Where it is uploaded to. Until the first upload it has the steps to it:
+    /// a preview, and then the upload that the preview showed.
+    fn upload_row(
+        &self,
+        warehouse: &Warehouse,
+        upload: &Upload,
+        has_tables: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let target = upload.target();
+        let button = |what: &str, label: String, work: Work| {
+            let warehouse = warehouse.clone();
+            Button::new(SharedString::from(format!("{what}-{}", warehouse.id)))
+                .small()
+                .label(label)
+                .disabled(self.busy() || !has_tables)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.start(warehouse.clone(), work, cx)),
+                )
+        };
+        let refresh = self.refresh.as_ref().filter(|r| r.of == warehouse.id);
+        let previewed = refresh
+            .filter(|r| r.preview.is_some())
+            .filter(|r| r.upload.as_ref().is_some_and(|u| u.same_target(upload)));
+        let about = if upload.started {
+            format!("Each refresh ends with an upload to {target}.")
+        } else if has_tables {
+            format!(
+                "Not uploaded to {target} yet. Preview the first upload to see what it changes."
+            )
+        } else {
+            format!("Not uploaded to {target} yet. Refresh first, to make the tables.")
+        };
+        div()
+            .h_flex()
+            .gap_3()
+            .child(div().min_w_0().child(muted(about, cx)))
+            .when(!upload.started, |this| {
+                this.child(button(
+                    "preview-upload",
+                    "Preview upload".into(),
+                    Work::PreviewUpload,
+                ))
+                .children(previewed.map(|_| {
+                    button("upload", format!("Upload to {target}"), Work::Upload).primary()
+                }))
+            })
+    }
+}
+
+/// What a preview found, for a person.
+fn would_change(preview: &Preview, upload: &Upload) -> Message {
+    let files = |count: usize| match count {
+        1 => "1 file".to_string(),
+        many => format!("{} files", thousands(many as u64)),
+    };
+    let copied = format!(
+        "An upload would send {} to {}",
+        files(preview.copied),
+        upload.target()
+    );
+    let Some(first) = preview.deleted.first() else {
+        return Message::Info(format!("{copied} and delete none there.").into());
+    };
+    Message::Problem(
+        format!(
+            "{copied} and delete {} there that this warehouse does not have, such as {first}. \
+             The output lists them.",
+            files(preview.deleted.len())
+        )
+        .into(),
+    )
+}
+
+/// Saves that the first upload was made, unless the warehouse was changed.
+fn mark_started(
+    warehouses: &mut Result<Warehouses, String>,
+    id: &str,
+    done: &Upload,
+) -> Result<(), String> {
+    let Ok(warehouses) = warehouses else {
+        return Ok(());
+    };
+    let Some(mut warehouse) = warehouses.get(id).cloned() else {
+        return Ok(());
+    };
+    match &mut warehouse.upload {
+        Some(upload) if upload.same_target(done) => upload.started = true,
+        _ => return Ok(()),
+    }
+    warehouses.save(warehouse)
+}
+
 /// The tables and the rows of each.
 fn tables(contents: &Contents, cx: &App) -> Div {
     let rows = contents.rows.iter().map(|(name, rows)| {
@@ -421,20 +586,16 @@ fn tables(contents: &Contents, cx: &App) -> Div {
         .children(rows)
 }
 
-/// The warehouse's PostgreSQL connection string, or `None` when its tables
-/// are not loaded into a database.
-fn connection_string(warehouse: &Warehouse, cx: &App) -> Task<Result<Option<String>, String>> {
-    if warehouse.schema.is_none() {
-        return Task::ready(Ok(None));
-    }
-    let read = cx.read_credentials(&warehouse.keychain_url());
+/// A secret of the warehouse's own: `what` is what the form calls it.
+fn own_secret(url: &str, what: &'static str, cx: &App) -> Task<Result<Option<String>, String>> {
+    let read = cx.read_credentials(url);
     cx.spawn(async move |_| match read.await {
-        Ok(Some((_, url))) => String::from_utf8(url)
+        Ok(Some((_, secret))) => String::from_utf8(secret)
             .map(Some)
-            .map_err(|_| "The connection string in the Keychain is not text.".into()),
-        Ok(None) => Err("The Keychain has no connection string for this warehouse. \
-                         Edit the warehouse and enter it again."
-            .into()),
+            .map_err(|_| format!("The {what} in the Keychain is not text.")),
+        Ok(None) => Err(format!(
+            "The Keychain has no {what} for this warehouse. Edit the warehouse and enter it again."
+        )),
         Err(e) => Err(format!("Could not read the Keychain: {e}")),
     })
 }
@@ -498,6 +659,7 @@ mod tests {
             schema: None,
             not_loaded: vec![],
             only_changes: false,
+            upload: None,
         };
         cx.update(gpui_kit::init);
         let window = cx.add_window(|_, _| WarehousesPage::new(dir.path()));
@@ -506,14 +668,14 @@ mod tests {
                 let message = |page: &WarehousesPage| {
                     page.refresh.as_ref().unwrap().message.problem().to_string()
                 };
-                page.start(warehouse.clone(), false, cx);
+                page.start(warehouse.clone(), Work::Refresh, cx);
                 assert!(message(page).contains("server was removed"));
                 assert!(!page.busy());
                 let other = Warehouse {
                     views: vec!["Other".into()],
                     ..warehouse.clone()
                 };
-                page.start(other, false, cx);
+                page.start(other, Work::Refresh, cx);
                 assert!(message(page).contains("no view Other"));
                 assert!(!warehouse.folder.exists());
             })

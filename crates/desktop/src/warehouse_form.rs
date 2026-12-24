@@ -18,6 +18,7 @@ use crate::checks::{self, Checks, count_badge};
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
 use crate::ui::{Message, body, bulk_note, choose_path, header, labelled, muted, on_enter, page};
+use crate::upload_fields::UploadFields;
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
 
@@ -51,10 +52,19 @@ pub struct WarehouseForm {
     not_loaded: BTreeSet<String>,
     only_changes: bool,
     connection: Entity<InputState>,
+    to_bucket: bool,
+    upload: UploadFields,
     /// The Keychain is being written.
     busy: bool,
     message: Message,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What was typed for the Keychain; `None` keeps what is there.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Secrets {
+    connection: Option<String>,
+    upload: Option<String>,
 }
 
 impl EventEmitter<Done> for WarehouseForm {}
@@ -112,12 +122,10 @@ impl WarehouseForm {
             Some(w) => w.views.iter().cloned().collect(),
             None => FIRST_VIEWS.map(String::from).into(),
         };
-        let mut subscriptions = on_enter(
-            &[&name, &folder, &schema, &connection],
-            window,
-            cx,
-            Self::save_checked,
-        );
+        let upload = UploadFields::new(w.and_then(|w| w.upload.as_ref()), window, cx);
+        let mut inputs = vec![&name, &folder, &schema, &connection];
+        inputs.extend(upload.inputs());
+        let mut subscriptions = on_enter(&inputs, window, cx, Self::save_checked);
         subscriptions.push(
             cx.subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
                 cx.notify()
@@ -146,6 +154,8 @@ impl WarehouseForm {
             only_changes: w.is_some_and(|w| w.only_changes),
             schema,
             connection,
+            to_bucket: w.is_some_and(|w| w.upload.is_some()),
+            upload,
             busy: false,
             message: Message::None,
             saved,
@@ -167,10 +177,10 @@ impl WarehouseForm {
         self.servers.get(row)?.kind.bulk_export()
     }
 
-    /// The checked warehouse, and the connection string typed for it.
-    fn entered(&self, cx: &Context<Self>) -> Result<(Warehouse, Option<String>), String> {
+    /// The checked warehouse, and the secrets typed for it.
+    fn entered(&self, cx: &Context<Self>) -> Result<(Warehouse, Secrets), String> {
         let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
-        let warehouse = Warehouse {
+        let mut warehouse = Warehouse {
             id: self.id.clone(),
             name: text(&self.name),
             source: self
@@ -189,22 +199,35 @@ impl WarehouseForm {
             schema: self.to_database.then(|| text(&self.schema)),
             not_loaded: self.not_loaded.iter().cloned().collect(),
             only_changes: self.only_changes,
+            upload: self.to_bucket.then(|| self.upload.entered(cx)),
         }
         .checked()?;
-        if !self.to_database {
-            return Ok((warehouse, None));
-        }
-        let connection = text(&self.connection);
-        if connection.is_empty() {
-            if self.saved.as_ref().is_some_and(|w| w.schema.is_some()) {
-                return Ok((warehouse, None));
+        let saved = self.saved.as_ref();
+        let mut secrets = Secrets::default();
+        if self.to_database {
+            let connection = text(&self.connection);
+            if !connection.is_empty() {
+                if !is_postgres_url(&connection) {
+                    return Err("The connection string must start with postgres://.".into());
+                }
+                secrets.connection = Some(connection);
+            } else if saved.is_none_or(|w| w.schema.is_none()) {
+                return Err("Enter the database's connection string.".into());
             }
-            return Err("Enter the database's connection string.".into());
         }
-        if !is_postgres_url(&connection) {
-            return Err("The connection string must start with postgres://.".into());
+        if let Some(upload) = &mut warehouse.upload {
+            let before = saved.and_then(|w| w.upload.as_ref());
+            // Another target, or another folder of tables, gets a preview first.
+            upload.started = before.is_some_and(|b| b.started && b.same_target(upload))
+                && saved.is_some_and(|w| w.folder == warehouse.folder);
+            let secret = text(&self.upload.secret);
+            if !secret.is_empty() {
+                secrets.upload = Some(secret);
+            } else if before.is_none_or(|b| b.key_id != upload.key_id || b.place != upload.place) {
+                return Err("Enter the secret access key of the bucket.".into());
+            }
         }
-        Ok((warehouse, Some(connection)))
+        Ok((warehouse, secrets))
     }
 
     /// Saves it, after asking when one of its views has a mistake.
@@ -230,27 +253,35 @@ impl WarehouseForm {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let (warehouse, connection) = match self.entered(cx) {
+        let (warehouse, secrets) = match self.entered(cx) {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),
         };
-        let url = warehouse.keychain_url();
-        let had = self.saved.as_ref().is_some_and(|w| w.schema.is_some());
-        // The secret first: a warehouse in the list always has one.
-        let keychain = match &connection {
-            Some(connection) => {
-                Some(cx.write_credentials(&url, &warehouse.name, connection.as_bytes()))
-            }
-            None if had && warehouse.schema.is_none() => Some(cx.delete_credentials(&url)),
-            None => None,
+        let had = |has: fn(&Warehouse) -> bool| self.saved.as_ref().is_some_and(has);
+        let keep = |url: String, secret: Option<String>, unused: bool| match secret {
+            Some(secret) => Some(cx.write_credentials(&url, &warehouse.name, secret.as_bytes())),
+            None => unused.then(|| cx.delete_credentials(&url)),
         };
+        // The secrets first: a warehouse in the list always has them.
+        let keychain = [
+            keep(
+                warehouse.keychain_url(),
+                secrets.connection,
+                had(|w| w.schema.is_some()) && warehouse.schema.is_none(),
+            ),
+            keep(
+                warehouse.upload_url(),
+                secrets.upload,
+                had(|w| w.upload.is_some()) && warehouse.upload.is_none(),
+            ),
+        ];
         self.busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let kept = match keychain {
-                Some(task) => task.await.map_err(|e| e.to_string()),
-                None => Ok(()),
-            };
+            let mut kept = Ok(());
+            for task in keychain.into_iter().flatten() {
+                kept = kept.and(task.await.map_err(|e| e.to_string()));
+            }
             let _ = this.update(cx, |this, cx| {
                 match kept.and_then(|()| this.warehouses.save(warehouse)) {
                     Ok(()) => cx.emit(Done::Saved(this.warehouses.clone())),
@@ -473,7 +504,15 @@ impl Render for WarehouseForm {
                 cx,
                 |this, checked| this.to_database = checked,
             ))
-            .children(self.to_database.then(|| self.database_fields(cx)));
+            .children(self.to_database.then(|| self.database_fields(cx)))
+            .child(self.check(
+                "to-bucket",
+                "Also upload to an S3 or R2 bucket",
+                self.to_bucket,
+                cx,
+                |this, checked| this.to_bucket = checked,
+            ))
+            .children(self.to_bucket.then(|| self.upload.view(busy, cx)));
         let title = match &self.saved {
             Some(saved) => format!("Edit {}", saved.name),
             None => "Add warehouse".into(),
@@ -531,17 +570,17 @@ mod tests {
                 set(&form.name.clone(), "Clinic", cx);
                 assert!(form.entered(cx).unwrap_err().contains("folder"));
                 set(&form.folder.clone(), "/data/w", cx);
-                let (warehouse, connection) = form.entered(cx).unwrap();
+                let (warehouse, secrets) = form.entered(cx).unwrap();
                 assert_eq!(warehouse.source, Source::Server("s1".into()));
                 assert_eq!(warehouse.views, FIRST_VIEWS);
-                assert_eq!(connection, None);
+                assert_eq!(secrets, Secrets::default());
 
                 form.to_database = true;
                 assert!(form.entered(cx).unwrap_err().contains("connection string"));
                 set(&form.connection.clone(), "postgres://localhost/db", cx);
-                let (warehouse, connection) = form.entered(cx).unwrap();
+                let (warehouse, secrets) = form.entered(cx).unwrap();
                 assert_eq!(warehouse.schema.as_deref(), Some("public"));
-                assert!(connection.is_some());
+                assert!(secrets.connection.is_some());
             })
             .unwrap();
     }

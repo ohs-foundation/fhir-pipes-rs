@@ -13,6 +13,7 @@ use crate::progress;
 use crate::queries::table_name;
 use crate::servers::{Kind, Server, SignIn};
 use crate::settings;
+use crate::upload::{PushSection, Upload, What};
 use crate::views::View;
 
 const CONFIG: &str = "fhir-pipes.toml";
@@ -60,9 +61,37 @@ pub struct Warehouse {
     /// replacing the PostgreSQL tables.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_changes: bool,
+    /// The bucket it is uploaded to. The secret key is in the Keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<Upload>,
+}
+
+/// What `Warehouse::call` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// Gets what changed, and uploads the result once uploads have started.
+    Refresh,
+    /// As `Refresh`, but downloads every resource again.
+    Full,
+    /// Says what an upload would change in the bucket, and changes nothing.
+    PreviewUpload,
+    Upload,
 }
 
 impl Warehouse {
+    /// The address the secret key of its bucket has in the Keychain.
+    pub fn upload_url(&self) -> String {
+        format!("fhir-pipes-desktop://warehouse-upload-{}", self.id)
+    }
+
+    /// Whether `work` needs the secret key of its bucket.
+    pub fn uploads(&self, work: Work) -> bool {
+        self.upload.as_ref().is_some_and(|upload| match work {
+            Work::Refresh | Work::Full => upload.started,
+            Work::PreviewUpload | Work::Upload => true,
+        })
+    }
+
     /// The address its connection string has in the Keychain.
     pub fn keychain_url(&self) -> String {
         format!("fhir-pipes-desktop://warehouse-{}", self.id)
@@ -105,6 +134,23 @@ impl Warehouse {
         } else {
             self.not_loaded.clear();
             self.only_changes = false;
+        }
+        if let Some(upload) = self.upload.take() {
+            let upload = upload.checked()?;
+            match upload.what {
+                What::Locations if !self.locations => {
+                    return Err(
+                        "There are no Location files to upload. Choose the Locations \
+                                table, or upload something else."
+                            .into(),
+                    );
+                }
+                What::Tables if self.views.is_empty() => {
+                    return Err("Only the Location files are made. Choose to upload those.".into());
+                }
+                _ => {}
+            }
+            self.upload = Some(upload);
         }
         Ok(self)
     }
@@ -168,6 +214,7 @@ impl Warehouse {
             // It names no program, so the tables can be queried with any DuckDB.
             catalog: CatalogSection {},
             database: None,
+            push: self.upload.as_ref().map(Upload::section),
         };
         match &self.source {
             Source::Files(files) => config.source = Some(SourceSection { files }),
@@ -208,6 +255,11 @@ impl Warehouse {
                 mode: self.only_changes.then_some("upsert"),
             });
         }
+        if let Some(upload) = &self.upload {
+            // The first names the settings file, and is empty.
+            let names = upload.rclone_env("").into_iter().skip(1);
+            variables.extend(names.map(|(name, _)| name));
+        }
         let mut text = format!(
             "{MARKER}\n# To refresh from a terminal or on a server, copy this file and {DEFINITIONS}/, then run:\n\
              #   fhir-pipes refresh --config {CONFIG} --only {}\n",
@@ -221,29 +273,40 @@ impl Warehouse {
         Ok(text)
     }
 
-    /// The refresh, once `prepare` has written its files. `full` downloads
-    /// every resource again instead of what changed.
+    /// The command for `work`, once `prepare` has written its files.
+    /// `upload` has the variables rclone needs, when it uploads.
     pub fn call(
         &self,
         server: Option<(&Server, Option<&str>)>,
         database: Option<&str>,
-        full: bool,
+        upload: Vec<(&'static str, String)>,
+        work: Work,
     ) -> Call {
+        let steps = match work {
+            Work::Refresh | Work::Full => self.steps(),
+            Work::PreviewUpload | Work::Upload => "push",
+        };
         let mut args: Vec<OsString> = vec![
             "refresh".into(),
             "--config".into(),
             self.folder.join(CONFIG).into(),
             "--only".into(),
-            self.steps().into(),
+            steps.into(),
         ];
-        if full {
-            args.push("--full".into());
+        match work {
+            Work::Full => args.push("--full".into()),
+            Work::PreviewUpload => args.push("--dry-run".into()),
+            Work::Refresh | Work::Upload => {}
+        }
+        if steps != "push" && self.uploads(work) {
+            args.push("--push".into());
         }
         args.extend(progress::args());
         let mut env = server.map_or_else(Vec::new, |(server, secret)| server.env(secret));
         if let (Some(url), Some(_)) = (database, &self.schema) {
             env.push((DATABASE_ENV, url.to_string()));
         }
+        env.extend(upload);
         Call::new(args, env)
     }
 
@@ -321,6 +384,8 @@ struct Config<'a> {
     catalog: CatalogSection,
     #[serde(skip_serializing_if = "Option::is_none")]
     database: Option<DatabaseSection<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push: Option<PushSection<'a>>,
 }
 
 #[derive(Serialize)]
@@ -433,6 +498,18 @@ impl Warehouses {
             if let Some(other) = others().find(|w| w.folder == warehouse.folder) {
                 return Err(format!("{} already uses that folder.", other.name));
             }
+            // Each would delete what the other uploaded.
+            let to =
+                |w: &Warehouse, u: &Upload| w.upload.as_ref().is_some_and(|w| w.same_folder(u));
+            if let Some(upload) = &warehouse.upload
+                && let Some(other) = others().find(|w| to(w, upload))
+            {
+                return Err(format!(
+                    "{} is already uploaded to {}. Choose another folder in the bucket.",
+                    other.name,
+                    upload.target()
+                ));
+            }
             let id = warehouse.id.clone();
             settings::put(warehouses, warehouse, |saved| saved.id == id);
             Ok(())
@@ -479,6 +556,7 @@ mod tests {
             schema: Some("fhir".into()),
             not_loaded: vec![],
             only_changes: false,
+            upload: None,
         }
     }
 
@@ -577,7 +655,8 @@ mod tests {
         let call = w.call(
             Some((&server(), Some("s3cret"))),
             Some("postgres://db"),
-            true,
+            Vec::new(),
+            Work::Full,
         );
         let (_run, events) = call.start(&program).unwrap();
         let (lines, outcome) = collect(&events);
@@ -698,7 +777,7 @@ mod tests {
         };
         w.prepare(None, &views).unwrap();
         let (_run, events) = w
-            .call(None, None, false)
+            .call(None, None, Vec::new(), Work::Refresh)
             .start(Path::new(&program))
             .unwrap();
         let (lines, outcome) = collect(&events);
@@ -715,7 +794,7 @@ mod tests {
         gone.prepare(None, &views).unwrap();
         let started = Timestamp::now();
         let (_run, events) = gone
-            .call(None, None, false)
+            .call(None, None, Vec::new(), Work::Refresh)
             .start(Path::new(&program))
             .unwrap();
         let (lines, outcome) = collect(&events);
@@ -756,7 +835,7 @@ mod tests {
             ..warehouse(&dir.path().join("w"))
         };
         w.prepare(None, &views).unwrap();
-        let call = w.call(None, Some(&url), false);
+        let call = w.call(None, Some(&url), Vec::new(), Work::Refresh);
         let (_run, events) = call.start(Path::new(&program)).unwrap();
         let (lines, outcome) = collect(&events);
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
@@ -765,5 +844,143 @@ mod tests {
         assert!(loaded.contains("upsert"), "{loaded}");
         assert!(loaded.contains("encounters"), "{loaded}");
         assert!(!loaded.contains("patients"), "{loaded}");
+    }
+
+    /// Runs the real program, when `$FHIR_PIPES_BIN` names one, and rclone,
+    /// when it is installed, as the uploader and as an S3 server.
+    #[test]
+    fn an_upload_changes_only_what_its_preview_said() {
+        let (Some(program), Some(rclone)) = (
+            std::env::var_os("FHIR_PIPES_BIN"),
+            crate::omop::find_program("rclone"),
+        ) else {
+            eprintln!("skipped: it needs FHIR_PIPES_BIN and rclone");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.ndjson");
+        let resources = r#"{"resourceType":"Patient","id":"p1"}
+            {"resourceType":"Location","id":"l1","name":"Clinic","position":{"longitude":32.5,"latitude":0.3}}"#;
+        std::fs::write(&input, resources).unwrap();
+        // Files of others, which stay, and one of an earlier table.
+        let bucket = dir.path().join("s3/maps");
+        let kept = [
+            "index.html",
+            "clinic/catalog.json",
+            "clinic/parquet/locations/collection.json",
+            "clinic/parquet/locations/country=UGA/item.json",
+            "clinic/parquet/locations/items.parquet",
+            "clinic/parquet/locations/styles/default.json",
+        ];
+        let old = "clinic/parquet/old/part-0.parquet";
+        for file in kept.iter().chain([&old]) {
+            let path = bucket.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap().to_string();
+        drop(free);
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _server = Server(
+            std::process::Command::new(rclone)
+                .args([
+                    "serve",
+                    "s3",
+                    "--config",
+                    "",
+                    "--auth-key",
+                    "testkey,s3cret",
+                ])
+                .args(["--addr", &address])
+                .arg(dir.path().join("s3"))
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(&address).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        let library = Library::of(&dir.path().join("none"));
+        let views: Vec<&View> = library
+            .views
+            .iter()
+            .filter(|v| v.name == "Patients")
+            .collect();
+        let w = Warehouse {
+            source: Source::Files(vec![input]),
+            schema: None,
+            locations: true,
+            upload: Some(Upload {
+                service: crate::upload::Service::Other,
+                place: format!("http://{address}"),
+                bucket: "maps".into(),
+                path: "clinic".into(),
+                key_id: "testkey".into(),
+                ..Upload::default()
+            }),
+            ..warehouse(&dir.path().join("w"))
+        };
+        let run = |w: &Warehouse, work: Work, secret: &str| {
+            w.prepare(None, &views).unwrap();
+            let env = match w.uploads(work) {
+                true => w.upload.as_ref().unwrap().env(secret).unwrap(),
+                false => Vec::new(),
+            };
+            let call = w.call(None, None, env, work);
+            let (_run, events) = call.start(Path::new(&program)).unwrap();
+            collect(&events)
+        };
+        let has = |file: &str| bucket.join(file).is_file();
+        let patients =
+            "clinic/parquet/patients/partition_key=__HIVE_DEFAULT_PARTITION__/part-0.parquet";
+
+        // Nothing is uploaded before the first upload was asked for.
+        assert_eq!(run(&w, Work::Refresh, "s3cret").1, Outcome::Succeeded);
+        let (lines, outcome) = run(&w, Work::PreviewUpload, "s3cret");
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        let preview = crate::upload::Preview::of(lines.iter().map(|line| line.as_str()));
+        assert_eq!(preview.deleted, ["old/part-0.parquet"]);
+        assert!(preview.copied > 3, "{lines:#?}");
+        assert!(has(old) && !has(patients));
+
+        // Only the Location files, for a bucket that others can read.
+        let mut maps = w.clone();
+        let upload = maps.upload.as_mut().unwrap();
+        (upload.what, upload.path) = (What::Locations, "public".into());
+        let (lines, outcome) = run(&maps, Work::Upload, "s3cret");
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        let public: Vec<_> = std::fs::read_dir(bucket.join("public")).unwrap().collect();
+        assert_eq!(public.len(), 1);
+        let tables = std::fs::read_dir(bucket.join("public/parquet")).unwrap();
+        let mut tables: Vec<_> = tables.map(|t| t.unwrap().file_name()).collect();
+        tables.sort();
+        assert_eq!(tables, ["location_hierarchy", "locations"]);
+
+        // Once started, a refresh ends with an upload.
+        let mut started = w.clone();
+        started.upload.as_mut().unwrap().started = true;
+        let (lines, outcome) = run(&started, Work::Refresh, "s3cret");
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        assert!(has(patients) && has("clinic/manifest.json") && has("clinic/catalog.sql"));
+        assert!(!has(old));
+        for file in kept {
+            assert!(has(file), "{file} is gone");
+        }
+
+        let (lines, outcome) = run(&w, Work::PreviewUpload, "wrong");
+        assert!(matches!(outcome, Outcome::Failed(_)), "{lines:#?}");
+        let config = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
+        assert!(!config.contains("s3cret"), "{config}");
     }
 }
