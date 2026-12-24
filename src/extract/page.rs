@@ -11,6 +11,7 @@ use url::Url;
 use crate::error::{PipesError, Result};
 use crate::fhir::location::is_boundary_extension;
 use crate::http::FhirClient;
+use crate::progress::Progress;
 use crate::report::Report;
 
 pub const PAGE_SIZE: usize = 1000;
@@ -156,6 +157,8 @@ pub struct Search<'a> {
     /// Search parameters; `_count` and the server kind's are added.
     pub params: &'a [(&'a str, String)],
     pub boundary_extensions: &'a [String],
+    /// Told of each page's resources as they are written.
+    pub progress: Option<&'a Progress>,
 }
 
 impl<'a> Search<'a> {
@@ -168,6 +171,7 @@ impl<'a> Search<'a> {
             resource_type,
             params: &[],
             boundary_extensions: &[],
+            progress: None,
         }
     }
 }
@@ -208,6 +212,7 @@ pub fn page_search(
         resource_type,
         params,
         boundary_extensions,
+        progress,
     } = *search;
     let mut url = server_url(server, resource_type)?;
     {
@@ -251,9 +256,14 @@ pub fn page_search(
                 notes.len()
             )));
         }
-        let fetched = client
-            .get(&current)
-            .map_err(|e| PipesError::Environment(format!("fetching {current}: {e}")))?;
+        let fetched = match client.get(&current) {
+            Ok(fetched) => fetched,
+            Err(e) => {
+                // A stop cuts the retries short: say so, not the failure.
+                crate::stop::check()?;
+                return Err(PipesError::Environment(format!("fetching {current}: {e}")));
+            }
+        };
         pages += 1;
         if pages == 1 {
             started = fetched.date.clone();
@@ -314,6 +324,9 @@ pub fn page_search(
         }
         if pages == 1 && !after_first(&bundle) {
             return Ok(None);
+        }
+        if let Some(p) = progress {
+            p.add(last_page_len);
         }
         match next_link(&bundle) {
             Some(next) => {

@@ -18,6 +18,10 @@ Each file is written beside the target and renamed into place, so a file is neve
 | `--hapi-db` | off | Read a HAPI server's PostgreSQL database. |
 | `--server-kind` | `generic` | `generic`, `hapi`, `medplum` or `aidbox`. |
 
+A type that takes a while prints how many resources have arrived, at most every five seconds. A type that is split into windows (see [Parallel downloads](#parallel-downloads)) first prints its count.
+
+On Unix, SIGTERM or Ctrl-C stops a run once the requests in progress have ended. It removes its partial files, prints `stopped by signal` and exits 1. Types completed before the stop stay updated. A second signal exits at once and can leave partial files (`.<TYPE>…`) in `OUT`; they can hold patient data.
+
 ## Incremental downloads
 
 `OUT/.export-state.json` records the greatest `meta.lastUpdated` downloaded for each type. With `--incremental`, a type that has one is searched with `_lastUpdated=ge<that time>` and merged into its file by id. A `_lastUpdated` search cannot see deleted resources, so after the merge the server's count is compared with the file's, and a type whose counts differ is downloaded in full. `refresh` exports this way unless given `--full`. The saved time is the greatest `meta.lastUpdated`, capped at five minutes before the server's clock when the search began (when the response has a usable HTTP `Date`), so a resource updated during a run is fetched by the next one.

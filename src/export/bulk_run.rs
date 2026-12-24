@@ -13,6 +13,7 @@ use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::{PageNote, ServerKind};
 use crate::http::FhirClient;
+use crate::progress::Progress;
 use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, MergeStats, id_and_updated, merge_file};
@@ -490,18 +491,23 @@ fn download_job(
     );
     let timeout = Duration::from_secs(args.bulk_timeout);
     let failed = AtomicBool::new(false);
+    let progress: HashMap<&str, Progress> = files
+        .iter()
+        .map(|&(t, _)| (t, Progress::new(t, None)))
+        .collect();
     let indexes: Vec<usize> = (0..files.len()).collect();
     let results = crate::work::parallel(&indexes, args.concurrency, |&i| {
         if failed.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let (_, url) = files[i];
+        let (t, url) = files[i];
         let got = download_part(
             client,
             url,
             manifest.requires_access_token,
             timeout,
             &parts.0[i],
+            &progress[t],
         );
         if got.is_err() {
             failed.store(true, Ordering::Relaxed);
@@ -584,6 +590,7 @@ fn download_part(
     authorize: bool,
     timeout: Duration,
     part: &Path,
+    progress: &Progress,
 ) -> Result<(Vec<PageNote>, Report)> {
     let file = crate::fs::create_private(part).map_err(|e| PipesError::io(part, e))?;
     let mut out = std::io::BufWriter::new(file);
@@ -591,7 +598,9 @@ fn download_part(
     let mut report = Report::default();
     let mut n = 0usize;
     bulk::read_lines(client, url, authorize, timeout, |line| {
+        crate::stop::check()?;
         n += 1;
+        progress.add(1);
         let Some((id, last_updated)) = id_and_updated(line) else {
             report.add(
                 "bulk_line_skipped",

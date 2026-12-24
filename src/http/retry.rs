@@ -205,6 +205,10 @@ impl FhirClient {
         let sleep = |wait: Duration| std::thread::sleep(left().map_or(wait, |l| wait.min(l)));
         let mut last: Option<FetchError> = None;
         for attempt in 1..=self.retries {
+            // A run asked to stop does not wait out the retries.
+            if attempt > 1 && crate::stop::check().is_err() {
+                break;
+            }
             let pass = match kind {
                 Attempt::Token => None,
                 Attempt::Authorized | Attempt::AuthorizedAnywhere | Attempt::Anonymous => {

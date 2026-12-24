@@ -24,6 +24,7 @@ mod load;
 pub mod mapping;
 mod population;
 mod profile;
+mod progress;
 mod raster;
 pub mod redact;
 pub mod report;
