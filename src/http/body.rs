@@ -126,13 +126,15 @@ fn cap(body: String) -> String {
 
 /// Read at most ERROR_BODY_READ_LIMIT bytes of an error response, then cap
 /// to ERROR_BODY_CAP chars. Bounded so a server that streams gigabytes of
-/// "error" doesn't make us buffer it all just to report a status code.
+/// "error" doesn't make us buffer it all just to report a status code. Of an
+/// OperationOutcome, only what its issues say is kept.
 pub(super) fn read_error_body(resp: Response) -> String {
     let mut buf = Vec::new();
     let _ = decoded(resp)
         .take(ERROR_BODY_READ_LIMIT)
         .read_to_end(&mut buf);
-    cap(String::from_utf8_lossy(&buf).into_owned())
+    cap(crate::outcome::outcome_text(&buf)
+        .unwrap_or_else(|| String::from_utf8_lossy(&buf).into_owned()))
 }
 
 #[cfg(test)]
@@ -296,5 +298,20 @@ pub(super) mod tests {
             FetchError::Status { body, .. } => assert_eq!(body.chars().count(), 500),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_operation_outcome_is_an_error_in_its_own_words() {
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path("GET", "/o")).respond_with(
+                status_code(400).body(
+                    r#"{"resourceType":"OperationOutcome","issue":[{"severity":"error",
+                        "code":"processing","diagnostics":"no such type"}]}"#,
+                ),
+            ),
+        );
+        let err = client(1).get(&server.url_str("/o")).unwrap_err();
+        assert_eq!(err.to_string(), "HTTP 400: error processing: no such type");
     }
 }

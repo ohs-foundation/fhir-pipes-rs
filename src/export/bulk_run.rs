@@ -13,6 +13,7 @@ use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::{PageNote, ServerKind};
 use crate::http::FhirClient;
+use crate::outcome;
 use crate::progress::{self, Kind, Progress};
 use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
@@ -451,7 +452,7 @@ fn manifest_errors(
     timeout: Duration,
     report: &mut Report,
 ) -> Result<Option<String>> {
-    let mut errors: Vec<bulk::Issue> = Vec::new();
+    let mut errors: Vec<outcome::Issue> = Vec::new();
     for f in &manifest.error {
         bulk::read_lines(
             client,
@@ -460,11 +461,11 @@ fn manifest_errors(
             timeout,
             |line| {
                 let found = serde_json::from_str::<Value>(line)
-                    .map(|v| bulk::issues(&v))
+                    .map(|v| outcome::issues(&v))
                     .unwrap_or_default();
                 if found.is_empty() {
                     // Not an OperationOutcome, but in an error file all the same.
-                    errors.push(bulk::Issue {
+                    errors.push(outcome::Issue {
                         severity: "error".into(),
                         code: "unknown".into(),
                         // Masked before the cut, which could split a secret.
@@ -496,7 +497,7 @@ fn manifest_errors(
     Ok(Some(format!(
         "the bulk export reported {} error(s): {}{}",
         errors.len(),
-        bulk::join_issues(&errors[..errors.len().min(SHOWN)]),
+        outcome::join_issues(&errors[..errors.len().min(SHOWN)]),
         if errors.len() > SHOWN { "; …" } else { "" }
     )))
 }

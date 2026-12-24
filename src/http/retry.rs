@@ -239,8 +239,7 @@ impl FhirClient {
             match request.send() {
                 Err(e) => {
                     drop(pass);
-                    // Without the URL, which can carry a key.
-                    last = Some(FetchError::Transport(e.without_url().to_string()));
+                    last = Some(FetchError::no_answer(e));
                     if attempt < self.retries {
                         sleep(jittered(backoff_delay(attempt, None)));
                     }
@@ -537,6 +536,9 @@ mod tests {
     fn connection_refused_is_a_transport_error() {
         let err = client(1).get("http://127.0.0.1:9/nothing").unwrap_err();
         assert!(matches!(err, FetchError::Transport(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(text.starts_with("could not connect: "), "{text}");
+        assert!(text.to_lowercase().contains("refused"), "{text}");
     }
 
     #[test]
