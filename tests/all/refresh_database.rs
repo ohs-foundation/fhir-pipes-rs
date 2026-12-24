@@ -1,7 +1,7 @@
 //! End-to-end runs of `fhir-pipes refresh`: the database step, which loads the
 //! view tables into PostgreSQL.
 
-mod common;
+use crate::common;
 
 use predicates::str::contains as has;
 

@@ -113,7 +113,7 @@ The FHIR base is `<aidbox>/fhir`. Use `--server-kind aidbox`.
 
 ## Tests against real servers
 
-`cargo test --test export_servers` runs the fakes, and a real server when
+`cargo test --test all export_servers::` runs the fakes, and a real server when
 `FHIR_PIPES_TEST_MEDPLUM_URL` (with `..._CLIENT_ID`, `..._CLIENT_SECRET`) or
 `FHIR_PIPES_TEST_AIDBOX_URL` (with `..._USERNAME`, `..._PASSWORD`,
 optionally `..._BULK=1`) is set. `FHIR_PIPES_TEST_MEDPLUM_TYPES` and `FHIR_PIPES_TEST_AIDBOX_TYPES`

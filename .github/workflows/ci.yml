@@ -72,7 +72,7 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
-      # A PostgreSQL with TLS for the database step's tests (tests/refresh_database.rs,
+      # A PostgreSQL with TLS for the database step's tests (tests/all/refresh_database.rs,
       # module database), which run only with this URL: every load goes over
       # an encrypted connection (sslmode=require), with the image's
       # self-signed certificate. The SQL-on-FHIR conformance suite for
@@ -84,7 +84,7 @@ jobs:
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
           for _ in $(seq 30); do docker exec pg pg_isready -U postgres && break; sleep 1; done
       # The duckdb CLI, pinned, for the tests that run SQL in DuckDB (such as
-      # tests/location_hierarchy.rs); they are skipped where it is not
+      # tests/all/location_hierarchy.rs); they are skipped where it is not
       # installed. The test steps set DUCKDB_AGENT_MODE=0 so duckdb runs as a
       # plain CLI.
       - if: matrix.os == 'ubuntu-latest'

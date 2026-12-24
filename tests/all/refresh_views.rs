@@ -1,7 +1,7 @@
 //! End-to-end runs of `fhir-pipes refresh`: the views step's tables,
 //! partitions and lookups, and values that do not fit their column.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

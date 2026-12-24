@@ -3,7 +3,7 @@
 //! Each test reads its resources from files (`--input`) and is skipped
 //! without duckdb.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

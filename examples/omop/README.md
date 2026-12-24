@@ -184,5 +184,5 @@ CDM tables from the Parquet files if you need them apart.
 
 ## Test
 
-`cargo test --test omop_example` runs the package over `tests/sample/`. Its
+`cargo test --test all omop_example::` runs the package over `tests/sample/`. Its
 vocabulary has invented names, codes and ids only.

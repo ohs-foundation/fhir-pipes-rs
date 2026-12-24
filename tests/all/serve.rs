@@ -2,7 +2,7 @@
 //! runs and their attempts, notify, the schedule, restart and shutdown.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
