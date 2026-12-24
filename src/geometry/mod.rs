@@ -143,6 +143,13 @@ pub fn summarize(loc: &Location, report: &mut Report) -> Option<GeometrySummary>
     Some(GeometrySummary { kind, bbox })
 }
 
+/// The Location's geometry when it is a polygon, without the representative
+/// point `build` picks: what a point-in-parent check needs.
+pub fn polygon(loc: &Location) -> Option<Geometry<f64>> {
+    let (geom, kind, _) = classify(loc, &mut Report::default())?;
+    (kind == GeomKind::Polygon).then_some(geom)
+}
+
 /// Pass two: classify and pick the representative point. Trusts pass one to
 /// have already validated the boundary; does not check validity or the
 /// position again.

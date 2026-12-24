@@ -1,17 +1,20 @@
-//! Pass one: stream the snapshot, keep an IndexRecord per Location, resolve
+//! Pass one: stream the snapshot, parse it on every core, keep an IndexRecord per Location, resolve
 //! the hierarchy, choose country and tier, and produce the output order
 //! (retained records sorted by partition then Hilbert key).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::fhir::ndjson::NdjsonReader;
+use crate::fhir::chunks::{CHUNK_BYTES, CHUNK_LINES};
+use crate::fhir::ndjson::{Line, NdjsonReader};
 use crate::fhir::{Boundary, Location};
 use crate::geometry::{self, GeometrySummary};
 use crate::index::IndexRecord;
 use crate::index::hierarchy::{Hierarchy, resolve_hierarchy};
 use crate::index::hilbert::hilbert_key;
+use crate::profile::Profile;
 use crate::report::Report;
+use crate::work;
 
 pub const UNKNOWN_COUNTRY: &str = "unknown";
 
@@ -48,26 +51,30 @@ const NO_GEOMETRY_KINDS: [&str; 5] = [
 ];
 pub const WRITTEN_WITHOUT_GEOMETRY: &str = "written without geometry (--keep-without-geometry)";
 
-/// `keep_without_geometry`: retain a Location that has a resolved place in
-/// the hierarchy but no point and no usable boundary, instead of dropping
-/// it. Such rows sort after every row with geometry, by country then id.
-pub fn build_index(
-    ndjson: &Path,
-    profile: &crate::profile::Profile,
-    country_override: Option<&str>,
-    keep_without_geometry: bool,
-) -> crate::error::Result<Index> {
-    let mut report = Report::default();
-    let code_column = profile.location.admin_code_column.as_deref();
-    let mut records: Vec<IndexRecord> = Vec::new();
-    let mut read = 0usize;
+/// Lines parsed as one piece of work.
+const PARSE_LINES: usize = 256;
 
-    for line in NdjsonReader::open(ndjson)? {
-        // Only I/O and encoding errors abort the run here; a line that
-        // fails to parse as JSON, or as a Location, is reported below and
-        // skipped so one bad line does not sink the whole snapshot.
+/// The next lines of the file, up to the limits of one chunk; empty at its
+/// end. Only I/O and encoding errors abort the run here.
+fn next_batch(reader: &mut NdjsonReader) -> crate::error::Result<Vec<Line>> {
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    while lines.len() < CHUNK_LINES && bytes < CHUNK_BYTES {
+        let Some(line) = reader.next() else { break };
         let line = line?;
-        read += 1;
+        bytes += line.len;
+        lines.push(line);
+    }
+    Ok(lines)
+}
+
+/// The records of some lines, in order, and what was wrong with them. A line
+/// that fails to parse as JSON, or as a Location, is reported and skipped so
+/// one bad line does not sink the whole snapshot.
+fn index_lines(lines: &[Line], profile: &Profile) -> (Vec<IndexRecord>, Report) {
+    let mut report = Report::default();
+    let mut records = Vec::with_capacity(lines.len());
+    for line in lines {
         let value: serde_json::Value = match serde_json::from_str(&line.text) {
             Ok(v) => v,
             Err(err) => {
@@ -107,6 +114,40 @@ pub fn build_index(
             geometry,
             ..Default::default()
         });
+    }
+    (records, report)
+}
+
+/// `keep_without_geometry`: retain a Location that has a resolved place in
+/// the hierarchy but no point and no usable boundary, instead of dropping
+/// it. Such rows sort after every row with geometry, by country then id.
+pub fn build_index(
+    ndjson: &Path,
+    profile: &Profile,
+    country_override: Option<&str>,
+    keep_without_geometry: bool,
+) -> crate::error::Result<Index> {
+    let mut report = Report::default();
+    let code_column = profile.location.admin_code_column.as_deref();
+    let mut records: Vec<IndexRecord> = Vec::new();
+    let mut read = 0usize;
+
+    // A batch of lines at a time: read here, parsed on every core, and put
+    // together in file order, so records and report come out as one thread
+    // would make them.
+    let threads = work::default_threads();
+    let mut reader = NdjsonReader::open(ndjson)?;
+    loop {
+        let lines = next_batch(&mut reader)?;
+        if lines.is_empty() {
+            break;
+        }
+        read += lines.len();
+        let parts: Vec<&[Line]> = lines.chunks(PARSE_LINES).collect();
+        for (part, issues) in work::parallel(&parts, threads, |part| index_lines(part, profile)) {
+            records.extend(part);
+            report.append(issues);
+        }
     }
 
     // Kept for the whole run, through pass two: drop the growth slack.
@@ -238,6 +279,7 @@ pub fn build_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::path::Path;
 
     fn fixture() -> std::path::PathBuf {
@@ -323,6 +365,45 @@ mod tests {
                 .iter()
                 .all(|&i| index.records[i as usize].len > 0)
         );
+    }
+
+    #[test]
+    fn records_and_issues_keep_file_order_over_many_batches() {
+        // More lines than one batch, each piece of work with bad lines.
+        let n = CHUNK_LINES + 3 * PARSE_LINES + 7;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        for i in 0..n {
+            if i % 100 == 50 {
+                writeln!(f, "{{oops").unwrap();
+            } else {
+                writeln!(
+                    f,
+                    r#"{{"resourceType":"Location","id":"l{i}","position":{{"longitude":3.5,"latitude":6.5}}}}"#
+                )
+                .unwrap();
+            }
+        }
+        f.flush().unwrap();
+        let index = build_index(f.path(), &crate::profile::icr_example(), None, false).unwrap();
+        assert_eq!(index.read, n);
+        let ids: Vec<&str> = index.records.iter().map(|r| r.id.as_str()).collect();
+        let want: Vec<String> = (0..n)
+            .filter(|i| i % 100 != 50)
+            .map(|i| format!("l{i}"))
+            .collect();
+        assert_eq!(ids, want);
+        let bad: Vec<String> = (50..n)
+            .step_by(100)
+            .map(|i| format!("line {}", i + 1))
+            .collect();
+        let reported: Vec<&str> = index
+            .report
+            .issues
+            .iter()
+            .filter(|i| i.kind == "malformed_field")
+            .map(|i| i.location_id.as_str())
+            .collect();
+        assert_eq!(reported, bad);
     }
 
     #[test]
