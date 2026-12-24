@@ -19,6 +19,8 @@ mod type_picker;
 mod ui;
 mod views;
 mod views_page;
+mod warehouse_form;
+mod warehouses;
 mod warehouses_page;
 
 use gpui_kit::{

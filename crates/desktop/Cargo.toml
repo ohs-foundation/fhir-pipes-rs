@@ -16,6 +16,7 @@ serde_json = "1"
 jiff = { version = "1", features = ["serde"] }
 csv = "1"
 tempfile = "3"
+toml = "1"
 
 [features]
 # Lets a script click, type and take screenshots in a debug build's window
