@@ -84,9 +84,17 @@ struct Window {
 }
 
 impl Window {
-    /// The search's own parameters, and the window's.
+    /// The search's own parameters, and the window's. The windows split what
+    /// the search finds, so an end of this one is inside the search's own
+    /// dates and replaces that end of them: HAPI refuses two lower or two
+    /// upper bounds.
     fn params<'a>(&self, own: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
         let mut params = own.to_vec();
+        params.retain(|(name, value)| {
+            let replaced = (value.starts_with("ge") && self.from.is_some())
+                || (value.starts_with("lt") && self.to.is_some());
+            *name != "_lastUpdated" || !replaced
+        });
         if let Some(from) = self.from {
             params.push(("_lastUpdated", format!("ge{}", instant(from))));
         }
@@ -822,6 +830,36 @@ mod tests {
         assert_eq!(
             w[3].params(&[]),
             [("_lastUpdated", "ge2026-01-01T00:00:03Z".into())]
+        );
+        // The search's own dates stay only at the open ends.
+        let own = [
+            ("subject", "Patient/lt".to_string()),
+            ("_lastUpdated", "ge2025-01-01T00:00:00Z".into()),
+            ("_lastUpdated", "lt2027-01-01T00:00:00Z".into()),
+        ];
+        assert_eq!(
+            w[0].params(&own),
+            [
+                own[0].clone(),
+                own[1].clone(),
+                ("_lastUpdated", "lt2026-01-01T00:00:01Z".into())
+            ]
+        );
+        assert_eq!(
+            w[1].params(&own),
+            [
+                own[0].clone(),
+                ("_lastUpdated", "ge2026-01-01T00:00:01Z".into()),
+                ("_lastUpdated", "lt2026-01-01T00:00:02Z".into())
+            ]
+        );
+        assert_eq!(
+            w[3].params(&own),
+            [
+                own[0].clone(),
+                own[2].clone(),
+                ("_lastUpdated", "ge2026-01-01T00:00:03Z".into())
+            ]
         );
         // A range too short for every window gives fewer, never empty ones.
         assert_eq!(split(T0, T0 + 2, 8).len(), 2);
