@@ -351,21 +351,22 @@ pub fn saved_secret(server: &Server, cx: &App) -> Task<Result<Option<String>, St
         return Task::ready(Ok(None));
     }
     let read = cx.read_credentials(&server.keychain_url());
-    cx.spawn(async move |_| secret_of(read.await))
+    cx.spawn(async move |_| secret_of(read.await, "server"))
 }
 
-/// The secret a Keychain read found.
-fn secret_of(
+/// The secret a Keychain read found for a saved server or source, which
+/// `owner` names.
+pub fn secret_of(
     read: Result<Option<(String, Vec<u8>)>, impl std::fmt::Display>,
+    owner: &str,
 ) -> Result<Option<String>, String> {
     match read {
         Ok(Some((_, secret))) => String::from_utf8(secret)
             .map(Some)
             .map_err(|_| "The secret in the Keychain is not text.".into()),
-        Ok(None) => Err(
-            "The Keychain has no secret for this server. Edit the server and enter it again."
-                .into(),
-        ),
+        Ok(None) => Err(format!(
+            "The Keychain has no secret for this {owner}. Edit the {owner} and enter it again."
+        )),
         Err(e) => Err(format!("Could not read the Keychain: {e}")),
     }
 }
@@ -379,7 +380,7 @@ fn account_name(server: &Server) -> &str {
     }
 }
 
-fn position<T: PartialEq>(all: &[T], one: T) -> usize {
+pub fn position<T: PartialEq>(all: &[T], one: T) -> usize {
     all.iter().position(|x| *x == one).unwrap_or(0)
 }
 
