@@ -30,6 +30,7 @@ gives them out from its own site, free of charge. Each user downloads their own.
    | RxNorm | `RxNorm`, `RxNorm Extension` | `http://www.nlm.nih.gov/research/umls/rxnorm` |
    | CVX vaccines | `CVX` | `http://hl7.org/fhir/sid/cvx` |
    | ICD-10-CM (United States) | `ICD10CM` | `http://hl7.org/fhir/sid/icd-10-cm` |
+   | CPT (United States) | `CPT4` | `http://www.ama-assn.org/go/cpt` |
    | Units | `UCUM` | `http://unitsofmeasure.org` |
 
    Always take `SNOMED`, `LOINC`, `RxNorm` and `RxNorm Extension`, even if

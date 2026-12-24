@@ -1,7 +1,7 @@
 // ABOUTME: The folder the app keeps its own files in, and how those JSON files are read and written.
 // ABOUTME: They are private to their owner and replaced whole, so a crash leaves the earlier one.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -97,17 +97,32 @@ pub fn update<T: Serialize + DeserializeOwned + Default>(
 /// They can change again when what it gives is dropped.
 fn lock(dir: &Path) -> std::io::Result<File> {
     make_private_dir(dir)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(dir.join(".lock"))?;
+    let file = lock_file(&dir.join(".lock"))?;
     match file.lock() {
         // Some network disks have no locks.
         Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
         _ => Ok(file),
     }
+}
+
+/// Locks the file at `path` until what it gives is dropped. `None` when
+/// another copy of the app has locked it.
+pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
+    let file = lock_file(path)?;
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
+        _ => Ok(Some(file)),
+    }
+}
+
+fn lock_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
 }
 
 /// Puts `entry` in place of the one that is the `same`, or after the others.

@@ -2,13 +2,14 @@
 //! jittered exponential backoff, a Retry-After (or a 429's `RateLimit`
 //! reset) replacing the computed delay; any other status is final.
 
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::blocking::{RequestBuilder, Response};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
-use super::body::read_error_body;
-use super::{FetchError, FhirClient};
+use super::body::{fetched, read_error_body};
+use super::{FetchError, Fetched, FhirClient};
 
 const RETRY_BASE: f64 = 0.5;
 
@@ -26,14 +27,27 @@ pub(super) enum Attempt {
     /// it is then, renewing a token that is due, when the request goes to
     /// the server's origin.
     Authorized,
+    /// `Authorized`, for a GET that changes nothing: it is given up when the
+    /// run is asked to stop, answered or not.
+    Read,
     /// `Authorized`, to any origin: a Bulk Data output file whose manifest
     /// says it needs the token, which the spec lets live on another host.
     AuthorizedAnywhere,
     /// Waits for a place; no credentials (a signed storage URL).
     Anonymous,
     /// Neither: a token request. It runs while a request holds a place and
-    /// the token lock, so it must not wait for another place.
-    Token,
+    /// the token lock, so it must not wait for another place. With `stops`,
+    /// given up as `Read` is.
+    Token { stops: bool },
+}
+
+impl Attempt {
+    /// Whether a stop ends the wait for an answer. Not when the server may
+    /// have acted on the request: an export it started, whose address the
+    /// answer has, or one being cancelled because of the stop.
+    pub(super) fn stops(self) -> bool {
+        matches!(self, Attempt::Read | Attempt::Token { stops: true })
+    }
 }
 
 /// The wait before retry `attempt + 1`: the server's Retry-After, or 0.5 s
@@ -165,7 +179,63 @@ fn jittered(delay: Duration) -> Duration {
     Duration::from_secs_f64(delay.as_secs_f64() * factor)
 }
 
+/// How often a wait looks whether the run was asked to stop.
+pub(super) const STOP_LOOK: Duration = Duration::from_millis(100);
+
+/// Sleeps for `wait`, or until the run is asked to stop.
+fn sleep_until_stop(wait: Duration) {
+    let end = Instant::now() + wait;
+    while crate::stop::check().is_ok() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(STOP_LOOK));
+    }
+}
+
+/// What `work` gives, or an error as soon as the run is asked to stop: a
+/// server that does not answer would otherwise hold the stop back until the
+/// request's timeout. `work` is left to end on its own thread, so it must be
+/// something that can be given up, such as reading from a server.
+pub(super) fn unless_stopped<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, FetchError> {
+    let (give, take) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::spawn(move || {
+        // Fails only when it was given up.
+        let _ = give.send(work());
+    });
+    loop {
+        match take.recv_timeout(STOP_LOOK) {
+            Ok(done) => return Ok(done),
+            Err(RecvTimeoutError::Timeout) => {
+                if crate::stop::check().is_err() {
+                    return Err(FetchError::Transport("the run was asked to stop".into()));
+                }
+            }
+            // It panicked, and so does this thread.
+            Err(RecvTimeoutError::Disconnected) => match thread.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the thread ended without giving what it made"),
+            },
+        }
+    }
+}
+
 impl FhirClient {
+    /// A GET that only reads, and its whole body. A stop ends the wait for
+    /// either.
+    pub(super) fn read(
+        &self,
+        request: impl Fn() -> RequestBuilder,
+    ) -> std::result::Result<Fetched, FetchError> {
+        let limit = self.body_limit;
+        self.retrying(Attempt::Read, request, |r| {
+            unless_stopped(move || fetched(r, limit))?
+        })
+    }
+
     /// The retry loop with the Authorization header added to every attempt.
     pub(super) fn send<T>(
         &self,
@@ -202,7 +272,7 @@ impl FhirClient {
         success: impl FnOnce(Response) -> std::result::Result<T, FetchError>,
     ) -> std::result::Result<T, FetchError> {
         let left = || deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        let sleep = |wait: Duration| std::thread::sleep(left().map_or(wait, |l| wait.min(l)));
+        let sleep = |wait: Duration| sleep_until_stop(left().map_or(wait, |l| wait.min(l)));
         let mut last: Option<FetchError> = None;
         for attempt in 1..=self.retries {
             // A run asked to stop does not wait out the retries.
@@ -210,21 +280,19 @@ impl FhirClient {
                 break;
             }
             let pass = match kind {
-                Attempt::Token => None,
-                Attempt::Authorized | Attempt::AuthorizedAnywhere | Attempt::Anonymous => {
-                    match self.enter_by(deadline) {
-                        Ok(pass) => pass,
-                        Err(()) => break,
-                    }
-                }
+                Attempt::Token { .. } => None,
+                _ => match self.enter_by(deadline, kind.stops()) {
+                    Ok(pass) => pass,
+                    Err(()) => break,
+                },
             };
             let mut request = request();
             // Chosen once admitted, for every attempt: the wait for a place
             // and the sleeps between attempts can outlast a token, and the
             // token is renewed here when it is due.
             let anywhere = kind == Attempt::AuthorizedAnywhere;
-            if (kind == Attempt::Authorized || anywhere)
-                && let Some(v) = self.authorization()?
+            if (matches!(kind, Attempt::Authorized | Attempt::Read) || anywhere)
+                && let Some(v) = self.authorization(kind.stops())?
             {
                 request = self.authorize(request, &v, anywhere)?;
             }
@@ -236,7 +304,12 @@ impl FhirClient {
                 }
                 request = request.timeout(self.timeout.min(left));
             }
-            match request.send() {
+            let sent = if kind.stops() {
+                unless_stopped(move || request.send())?
+            } else {
+                request.send()
+            };
+            match sent {
                 Err(e) => {
                     drop(pass);
                     last = Some(FetchError::no_answer(e));

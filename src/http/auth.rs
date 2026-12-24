@@ -249,8 +249,12 @@ impl FhirClient {
 
     /// A renewing authorizer, with its first token fetched now.
     fn renewing(&self, grant: Grant) -> Result<Authorizer> {
-        let first = self.request_token(&grant).map_err(|e| {
-            PipesError::Environment(format!("cannot get a token from {}: {e}", grant.url()))
+        let first = self.request_token(&grant, true).or_else(|e| {
+            crate::stop::check()?;
+            Err(PipesError::Environment(format!(
+                "cannot get a token from {}: {e}",
+                grant.url()
+            )))
         })?;
         Ok(Authorizer::Renewing(TokenSource {
             grant,
@@ -260,15 +264,18 @@ impl FhirClient {
 
     /// One token request, with the retry policy. Returns the Authorization
     /// header and when to replace it, counted from before the request so the
-    /// margin also covers the round trip.
+    /// margin also covers the round trip. With `stops`, given up when the run
+    /// is asked to stop.
     fn request_token(
         &self,
         grant: &Grant,
+        stops: bool,
     ) -> std::result::Result<(HeaderValue, Instant), FetchError> {
         let started = Instant::now();
+        let kind = Attempt::Token { stops };
         let post = |url: &str, form: String, authorization: Option<&HeaderValue>| {
             self.retrying(
-                Attempt::Token,
+                kind,
                 || {
                     let request = self
                         .http
@@ -307,7 +314,7 @@ impl FhirClient {
                 None,
             )?,
             Grant::Metadata { url } => self.retrying(
-                Attempt::Token,
+                kind,
                 || {
                     self.http
                         .get(url)
@@ -336,14 +343,17 @@ impl FhirClient {
 
     /// The Authorization header for the next request, renewing a
     /// client-credentials token that is due.
-    pub(super) fn authorization(&self) -> std::result::Result<Option<HeaderValue>, FetchError> {
+    pub(super) fn authorization(
+        &self,
+        stops: bool,
+    ) -> std::result::Result<Option<HeaderValue>, FetchError> {
         match &self.auth {
             Authorizer::None => Ok(None),
             Authorizer::Fixed(v) => Ok(Some(v.clone())),
             Authorizer::Renewing(src) => {
                 let mut current = src.current.lock().unwrap_or_else(PoisonError::into_inner);
                 if Instant::now() >= current.1 {
-                    *current = self.request_token(&src.grant).map_err(|e| {
+                    *current = self.request_token(&src.grant, stops).map_err(|e| {
                         FetchError::Transport(format!(
                             "renewing the token at {}: {e}",
                             src.grant.url()

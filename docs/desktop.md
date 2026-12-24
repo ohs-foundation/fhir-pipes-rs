@@ -64,11 +64,21 @@ A warehouse is a folder of Parquet tables that is kept up to date from a server 
 
 The OMOP page converts an export to [OMOP CDM v5.4](https://ohdsi.github.io/CommonDataModel/cdm54.html) tables. It shows the rows of each table, the codes that have no OMOP concept, and what was left out.
 
-You need your own copy of the OHDSI vocabularies. Register at [athena.ohdsi.org](https://athena.ohdsi.org), download them, unzip the download and choose its folder. They are not part of the app, because parts of them are licensed.
+A conversion needs a vocabulary: the standard concepts that codes are converted to. It is not part of the app, because parts of it are licensed. Click **Load a vocabulary…** on the OMOP page.
+
+1. Open [athena.ohdsi.org](https://athena.ohdsi.org), the usual source, and sign in with an account of your own. It is free of charge.
+2. Choose Download. Take SNOMED, LOINC, RxNorm and RxNorm Extension, and the others your data uses, such as ICD10, or CVX for vaccines. Leave out CPT4 unless your data has its codes: it needs an extra step, which the app explains.
+3. When Athena's email says that the zip is ready, download it. In the app, choose the zip and click **Load**. The zip is not needed afterwards.
+
+Any other zip or folder in the OMOP format works too, such as one your organisation shares. It must have `CONCEPT.csv`, `CONCEPT_RELATIONSHIP.csv` and `VOCABULARY.csv`, separated by tabs.
+
+![The Vocabulary page, with the vocabularies that are loaded, and CVX, which is not](images/desktop-vocabulary.png)
+
+The page lists what was loaded. Codes of a vocabulary that is not loaded are kept, but get no concept.
 
 ## Where things are kept
 
-Settings, saved queries, your own views and the sample data are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
+Settings, saved queries, your own views, the sample data and the OMOP vocabulary are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
 
 [crates/desktop](../crates/desktop/README.md) has the details of each page.
 

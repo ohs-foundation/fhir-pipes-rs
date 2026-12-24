@@ -6,6 +6,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::FhirClient;
+use super::retry::STOP_LOOK;
 
 /// A limit on the requests in flight from all the threads sharing a client
 /// (`export --concurrency`), and a pause they all wait out after a response
@@ -43,8 +44,9 @@ impl Gate {
     }
 
     /// Wait for a pause to end and a place to be free, giving up when
-    /// `deadline` passes first.
-    pub(super) fn enter_by(&self, deadline: Option<Instant>) -> Option<Pass<'_>> {
+    /// `deadline` passes first or, with `stops`, when the run is asked to
+    /// stop.
+    pub(super) fn enter_by(&self, deadline: Option<Instant>, stops: bool) -> Option<Pass<'_>> {
         let mut state = self.lock();
         loop {
             let now = Instant::now();
@@ -64,7 +66,12 @@ impl Gate {
                 state.in_flight += 1;
                 return Some(Pass(self));
             }
-            state = match wait(paused) {
+            if stops && crate::stop::check().is_err() {
+                return None;
+            }
+            let look = stops.then_some(STOP_LOOK);
+            let wait = [wait(paused), look].into_iter().flatten().min();
+            state = match wait {
                 Some(w) => {
                     self.changed
                         .wait_timeout(state, w)
@@ -100,14 +107,15 @@ impl Drop for Pass<'_> {
 
 impl FhirClient {
     /// A place in the gate, when the client has one, or Err when `deadline`
-    /// passes before one is free.
+    /// passes before one is free, or a stop comes and `stops`.
     pub(super) fn enter_by(
         &self,
         deadline: Option<Instant>,
+        stops: bool,
     ) -> std::result::Result<Option<Pass<'_>>, ()> {
         match &self.gate {
             None => Ok(None),
-            Some(gate) => gate.enter_by(deadline).map(Some).ok_or(()),
+            Some(gate) => gate.enter_by(deadline, stops).map(Some).ok_or(()),
         }
     }
 }
@@ -121,12 +129,12 @@ mod tests {
     #[test]
     fn the_gate_lets_in_only_its_limit() {
         let gate = Gate::new(2);
-        let a = gate.enter_by(None).unwrap();
-        let _b = gate.enter_by(None).unwrap();
+        let a = gate.enter_by(None, false).unwrap();
+        let _b = gate.enter_by(None, false).unwrap();
         let entered = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| {
-                let _c = gate.enter_by(None).unwrap();
+                let _c = gate.enter_by(None, false).unwrap();
                 entered.store(true, std::sync::atomic::Ordering::SeqCst);
             });
             std::thread::sleep(Duration::from_millis(100));
@@ -143,7 +151,7 @@ mod tests {
         // A shorter pause does not cut the longer one short.
         gate.pause(Duration::from_millis(10));
         let started = Instant::now();
-        let _pass = gate.enter_by(None).unwrap();
+        let _pass = gate.enter_by(None, false).unwrap();
         assert!(started.elapsed() >= Duration::from_millis(150));
     }
 
@@ -153,7 +161,7 @@ mod tests {
         gate.pause(Duration::from_secs(5));
         let started = Instant::now();
         assert!(
-            gate.enter_by(Some(started + Duration::from_millis(200)))
+            gate.enter_by(Some(started + Duration::from_millis(200)), false)
                 .is_none()
         );
         assert!(
@@ -163,10 +171,10 @@ mod tests {
         );
         // No pause, no free place: the same.
         let gate = Gate::new(1);
-        let _held = gate.enter_by(None).unwrap();
+        let _held = gate.enter_by(None, false).unwrap();
         let started = Instant::now();
         assert!(
-            gate.enter_by(Some(started + Duration::from_millis(200)))
+            gate.enter_by(Some(started + Duration::from_millis(200)), false)
                 .is_none()
         );
         assert!(

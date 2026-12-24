@@ -349,9 +349,24 @@ pub fn all_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
 
 /// Asks for a file or folder and puts its path in `field`.
 pub fn choose_path(field: &Entity<InputState>, directory: bool, window: &mut Window, cx: &mut App) {
+    choose_into(field, !directory, directory, window, cx);
+}
+
+/// As `choose_path`, for what can be either.
+pub fn choose_file_or_folder(field: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    choose_into(field, true, true, window, cx);
+}
+
+fn choose_into(
+    field: &Entity<InputState>,
+    files: bool,
+    directories: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: !directory,
-        directories: directory,
+        files,
+        directories,
         multiple: false,
         prompt: Some("Choose".into()),
     });

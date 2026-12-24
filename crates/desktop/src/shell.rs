@@ -103,6 +103,8 @@ pub struct Shell {
     /// The export page asked for the server form, and is shown again when
     /// it closes.
     back_to_exports: bool,
+    /// The places where something is running.
+    busy: Vec<Place>,
 }
 
 impl Shell {
@@ -182,6 +184,17 @@ impl Shell {
         .detach();
         let start = cx.new(|_| StartPage::new(settings));
         cx.subscribe_in(&start, window, Self::start_asks).detach();
+        let tables = cx.new(|cx| TablesPage::new(settings, window, cx));
+        let omop = cx.new(|cx| OmopPage::new(settings, window, cx));
+        cx.observe(&exports, |this, _, cx| this.show_busy(cx))
+            .detach();
+        cx.observe(&tables, |this, _, cx| this.show_busy(cx))
+            .detach();
+        cx.observe(&warehouses, |this, _, cx| this.show_busy(cx))
+            .detach();
+        cx.observe(&omop, |this, _, cx| this.show_busy(cx)).detach();
+        cx.observe(&sources, |this, _, cx| this.show_busy(cx))
+            .detach();
         Shell {
             place,
             start,
@@ -191,12 +204,30 @@ impl Shell {
             jobs,
             views,
             queries: cx.new(|cx| QueriesPage::new(settings, cx)),
-            tables: cx.new(|cx| TablesPage::new(settings, window, cx)),
+            tables,
             warehouses,
-            omop: cx.new(|cx| OmopPage::new(settings, window, cx)),
+            omop,
             settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
             back_to_exports: false,
+            busy: Vec::new(),
+        }
+    }
+
+    /// Marks the places where something is running. The pages say that they
+    /// changed far more often than this does.
+    fn show_busy(&mut self, cx: &mut Context<Self>) {
+        let busy = [
+            (Place::Exports, self.exports.read(cx).running()),
+            (Place::Tables, self.tables.read(cx).busy()),
+            (Place::Warehouses, self.warehouses.read(cx).busy()),
+            (Place::Omop, self.omop.read(cx).busy(cx)),
+            (Place::Sources, self.sources.read(cx).busy(cx)),
+        ];
+        let busy: Vec<Place> = busy.into_iter().filter(|b| b.1).map(|b| b.0).collect();
+        if busy != self.busy {
+            self.busy = busy;
+            cx.notify();
         }
     }
 
@@ -408,6 +439,8 @@ impl Shell {
         let open = place == self.place;
         div()
             .id(place.title())
+            .h_flex()
+            .justify_between()
             .role(gpui_kit::Role::Tab)
             .aria_label(place.title())
             .aria_selected(open)
@@ -425,6 +458,16 @@ impl Shell {
                 this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
             })
             .child(place.title())
+            .children(self.busy.contains(&place).then(|| {
+                div()
+                    .id(("running", place as usize))
+                    .role(gpui_kit::Role::Image)
+                    .aria_label(format!("{} is running", place.title()))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(theme.success)
+                    .test_support()
+            }))
             .on_click(cx.listener(move |this, _, window, cx| this.go(place, window, cx)))
             .test_support()
     }

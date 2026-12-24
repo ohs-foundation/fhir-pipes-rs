@@ -8,6 +8,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Styl
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, EventEmitter, SharedString, Window, div, px};
 
+use jiff::Timestamp;
+
 use crate::jobs::{History, Job, Jobs, Record, local_time};
 use crate::process::Outcome;
 use crate::servers::Server;
@@ -80,6 +82,20 @@ impl JobsPage {
         cx.notify();
         match &mut self.history {
             Ok(history) => history.add(run),
+            Err(why) => Err(why.clone()),
+        }
+    }
+
+    /// Records that `job` was saved from the export that began at `started`.
+    pub fn claim(
+        &mut self,
+        started: Timestamp,
+        job: &Job,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        cx.notify();
+        match &mut self.history {
+            Ok(history) => history.claim(started, job),
             Err(why) => Err(why.clone()),
         }
     }

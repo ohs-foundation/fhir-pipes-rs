@@ -25,6 +25,10 @@ toml = "1"
 # The Claude and Gemini APIs. platform-verifier: macOS decides which certificates
 # to trust, so an organisation's own are.
 ureq = { version = "3", features = ["platform-verifier"] }
+# The vocabulary from Athena: it comes as a zip, and is kept compressed.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zstd = "0.14"
+flate2 = "1"
 
 [features]
 # Lets a script click, type and take screenshots in a debug build's window
