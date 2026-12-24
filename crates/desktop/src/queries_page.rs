@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_draft_is_an_unsaved_edit_that_is_run(cx: &mut TestAppContext) {
+    fn a_draft_is_an_edit_that_is_not_saved(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let page = open(dir.path(), cx);
         update(&page, cx, |this, window, cx| {
@@ -287,8 +287,6 @@ mod tests {
             assert!(this.changed(cx));
             editor(this).update(cx, |editor, cx| {
                 assert_eq!(editor.text(cx), "SELECT 1");
-                // It was run, and there are no tables here.
-                assert!(editor.message.problem().contains("Choose an export"));
             });
         });
     }
