@@ -1,0 +1,27 @@
+[package]
+name = "fhir-pipes-digit"
+version = "0.8.0"
+edition = "2024"
+description = "The DIGIT connector of fhir-pipes: campaigns, projects, products, boundaries and facilities as records for `fhir-pipes import run`"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "fhir-pipes-digit"
+path = "src/main.rs"
+
+[dependencies]
+# The fhir-pipes library: errors, the HTTP client and files written whole.
+# Without PostgreSQL, which it does not use.
+fhir-pipes = { path = "../..", default-features = false }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+mimalloc = { version = "0.1.52", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2.5"
+
+[dev-dependencies]
+assert_cmd = "2"
+httptest = "0.16"
+predicates = "3"
+tempfile = "3"

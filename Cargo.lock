@@ -1161,6 +1161,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fhir-pipes-digit"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "clap",
+ "fhir-pipes",
+ "httptest",
+ "mimalloc",
+ "predicates",
+ "serde_json",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "fhir-pipes-sof"
 version = "0.1.2"
 dependencies = [
