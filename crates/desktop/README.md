@@ -141,6 +141,9 @@ Clicking a table or column puts its name in the query, and names are completed a
 typed. Run, or ⌘↩, shows the first 1,000 rows and how long the query took, or marks the
 mistake. "Export rows…" writes them all, up to a million, as CSV.
 
+Rows are sorted by clicking the arrows in a column's heading, here, in a view and on the
+Tables page. That sorts the rows that are shown; `ORDER BY` sorts what the query reads.
+
 Queries are saved in `queries` in the settings folder as [SQLQuery
 Libraries](../../docs/libraries.md): `Name.sql`, and `Name.toml` with the views it reads.
 Views without a `url` cannot be named there, and the app says which they are.

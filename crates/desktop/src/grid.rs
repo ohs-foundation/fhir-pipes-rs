@@ -1,9 +1,10 @@
 // ABOUTME: A view's rows as the app shows them: a table with a summary of each column under its name.
 // ABOUTME: Numbers line up at the right, going by the types that the view gives its columns.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Pixels, SharedString, Window, div, px};
@@ -33,6 +34,9 @@ struct GridColumn {
 pub struct Grid {
     columns: Vec<GridColumn>,
     rows: Vec<Vec<String>>,
+    /// The place in `rows` of each row, in the order they are shown.
+    order: Vec<usize>,
+    sorted: Option<(SharedString, ColumnSort)>,
 }
 
 impl Grid {
@@ -68,18 +72,74 @@ impl Grid {
                     name: name.into(),
                     kind,
                     summary: summary.into(),
-                    width: px((longest as f32 * 7.5 + 26.).clamp(80., 320.)),
+                    width: px((longest as f32 * 7.5 + 44.).clamp(96., 320.)),
                 }
             })
             .collect();
-        Grid { columns, rows }
+        Grid {
+            columns,
+            order: (0..rows.len()).collect(),
+            rows,
+            sorted: None,
+        }
+    }
+
+    /// Sorts the rows as `before` is, if they have the column it is sorted by.
+    pub fn sorted_like(mut self, before: &Grid) -> Grid {
+        if let Some((name, sort)) = &before.sorted
+            && let Some(col) = self.columns.iter().position(|c| c.name == *name)
+        {
+            self.sort(col, *sort);
+        }
+        self
+    }
+
+    /// The place among the rows as they were given of a row that is shown.
+    pub fn given_row(&self, shown: usize) -> Option<usize> {
+        self.order.get(shown).copied()
+    }
+
+    /// Empty values are last either way, and equal ones stay in their order.
+    fn sort(&mut self, col: usize, sort: ColumnSort) {
+        self.order = (0..self.rows.len()).collect();
+        self.sorted = None;
+        if sort == ColumnSort::Default {
+            return;
+        }
+        let Some(column) = self.columns.get(col) else {
+            return;
+        };
+        self.sorted = Some((column.name.clone(), sort));
+        let numeric = column.kind == Kind::Number;
+        let keys: Vec<(&str, Option<f64>)> = self
+            .rows
+            .iter()
+            .map(|row| (row[col].as_str(), row[col].parse().ok().filter(|_| numeric)))
+            .collect();
+        self.order.sort_by(|&a, &b| {
+            let ((a, a_number), (b, b_number)) = (keys[a], keys[b]);
+            let order = match (a.is_empty(), b.is_empty()) {
+                (false, false) => match (a_number, b_number) {
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    // Text in a column of numbers comes after them.
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => a.cmp(b),
+                },
+                (a, b) => return a.cmp(&b),
+            };
+            if sort == ColumnSort::Descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
     }
 }
 
 /// The state of a table with no rows yet, whose rows can be selected.
 pub fn grid_state(window: &mut Window, cx: &mut Context<TableState<Grid>>) -> TableState<Grid> {
     TableState::new(Grid::default(), window, cx)
-        .sortable(false)
         .col_movable(false)
         .col_selectable(false)
 }
@@ -195,10 +255,28 @@ impl TableDelegate for Grid {
             name, kind, width, ..
         } = &self.columns[col];
         let column = Column::new(name.clone(), name.clone()).width(*width);
+        let sort = match &self.sorted {
+            Some((sorted, sort)) if sorted == name => *sort,
+            _ => ColumnSort::Default,
+        };
+        let column = column.sort(sort);
         match kind {
             Kind::Number => column.text_right(),
             _ => column,
         }
+    }
+
+    fn perform_sort(
+        &mut self,
+        col: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        self.sort(col, sort);
+        // The table would keep the place selected, which now has another row.
+        let table = cx.entity();
+        cx.defer(move |cx| table.update(cx, |table, cx| table.clear_selection(cx)));
     }
 
     fn render_th(
@@ -240,11 +318,17 @@ impl TableDelegate for Grid {
             .when(self.columns[col].kind == Kind::Number, |this| {
                 this.text_right()
             })
-            .child(self.rows[row][col].clone())
+            .child(self.rows[self.order[row]][col].clone())
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
-        Some(self.rows.get(row)?.get(col)?.clone().into())
+        Some(
+            self.rows
+                .get(self.given_row(row)?)?
+                .get(col)?
+                .clone()
+                .into(),
+        )
     }
 }
 
@@ -267,6 +351,29 @@ mod tests {
         assert_eq!(of(&[], Kind::Text), "");
         // A number the type did not promise.
         assert_eq!(of(&["a", "1"], Kind::Number), "2 different");
+    }
+
+    #[test]
+    fn rows_are_sorted_by_what_the_column_holds() {
+        let grid = |values: &[&str], kind| {
+            let rows = values.iter().map(|v| vec![v.to_string()]).collect();
+            Grid::of(vec![(kind, "a".to_string())], rows)
+        };
+        let mut numbers = grid(&["9", "", "80", "-1", "9"], Kind::Number);
+        numbers.sort(0, ColumnSort::Ascending);
+        assert_eq!(numbers.order, [3, 0, 4, 2, 1]);
+        assert_eq!(numbers.given_row(0), Some(3));
+        numbers.sort(0, ColumnSort::Descending);
+        assert_eq!(numbers.order, [2, 0, 4, 3, 1]);
+
+        let text = grid(&["9", "80", ""], Kind::Text).sorted_like(&numbers);
+        assert_eq!(text.order, [0, 1, 2]);
+        numbers.sort(0, ColumnSort::Default);
+        assert_eq!(numbers.order, [0, 1, 2, 3, 4]);
+        assert_eq!(
+            grid(&["b", "a"], Kind::Text).sorted_like(&numbers).order,
+            [0, 1]
+        );
     }
 
     #[test]

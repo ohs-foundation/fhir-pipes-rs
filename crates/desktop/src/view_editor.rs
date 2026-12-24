@@ -174,8 +174,10 @@ impl ViewEditor {
                 }
             }),
             cx.subscribe(&table, |this, _, event: &TableEvent, cx| {
-                if let TableEvent::SelectRow(row) = event {
-                    this.show_source(*row, cx);
+                if let TableEvent::SelectRow(row) = event
+                    && let Some(row) = this.table.read(cx).delegate().given_row(*row)
+                {
+                    this.show_source(row, cx);
                 }
             }),
         ];
@@ -338,7 +340,8 @@ impl ViewEditor {
                 self.source = None;
                 self.sample = Some(made.sample.clone());
                 self.table.update(cx, |table, cx| {
-                    *table.delegate_mut() = Grid::new(made.rows.clone(), &text);
+                    let grid = Grid::new(made.rows.clone(), &text);
+                    *table.delegate_mut() = grid.sorted_like(table.delegate());
                     table.clear_selection(cx);
                     table.refresh(cx);
                 });
