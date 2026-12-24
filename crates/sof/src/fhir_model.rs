@@ -149,6 +149,17 @@ pub fn is_type(name: &str) -> bool {
     type_entry(name).is_some()
 }
 
+/// The resource types that data can have, sorted by name: not the abstract
+/// ones, which others are based on.
+pub fn resource_types() -> impl Iterator<Item = &'static str> {
+    TYPES
+        .iter()
+        .filter(|(name, kind, _)| {
+            *kind == Kind::Resource && !TYPES.iter().any(|(_, _, bases)| bases.contains(name))
+        })
+        .map(|(name, ..)| *name)
+}
+
 /// Whether `name` is a datatype a choice element can be narrowed to with
 /// `ofType()`: a FHIR primitive or complex datatype, or a FHIRPath system
 /// type (`String`, `Boolean`).
