@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
@@ -267,9 +269,9 @@ struct ToolsSection<'a> {
 /// Folders a conversion reads and writes, removed when this is dropped.
 pub struct Work {
     /// The package, and links to the resources, vocabulary and code maps.
-    source: TempDir,
+    source: Arc<TempDir>,
     /// What `refresh` writes, on the same disk as `out`.
-    partial: TempDir,
+    partial: Arc<TempDir>,
     suffix: &'static str,
     out: PathBuf,
 }
@@ -278,10 +280,12 @@ impl Work {
     pub fn new(conversion: &Conversion, duckdb: &Path) -> std::io::Result<Work> {
         settings::make_private_dir(&conversion.out)?;
         let work = Work {
-            source: tempfile::tempdir()?,
-            partial: tempfile::Builder::new()
-                .prefix(".fhir-pipes-")
-                .tempdir_in(&conversion.out)?,
+            source: Arc::new(tempfile::tempdir()?),
+            partial: Arc::new(
+                tempfile::Builder::new()
+                    .prefix(".fhir-pipes-")
+                    .tempdir_in(&conversion.out)?,
+            ),
             suffix: conversion.suffix,
             out: conversion.out.clone(),
         };
@@ -346,6 +350,7 @@ impl Work {
             ],
             Vec::new(),
         )
+        .keeping(&self.source)
     }
 
     pub fn convert(&self) -> Call {
@@ -368,6 +373,8 @@ impl Work {
                 ("OMOP_CODE_MAPS", dir("code-maps")),
             ],
         )
+        .keeping(&self.source)
+        .keeping(&self.partial)
     }
 
     /// Writes how it went. It is run by duckdb and not by fhir-pipes.
@@ -376,11 +383,14 @@ impl Work {
         let args = ["-init", "/dev/null", "-c", REPORT];
         // An agent mode, where there is one, changes what it prints.
         let env = vec![("DUCKDB_AGENT_MODE", "0".to_string())];
-        Call::new(args.map(Into::into).into(), env).in_dir(self.partial.path())
+        Call::new(args.map(Into::into).into(), env)
+            .in_dir(self.partial.path())
+            .keeping(&self.partial)
     }
 
     pub fn last_error(&self) -> Option<String> {
-        last_error(self.partial.path())
+        // Nothing else has refreshed this folder.
+        last_error(self.partial.path(), Timestamp::UNIX_EPOCH)
     }
 
     /// Moves the tables into the output folder, replacing earlier ones, for

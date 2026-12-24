@@ -8,9 +8,11 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
 
 /// Names the fhir-pipes binary to run, in place of the one next to this
 /// program or on the PATH.
@@ -22,6 +24,15 @@ static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// Whether something this app started is still running.
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed) > 0
+}
+
+/// Waits until the programs that were told to stop have ended and their
+/// temporary folders are removed, but no longer than `most`.
+pub fn wait_for_all(most: Duration) {
+    let since = Instant::now();
+    while running() && since.elapsed() < most {
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Work of this app's own that quitting would stop, until it is dropped.
@@ -66,6 +77,7 @@ pub struct Call {
     dir: Option<PathBuf>,
     /// What it reads from standard input.
     input: Option<String>,
+    folders: Vec<Arc<TempDir>>,
 }
 
 impl From<Vec<OsString>> for Call {
@@ -81,6 +93,7 @@ impl Call {
             env,
             dir: None,
             input: None,
+            folders: Vec::new(),
         }
     }
 
@@ -88,6 +101,14 @@ impl Call {
     /// cannot list it.
     pub fn with_input(mut self, text: &str) -> Call {
         self.input = Some(text.to_string());
+        self
+    }
+
+    /// Keeps a temporary folder that the program writes to until it has ended.
+    /// Were it removed earlier, what the program still writes, which can be
+    /// patients' data, could stay behind.
+    pub fn keeping(mut self, folder: &Arc<TempDir>) -> Call {
+        self.folders.push(folder.clone());
         self
     }
 
@@ -145,6 +166,7 @@ impl Call {
             stopped: false,
         }));
         let run = Run(state.clone());
+        let folders = self.folders.clone();
         thread::spawn(move || {
             for reader in readers {
                 let _ = reader.join();
@@ -152,6 +174,7 @@ impl Call {
             // Both pipes are closed, so the program has exited or is about to.
             let mut state = state.lock().unwrap();
             let status = state.child.wait();
+            drop(folders);
             RUNNING.fetch_sub(1, Ordering::Relaxed);
             let _ = events.send_blocking(Event::Ended(outcome(status, state.stopped)));
         });
@@ -243,7 +266,6 @@ pub fn program() -> PathBuf {
 pub mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::time::{Duration, Instant};
 
     /// A program that stands in for fhir-pipes.
     pub fn script(dir: &Path, body: &str) -> PathBuf {
@@ -310,6 +332,27 @@ pub mod tests {
         run.stop();
         assert_eq!(collect(&events).1, Outcome::Stopped);
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_folder_is_removed_once_the_program_that_writes_to_it_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            r#"trap 'sleep 0.3; mkdir -p "$1/late"; echo row > "$1/late/rows.csv"; exit 1' TERM
+echo ready; while :; do sleep 0.05; done"#,
+        );
+        let folder = Arc::new(tempfile::tempdir().unwrap());
+        let path = folder.path().to_path_buf();
+        let call = Call::new(vec![path.clone().into()], Vec::new()).keeping(&folder);
+        let (run, events) = call.start(&program).unwrap();
+        drop(call);
+        assert_eq!(events.recv_blocking().unwrap(), Event::Out("ready".into()));
+        // As when a page is closed.
+        drop((run, folder));
+        assert!(path.exists());
+        assert!(matches!(collect(&events).1, Outcome::Stopped));
+        assert!(!path.exists());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use tempfile::TempDir;
@@ -38,13 +39,13 @@ const WRITTEN: &str = ".fhir-pipes-import.json";
 
 /// The folder an import works in, removed when this is dropped.
 pub struct Work {
-    dir: TempDir,
+    dir: Arc<TempDir>,
     out: PathBuf,
 }
 
 impl Work {
     pub fn new(out: &Path) -> std::io::Result<Work> {
-        let dir = tempfile::tempdir()?;
+        let dir = Arc::new(tempfile::tempdir()?);
         for (path, text) in PACKAGE {
             let path = dir.path().join("package").join(path);
             std::fs::create_dir_all(path.parent().expect("it is in the package"))?;
@@ -54,6 +55,11 @@ impl Work {
             dir,
             out: out.to_path_buf(),
         })
+    }
+
+    /// `extract` writes the records here.
+    pub fn keep(&self, extract: Call) -> Call {
+        extract.keeping(&self.dir)
     }
 
     /// Where the records go.
@@ -77,7 +83,7 @@ impl Work {
             // `in_the_way` has looked for files that are not an import's.
             "--overwrite".into(),
         ];
-        Call::new(args, Vec::new())
+        Call::new(args, Vec::new()).keeping(&self.dir)
     }
 
     /// Whether the resources were written; mapping writes the

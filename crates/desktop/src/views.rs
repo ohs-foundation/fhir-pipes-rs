@@ -230,10 +230,10 @@ impl Workbench {
     /// Changes what is remembered. When the file cannot be written, nothing
     /// changes.
     pub fn change(&mut self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
-        let mut saved = self.saved.clone();
-        change(&mut saved);
-        settings::write(&self.path, &saved)?;
-        self.saved = saved;
+        self.saved = settings::update(&self.path, |saved| {
+            change(saved);
+            Ok(())
+        })?;
         Ok(())
     }
 }

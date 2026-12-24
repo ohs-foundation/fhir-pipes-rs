@@ -226,20 +226,26 @@ impl Warehouse {
         Contents::read(&self.folder)
     }
 
-    /// Why the last refresh failed, as it recorded it.
-    pub fn last_error(&self) -> Option<String> {
-        last_error(&self.folder)
+    /// Why the refresh that began at `started` failed, as it recorded it.
+    pub fn last_error(&self, started: Timestamp) -> Option<String> {
+        last_error(&self.folder, started)
     }
 }
 
-/// Why the last refresh of the tables in `folder` failed, as it recorded it.
-pub fn last_error(folder: &Path) -> Option<String> {
+/// Why the refresh of the tables in `folder` that began at `started` failed,
+/// as it recorded it. One can fail before it records anything, and the file is
+/// then an earlier one's.
+pub fn last_error(folder: &Path, started: Timestamp) -> Option<String> {
     #[derive(Deserialize)]
     struct LastRun {
         error: Option<String>,
+        started_at: Timestamp,
     }
     let run = std::fs::read(folder.join("last-run.json")).ok()?;
-    serde_json::from_slice::<LastRun>(&run).ok()?.error
+    let run: LastRun = serde_json::from_slice(&run).ok()?;
+    // It is recorded in whole seconds.
+    let this = run.started_at.as_second() >= started.as_second();
+    run.error.filter(|_| this)
 }
 
 /// The tables of a warehouse and how many rows each has.
@@ -386,31 +392,36 @@ impl Warehouses {
     /// Adds `warehouse`, or puts it in place of the one with its id. When the
     /// file cannot be written nothing changes.
     pub fn save(&mut self, warehouse: Warehouse) -> Result<(), String> {
-        let others = || self.warehouses.iter().filter(|w| w.id != warehouse.id);
-        if others().any(|w| w.name.eq_ignore_ascii_case(&warehouse.name)) {
-            return Err(format!("There is already a warehouse {}.", warehouse.name));
-        }
-        if let Some(other) = others().find(|w| w.folder == warehouse.folder) {
-            return Err(format!("{} already uses that folder.", other.name));
-        }
-        let mut warehouses = self.warehouses.clone();
-        match warehouses.iter_mut().find(|w| w.id == warehouse.id) {
-            Some(saved) => *saved = warehouse,
-            None => warehouses.push(warehouse),
-        }
-        self.replace(warehouses)
+        self.change(|warehouses| {
+            let others = || warehouses.iter().filter(|w| w.id != warehouse.id);
+            if others().any(|w| w.name.eq_ignore_ascii_case(&warehouse.name)) {
+                return Err(format!("There is already a warehouse {}.", warehouse.name));
+            }
+            if let Some(other) = others().find(|w| w.folder == warehouse.folder) {
+                return Err(format!("{} already uses that folder.", other.name));
+            }
+            let id = warehouse.id.clone();
+            settings::put(warehouses, warehouse, |saved| saved.id == id);
+            Ok(())
+        })
     }
 
     /// Forgets the warehouse; its folder is left as it is.
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        let mut warehouses = self.warehouses.clone();
-        warehouses.retain(|w| w.id != id);
-        self.replace(warehouses)
+        self.change(|warehouses| {
+            warehouses.retain(|saved| saved.id != id);
+            Ok(())
+        })
     }
 
-    fn replace(&mut self, warehouses: Vec<Warehouse>) -> Result<(), String> {
-        let file = WarehousesFile { warehouses };
-        settings::write(&self.path, &file)?;
+    /// Changes the list as the file has it now, which others may have changed.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Warehouse>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let file = settings::update(&self.path, |file: &mut WarehousesFile| {
+            change(&mut file.warehouses)
+        })?;
         self.warehouses = file.warehouses;
         Ok(())
     }
@@ -641,6 +652,7 @@ mod tests {
             ..w
         };
         gone.prepare(None, &views).unwrap();
+        let started = Timestamp::now();
         let (_run, events) = gone
             .call(None, None, false)
             .start(Path::new(&program))
@@ -648,8 +660,10 @@ mod tests {
         let (lines, outcome) = collect(&events);
         assert!(matches!(outcome, Outcome::Failed(_)));
         assert!(
-            gone.last_error().unwrap().contains("not found"),
+            gone.last_error(started).unwrap().contains("not found"),
             "{lines:#?}"
         );
+        let later = started + jiff::SignedDuration::from_hours(1);
+        assert_eq!(gone.last_error(later), None);
     }
 }

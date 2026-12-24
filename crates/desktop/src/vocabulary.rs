@@ -140,9 +140,29 @@ fn earlier(settings: &Path) -> PathBuf {
     settings.join("omop-vocabulary.old")
 }
 
+/// Held while a vocabulary is loaded or removed, so that another copy of the
+/// app does not touch the same folders. `None` when another one has it.
+fn lock(settings: &Path) -> std::io::Result<Option<File>> {
+    settings::try_lock(&settings.join("omop-vocabulary.lock"))
+}
+
+/// As `lock`, for a person who asked for something that needs it.
+fn lock_or_say(settings: &Path) -> Result<File, String> {
+    lock(settings)
+        .map_err(|e| could_not_save(&e))?
+        .ok_or_else(|| "Another copy of the app is loading a vocabulary.".into())
+}
+
 /// Deletes what a load left when the app was closed during it, and puts the
-/// earlier vocabulary back if nothing had taken its place.
+/// earlier vocabulary back if nothing had taken its place. Does nothing while
+/// another copy of the app loads one.
 pub fn clean_up(settings: &Path) {
+    if let Ok(Some(_lock)) = lock(settings) {
+        tidy(settings);
+    }
+}
+
+fn tidy(settings: &Path) {
     let _ = std::fs::remove_dir_all(partial(settings));
     let (old, kept) = (earlier(settings), folder(settings));
     if !kept.exists() {
@@ -153,6 +173,7 @@ pub fn clean_up(settings: &Path) {
 }
 
 pub fn remove(settings: &Path) -> Result<(), String> {
+    let _lock = lock_or_say(settings)?;
     std::fs::remove_dir_all(folder(settings))
         .map_err(|e| format!("Could not remove the vocabulary: {e}"))
 }
@@ -194,6 +215,7 @@ pub fn load(from: &Path, settings: &Path, go_on: &dyn Fn(f32) -> bool) -> Result
     let found: Vec<Found> = found.into_iter().flatten().collect();
 
     settings::make_private_dir(settings).map_err(|e| could_not_save(&e))?;
+    let _lock = lock_or_say(settings)?;
     let (needed, free) = (found.iter().map(|f| f.needs).sum(), free_space(settings));
     if free.is_some_and(|free| free < needed) {
         return Err(Failure::Because(format!(
@@ -202,7 +224,7 @@ pub fn load(from: &Path, settings: &Path, go_on: &dyn Fn(f32) -> bool) -> Result
             size(free.unwrap_or_default())
         )));
     }
-    clean_up(settings);
+    tidy(settings);
     let dir = partial(settings);
     settings::make_private_dir(&dir).map_err(|e| could_not_save(&e))?;
     let loaded = copy(&mut source, &found, &dir, go_on).and_then(|mut loaded| {
@@ -212,7 +234,7 @@ pub fn load(from: &Path, settings: &Path, go_on: &dyn Fn(f32) -> bool) -> Result
         Ok(loaded)
     });
     if loaded.is_err() {
-        clean_up(settings);
+        tidy(settings);
     }
     loaded
 }
@@ -686,6 +708,30 @@ mod tests {
     }
 
     #[test]
+    fn another_copy_of_the_app_leaves_a_load_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings");
+        // Nothing to clean up, and no folder is made.
+        clean_up(&settings);
+        assert!(!settings.exists());
+        let mut long = files();
+        let row = long[1].1.lines().nth(1).unwrap().to_string() + "\n";
+        long[1].1.push_str(&row.repeat(60_000));
+        let loaded = load(&zipped(dir.path(), &long), &settings, &|_| {
+            // As when another copy starts, and a person tries to load there.
+            clean_up(&settings);
+            assert!(partial(&settings).exists());
+            assert!(why(dir.path(), &settings).contains("has no VOCABULARY.csv"));
+            let zip = dir.path().join("vocabulary_download_v5.zip");
+            assert!(why(&zip, &settings).contains("Another copy"));
+            assert!(remove(&settings).unwrap_err().contains("Another copy"));
+            true
+        });
+        assert!(loaded.is_ok(), "{loaded:?}");
+        remove(&settings).unwrap();
+    }
+
+    #[test]
     fn a_zip_and_a_folder_are_loaded_the_same() {
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("settings");
@@ -754,7 +800,7 @@ mod tests {
 
         assert_eq!(Loaded::read(&settings), Some(first));
         let left = std::fs::read_dir(&settings).unwrap().count();
-        assert_eq!(left, 1, "only the vocabulary is there");
+        assert_eq!(left, 2, "only the vocabulary and the lock are there");
     }
 
     #[test]

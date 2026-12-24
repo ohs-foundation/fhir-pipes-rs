@@ -224,7 +224,7 @@ pub async fn run(
             };
         }
     };
-    let (problems, made) = match TempDir::new() {
+    let (problems, made) = match TempDir::new().map(Arc::new) {
         Err(e) => (
             vec![Problem::error(format!(
                 "Could not make a temporary folder: {e}"
@@ -237,7 +237,7 @@ pub async fn run(
             let made = match data {
                 Data::None => None,
                 Data::Export(folder, size) => {
-                    Some(make_rows(&program, dir.path(), &view, &folder, size, earlier).await)
+                    Some(make_rows(&program, &dir, &view, &folder, size, earlier).await)
                 }
             };
             (finish_check(checking).await, made)
@@ -355,7 +355,7 @@ async fn finish_check(checking: Result<Started, String>) -> Vec<Problem> {
 
 async fn make_rows(
     program: &Path,
-    dir: &Path,
+    dir: &Arc<TempDir>,
     view: &Value,
     folder: &Path,
     size: usize,
@@ -375,7 +375,7 @@ async fn make_rows(
             {"name": SOURCE, "path": "getResourceKey()", "type": "string"}
         ]}));
     }
-    let (file, out) = (dir.join("run.json"), dir.join("rows.csv"));
+    let (file, out) = (dir.path().join("run.json"), dir.path().join("rows.csv"));
     std::fs::write(&file, view.to_string())
         .map_err(|e| format!("Could not write a temporary file: {e}"))?;
     let args = vec![
@@ -387,7 +387,8 @@ async fn make_rows(
         "--out".into(),
         out.clone().into(),
     ];
-    let ended = end(start(program, args)?).await;
+    let call = Call::new(args, Vec::new()).keeping(dir);
+    let ended = end(start(program, call)?).await;
     if ended.outcome != Outcome::Succeeded {
         return Err(ended.why());
     }
