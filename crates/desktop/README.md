@@ -15,7 +15,8 @@ inside; [macos/README.md](macos/README.md) says how, and how to sign it.
 
 A sidebar lists its places: Start, Servers, Exports, Jobs, Views, Tables, Warehouses, OMOP,
 External sources and Settings. Views lists the ViewDefinitions that tables are made from.
-The app is light or dark as macOS is.
+The app is light or dark as macOS is, unless Settings says otherwise (`appearance.json` in
+the settings folder).
 
 The menu bar has the usual Mac items. Quitting, or closing the window, asks first while an
 export, import, table or refresh is going on, and then stops it. In a folder field, `~` is the

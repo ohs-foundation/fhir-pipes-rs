@@ -1,16 +1,18 @@
-// ABOUTME: The settings page: which AI service and model draft views, and the API key it is used with.
+// ABOUTME: The settings page: light or dark, which AI service and model draft views, and its API key.
 // ABOUTME: A key goes to the macOS Keychain; ai.json has only the choices.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, Subscription, Task, Window, div, px};
 
 use crate::ai::{Choices, Provider, Service, stand_in_address};
+use crate::style::Appearance;
 use crate::ui::{Message, body, header, labelled, muted, page, section};
 
 type Choice = SelectState<Vec<&'static str>>;
@@ -23,6 +25,8 @@ pub struct ChoicesSaved;
 impl Global for ChoicesSaved {}
 
 pub struct SettingsPage {
+    settings: PathBuf,
+    appearance: Appearance,
     choices: Result<Choices, String>,
     provider: Entity<Choice>,
     /// The model of each provider, in the order of [`Provider::ALL`].
@@ -67,6 +71,8 @@ impl SettingsPage {
             },
         );
         let mut this = SettingsPage {
+            settings: settings.to_path_buf(),
+            appearance: Appearance::read(settings),
             message: match &choices {
                 Ok(_) => Message::None,
                 Err(why) => Message::Problem(why.clone().into()),
@@ -80,6 +86,17 @@ impl SettingsPage {
         };
         this.empty_key(window, cx);
         this
+    }
+
+    /// Takes effect at once, without Save.
+    fn choose_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        appearance.apply(cx);
+        self.message = match appearance.save(&self.settings) {
+            Ok(()) => Message::None,
+            Err(why) => Message::Problem(why.into()),
+        };
+        cx.notify();
     }
 
     fn provider(&self, cx: &App) -> Provider {
@@ -277,12 +294,25 @@ impl Render for SettingsPage {
             .link()
             .label(format!("Get a key from {}", provider.maker()))
             .on_click(move |_, _, cx| cx.open_url(provider.key_page()));
+        let chosen = Appearance::ALL.iter().position(|a| *a == self.appearance);
+        let appearance = TabBar::new("appearance")
+            .segmented()
+            .selected_index(chosen.unwrap_or(0))
+            .on_click(cx.listener(|this, i: &usize, _, cx| {
+                if let Some(appearance) = Appearance::ALL.get(*i) {
+                    this.choose_appearance(*appearance, cx);
+                }
+            }))
+            .children(Appearance::ALL.map(|a| Tab::new().label(a.title())));
         page().child(header).child(
             body()
                 .id("settings")
                 .overflow_y_scroll()
                 .max_w(px(620.))
                 .children(self.message.line(cx))
+                .child(section("Appearance"))
+                .child(div().h_flex().child(appearance))
+                .child(muted("Automatic is light or dark as your Mac is.", cx))
                 .child(section("AI help with views and queries"))
                 .child(muted(
                     "Say what you want in plain words, and Claude or Gemini drafts the view or the \
@@ -329,6 +359,22 @@ impl Render for SettingsPage {
 mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn an_appearance_is_used_at_once_and_kept(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| SettingsPage::new(dir.path(), window, cx));
+        window
+            .update(cx, |page, window, cx| {
+                assert_eq!(page.appearance, Appearance::Automatic);
+                page.choose_appearance(Appearance::Dark, cx);
+                assert!(matches!(page.message, Message::None));
+                let again = SettingsPage::new(dir.path(), window, cx);
+                assert_eq!(again.appearance, Appearance::Dark);
+            })
+            .unwrap();
+    }
 
     #[gpui_kit::test]
     fn choices_are_saved_and_a_key_never_is(cx: &mut TestAppContext) {

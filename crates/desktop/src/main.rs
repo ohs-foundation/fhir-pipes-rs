@@ -69,7 +69,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            style::install(cx);
+            style::install(style::Appearance::read(&settings::dir()), cx);
             menus::install(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             // By the time this is polled the pages are gone and have told what
@@ -93,7 +93,7 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                style::follow_system(window, cx);
+                style::follow_appearance(window, cx);
                 cx.new(|cx| shell::Shell::new(&settings::dir(), window, cx))
             })
             .detach_and_log_err(cx);
