@@ -661,9 +661,10 @@ pub struct QueryArgs {
     pub sql: String,
     /// The folder of tables: DIR/<table>.parquet, as `views run --output
     /// parquet` writes them, or DIR/<table>/, as in a warehouse's parquet
-    /// folder. The query can read no other files
-    #[arg(long, value_name = "DIR")]
-    pub tables: PathBuf,
+    /// folder. Repeat it for the tables of more folders, no two with one name.
+    /// The query can read no other files
+    #[arg(long, value_name = "DIR", required = true)]
+    pub tables: Vec<PathBuf>,
     /// The most rows to return
     #[arg(long, default_value_t = 1000)]
     pub limit: u32,

@@ -8,9 +8,10 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, TestSupportExt as _, Window, div};
 
+use crate::codes_page::{CodesPage, Finished};
 use crate::queries::{From, Saved, own_folder, saved_in};
 use crate::query_editor::{Close, QueryEditor};
-use crate::query_tables::QueryTables;
+use crate::query_tables::{ChooseCodes, QueryTables};
 use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
 use crate::view_editor::short;
 
@@ -21,17 +22,27 @@ pub struct QueriesPage {
     queries: Vec<Saved>,
     tables: Entity<QueryTables>,
     editor: Option<(Entity<QueryEditor>, Subscription)>,
+    /// The page that chooses value sets and concept maps, over the others.
+    codes: Option<(Entity<CodesPage>, Subscription)>,
     message: Message,
+    _choose_codes: Subscription,
 }
 
 impl QueriesPage {
-    pub fn new(settings: &Path, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tables = cx.new(|cx| QueryTables::new(settings, cx));
+        let choose_codes =
+            cx.subscribe_in(&tables, window, |this, _, _: &ChooseCodes, window, cx| {
+                this.open_codes(window, cx)
+            });
         QueriesPage {
             settings: settings.to_path_buf(),
             queries: Vec::new(),
-            tables: cx.new(|cx| QueryTables::new(settings, cx)),
+            tables,
             editor: None,
+            codes: None,
             message: Message::None,
+            _choose_codes: choose_codes,
         }
     }
 
@@ -69,6 +80,18 @@ impl QueriesPage {
         cx.notify();
     }
 
+    fn open_codes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.new(|cx| CodesPage::new(&self.settings, window, cx));
+        let finished = cx.subscribe(&page, |this, _, _: &Finished, cx| {
+            this.codes = None;
+            let tables = this.tables.clone();
+            tables.update(cx, |tables, cx| tables.look_at_codes(cx));
+            cx.notify();
+        });
+        self.codes = Some((page, finished));
+        cx.notify();
+    }
+
     /// Opens a saved query on the tables of `from` and runs it, once no edit
     /// of another would be lost by it.
     pub fn show_saved(
@@ -80,6 +103,7 @@ impl QueriesPage {
     ) {
         let page = cx.weak_entity();
         let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.codes = None;
             this.tables.update(cx, |tables, cx| tables.choose(from, cx));
             this.open(Some(saved), window, cx);
             if let Some((editor, _)) = &this.editor {
@@ -160,6 +184,9 @@ impl QueriesPage {
 
 impl Render for QueriesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((codes, _)) = &self.codes {
+            return codes.clone().into_any_element();
+        }
         if let Some((editor, _)) = &self.editor {
             return editor.clone().into_any_element();
         }
@@ -194,12 +221,20 @@ impl Render for QueriesPage {
         });
         page()
             .child(
-                header("Queries", "SQL over the tables of your views", cx).child(
-                    Button::new("new-query")
-                        .primary()
-                        .label("New query")
-                        .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
-                ),
+                header("Queries", "SQL over the tables of your views", cx)
+                    .child(
+                        Button::new("codes").label("Codes…").on_click(
+                            cx.listener(|this, _, window, cx| this.open_codes(window, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("new-query")
+                            .primary()
+                            .label("New query")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open(None, window, cx)),
+                            ),
+                    ),
             )
             .child(
                 body()
@@ -225,7 +260,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut page = None;
         let window = cx.add_window(|window, cx| {
-            let p = cx.new(|cx| QueriesPage::new(settings, cx));
+            let p = cx.new(|cx| QueriesPage::new(settings, window, cx));
             page = Some(p.clone());
             Root::new(p, window, cx)
         });

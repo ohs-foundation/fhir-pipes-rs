@@ -1,11 +1,11 @@
-//! `query`: run one SQL query over a folder of Parquet tables with duckdb,
+//! `query`: run one SQL query over folders of Parquet tables with duckdb,
 //! and print its rows as JSON.
 //!
-//! The query can only read, and only the tables' folder:
+//! The query can only read, and only the tables' folders:
 //! - duckdb's `query()` function takes the SQL as a value and accepts one
 //!   SELECT statement, so no other statement can run, and the SQL is never
 //!   part of the script given to duckdb.
-//! - File access is then limited to the folder, and the settings are locked.
+//! - File access is then limited to the folders, and the settings are locked.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -115,15 +115,46 @@ fn print(line: &str) -> Result<()> {
     writeln!(std::io::stdout().lock(), "{line}").context("writing the result")
 }
 
-/// The tables in `dir`, each with the SQL that reads it from there: a file
+/// The tables in `dirs`, each with the SQL that reads it from the first: a file
 /// `<table>.parquet`, as `views run` writes them, or a directory `<table>/`,
 /// as a warehouse has them.
-fn tables(dir: &Path) -> Result<BTreeMap<String, String>> {
-    let entries =
-        crate::fs::sorted_entries(dir).with_context(|| format!("--tables {}", dir.display()))?;
+fn tables(dirs: &[PathBuf]) -> Result<BTreeMap<String, String>> {
     let mut tables = BTreeMap::new();
     // duckdb's names ignore case.
-    let mut seen: HashMap<String, PathBuf> = HashMap::new();
+    let mut seen = HashMap::new();
+    for (i, dir) in dirs.iter().enumerate() {
+        let known = tables.len();
+        let base = match i {
+            0 => None,
+            _ => Some(absolute(dir)?),
+        };
+        add_tables(dir, base.as_deref(), &mut tables, &mut seen)?;
+        if tables.len() == known {
+            let hint = match dir.join("parquet").is_dir() {
+                true => "; a warehouse's tables are in its parquet folder",
+                false => "",
+            };
+            bail!("--tables {}: no Parquet tables here{hint}", dir.display());
+        }
+    }
+    Ok(tables)
+}
+
+/// Adds the tables in `dir` to `tables`. Their files are named from `base`,
+/// or relative to `dir` without one. `seen` has where each table is, by its
+/// name in small letters.
+fn add_tables(
+    dir: &Path,
+    base: Option<&Path>,
+    tables: &mut BTreeMap<String, String>,
+    seen: &mut HashMap<String, PathBuf>,
+) -> Result<()> {
+    let entries =
+        crate::fs::sorted_entries(dir).with_context(|| format!("--tables {}", dir.display()))?;
+    let named = |file: &Path| match base {
+        Some(base) => base.join(file),
+        None => file.to_path_buf(),
+    };
     for path in entries {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -140,11 +171,11 @@ fn tables(dir: &Path) -> Result<BTreeMap<String, String>> {
             // (`run=7`) is not a column of theirs.
             let files: Vec<PathBuf> = files
                 .iter()
-                .map(|f| f.strip_prefix(dir).unwrap_or(f).to_path_buf())
+                .map(|f| named(f.strip_prefix(dir).unwrap_or(f)))
                 .collect();
             (name, read_parquet(&files))
         } else if let Some(table) = name.strip_suffix(".parquet") {
-            (table, read_parquet(&[PathBuf::from(name)]))
+            (table, read_parquet(&[named(Path::new(name))]))
         } else {
             continue;
         };
@@ -157,14 +188,7 @@ fn tables(dir: &Path) -> Result<BTreeMap<String, String>> {
         }
         tables.insert(name.to_string(), sql);
     }
-    if tables.is_empty() {
-        let hint = match dir.join("parquet").is_dir() {
-            true => "; a warehouse's tables are in its parquet folder",
-            false => "",
-        };
-        bail!("--tables {}: no Parquet tables here{hint}", dir.display());
-    }
-    Ok(tables)
+    Ok(())
 }
 
 /// `path` without links or `..`, since duckdb compares it with the folder
@@ -183,11 +207,12 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 /// ready, the columns, the rows, and the time the rows took.
 fn script(
     tables: &BTreeMap<String, String>,
-    dir: &Path,
+    dirs: &[PathBuf],
     query: &Path,
     sql: &str,
     limit: u32,
 ) -> String {
+    let dirs: Vec<String> = dirs.iter().map(|dir| sql_path(dir)).collect();
     let mut s = String::from("SET errors_as_json = true;\n");
     for (name, read) in tables {
         s.push_str(&format!(
@@ -204,7 +229,7 @@ fn script(
         "SET VARIABLE fhir_pipes_sql = (SELECT content FROM read_text({query}));\n\
          SET temp_directory = {temp};\n\
          SET autoinstall_known_extensions = false;\n\
-         SET allowed_directories = [{dir}];\n\
+         SET allowed_directories = [{dirs}];\n\
          SET enable_external_access = false;\n\
          SET lock_configuration = true;\n\
          SELECT 1 AS ready;\n\
@@ -216,7 +241,7 @@ fn script(
          AS elapsed_us;\n",
         query = sql_path(query),
         temp = sql_path(&query.with_file_name("spill")),
-        dir = sql_path(dir),
+        dirs = dirs.join(", "),
         rows = u64::from(limit) + 1,
     ));
     s
@@ -233,16 +258,21 @@ fn duckdb(
     let query = absolute(tmp.path())?.join("query.sql");
     let script_file = tmp.path().join("script.sql");
     let (out, err) = (tmp.path().join("out"), tmp.path().join("err"));
-    let dir = absolute(&args.tables)?;
+    let dirs = args
+        .tables
+        .iter()
+        .map(|dir| absolute(dir))
+        .collect::<Result<Vec<_>>>()?;
+    let first = args.tables.first().context("no --tables")?;
     fs::write(&query, sql).with_context(|| query.display().to_string())?;
-    fs::write(&script_file, script(tables, &dir, &query, sql, args.limit))
+    fs::write(&script_file, script(tables, &dirs, &query, sql, args.limit))
         .with_context(|| script_file.display().to_string())?;
     // Files, not pipes: nothing has to be read while duckdb is waited for.
-    // It runs in the tables' folder, so its own path has to be absolute.
+    // It runs in the first folder, so its own path has to be absolute.
     let program = std::path::absolute(program)?.display().to_string();
     let mut child = tools::duckdb_command(&program)
         .args(["-bail", "-jsonlines"])
-        .current_dir(&args.tables)
+        .current_dir(first)
         .stdin(fs::File::open(&script_file)?)
         .stdout(Stdio::from(fs::File::create(&out)?))
         .stderr(Stdio::from(fs::File::create(&err)?))

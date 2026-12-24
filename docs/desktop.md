@@ -90,6 +90,21 @@ A guide's author publishes a view as a ViewDefinition, or as a Binary resource t
 
 A query is SQL over the tables of your views. At "Tables from", choose an export or a warehouse. **Save** keeps the query, and **Export rows…** writes its rows as CSV.
 
+### Value sets and concept maps
+
+**Codes…** lists the value sets and concept maps of the implementation guides that you linked on the Views page. **Add** makes one a table that every query can join, whichever export or warehouse its other tables are from:
+
+```sql
+SELECT t.display AS campaign_type, count(*) AS campaigns
+FROM icr_campaign_calendar c
+LEFT JOIN icr_campaign_type_vs t ON t.code = c.campaign_type
+GROUP BY ALL
+```
+
+[terminology.md](terminology.md) lists the columns. When a guide does not have all the codes itself, the app also reads the HL7 terminology and FHIR core packages that the guide builds on, and downloads them the first time. Some value sets need codes that no package has, such as those of SNOMED CT, LOINC or ATC; the app then says which code system is missing and makes no table.
+
+A saved query that reads such a table can also be kept in a warehouse. After you get a newer version of a guide, **Update** makes the table again from it.
+
 Queries and OMOP use [DuckDB](https://duckdb.org), which is inside the app.
 
 ## Warehouses

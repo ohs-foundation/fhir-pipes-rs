@@ -228,7 +228,7 @@ impl Shell {
             jobs,
             transfer,
             views,
-            queries: cx.new(|cx| QueriesPage::new(settings, cx)),
+            queries: cx.new(|cx| QueriesPage::new(settings, window, cx)),
             tables,
             warehouses,
             omop,

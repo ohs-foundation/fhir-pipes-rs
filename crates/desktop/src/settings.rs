@@ -23,7 +23,7 @@ pub fn dir() -> PathBuf {
     home().join("Library/Application Support/FHIR Pipes")
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("HOME").unwrap_or_default().into()
 }
 

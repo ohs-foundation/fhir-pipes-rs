@@ -286,6 +286,13 @@ The tables can also be loaded into PostgreSQL, all or only some of them. Each re
 replaces the tables of the same names in the schema, or writes only what changed (`mode` in
 [refresh.md](../../docs/refresh.md)).
 
+"Codes…" on the Queries page makes value sets and concept maps of linked guides into
+tables with `fhir-pipes terminology` (`src/codes.rs`). They are in `codes` in the settings
+folder, which every query reads as a second `--tables` folder. The packages that were
+downloaded for them are in `packages`; one in `~/.fhir/packages` is used first. `refresh`
+reads no other tables than the warehouse's, so a stored query that reads codes has their
+rows put into its SQL.
+
 A warehouse can also keep the results of saved queries as tables, which later queries can
 read (`src/stored.rs`). Before a refresh the app writes the queries into `queries` in the
 warehouse's folder, as the source of SQLQuery Libraries, and `fhir-pipes libraries build`

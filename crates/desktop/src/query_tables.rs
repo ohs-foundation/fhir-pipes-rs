@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AsyncApp, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use crate::checks::{Checks, count_badge};
+use crate::codes;
 use crate::jobs::precise_duration;
 use crate::process;
 use crate::progress::Progress;
@@ -26,6 +27,9 @@ use crate::warehouses::Warehouses;
 
 /// The person clicked this table or column, to have it in the query.
 pub struct Use(pub String, pub Kind);
+
+/// The person wants to choose the value sets and concept maps.
+pub struct ChooseCodes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -61,6 +65,9 @@ pub struct QueryTables {
     from: Option<From>,
     made: Option<Made>,
     state: State,
+    /// The tables of value sets and concept maps, which are there whatever
+    /// the others are from, and their folder.
+    codes: (Option<PathBuf>, Vec<Table>),
     /// The text of the view that each table is of.
     texts: HashMap<String, String>,
     checks: Entity<Checks>,
@@ -68,6 +75,7 @@ pub struct QueryTables {
 }
 
 impl EventEmitter<Use> for QueryTables {}
+impl EventEmitter<ChooseCodes> for QueryTables {}
 
 impl QueryTables {
     pub fn new(settings: &Path, cx: &mut Context<Self>) -> Self {
@@ -78,6 +86,7 @@ impl QueryTables {
             from: None,
             made: None,
             state: State::Empty,
+            codes: codes::tables(settings),
             texts: HashMap::new(),
             checks,
             // The tables of an export hold patients' data. Nothing is
@@ -94,7 +103,16 @@ impl QueryTables {
         self.from.as_ref()
     }
 
-    /// Where queries read, once there are tables.
+    /// Where queries read, once there are tables: the tables, and the codes.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let Some(folder) = self.folder() else {
+            return Vec::new();
+        };
+        let codes = self.codes.0.iter().cloned();
+        std::iter::once(folder.to_path_buf()).chain(codes).collect()
+    }
+
+    /// The folder of the tables, once there are any.
     pub fn folder(&self) -> Option<&Path> {
         match &self.state {
             State::Ready(tables) => Some(tables.folder()),
@@ -102,10 +120,10 @@ impl QueryTables {
         }
     }
 
-    pub fn tables(&self) -> &[Table] {
+    pub fn tables(&self) -> Vec<Table> {
         match &self.state {
-            State::Ready(tables) => &tables.tables,
-            _ => &[],
+            State::Ready(tables) => tables.tables.iter().chain(&self.codes.1).cloned().collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -115,6 +133,7 @@ impl QueryTables {
 
     /// The page was opened: what the tables are of may have changed.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
+        self.look_at_codes(cx);
         // Such as the sample data, once it is removed.
         if matches!(&self.from, Some(From::Export(folder)) if !folder.is_dir()) {
             self.from = None;
@@ -133,6 +152,12 @@ impl QueryTables {
                 .or_else(|| export_to_try(&self.settings, None).map(From::Export));
         }
         self.look(cx);
+    }
+
+    /// Which value sets and concept maps are tables may have changed.
+    pub fn look_at_codes(&mut self, cx: &mut Context<Self>) {
+        self.codes = codes::tables(&self.settings);
+        cx.notify();
     }
 
     /// The parquet folder of a warehouse that was refreshed.
@@ -452,10 +477,11 @@ impl Render for QueryTables {
                 .text_color(danger)
                 .child(format!("{view} has no table: {why}"))
         });
-        div()
+        let list = div()
             .id("query-tables")
             .v_flex()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .p(px(10.))
             .gap(px(12.))
             .overflow_y_scroll()
@@ -466,5 +492,35 @@ impl Render for QueryTables {
                     .enumerate()
                     .map(|(i, table)| self.table(i, table, cx)),
             )
+            .children(
+                self.codes
+                    .1
+                    .iter()
+                    .enumerate()
+                    .map(|(i, table)| self.table(tables.len() + i, table, cx)),
+            );
+        // Under the list, as the codes are at the end of a long one.
+        let codes = match self.codes.1.len() as u64 {
+            0 => "Value sets, concept maps".to_string(),
+            1 => "1 table of codes".to_string(),
+            n => format!("{n} tables of codes"),
+        };
+        div().v_flex().size_full().child(list).child(
+            div()
+                .h_flex()
+                .flex_none()
+                .justify_between()
+                .px(px(18.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(muted(codes, cx))
+                .child(
+                    Button::new("choose-codes")
+                        .small()
+                        .label("Codes…")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ChooseCodes))),
+                ),
+        )
     }
 }
