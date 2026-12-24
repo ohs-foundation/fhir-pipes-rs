@@ -135,9 +135,21 @@ fn partial(settings: &Path) -> PathBuf {
     settings.join("omop-vocabulary.partial")
 }
 
-/// Deletes what a load left when the app was closed during it.
+/// The earlier vocabulary, for the moment in which another takes its place.
+fn earlier(settings: &Path) -> PathBuf {
+    settings.join("omop-vocabulary.old")
+}
+
+/// Deletes what a load left when the app was closed during it, and puts the
+/// earlier vocabulary back if nothing had taken its place.
 pub fn clean_up(settings: &Path) {
     let _ = std::fs::remove_dir_all(partial(settings));
+    let (old, kept) = (earlier(settings), folder(settings));
+    if !kept.exists() {
+        let _ = std::fs::rename(&old, &kept);
+    } else {
+        let _ = std::fs::remove_dir_all(&old);
+    }
 }
 
 pub fn remove(settings: &Path) -> Result<(), String> {
@@ -266,7 +278,7 @@ fn copy(
 /// Swaps the files just written for the ones of the earlier vocabulary.
 fn put_in_place(settings: &Path) -> Result<(), String> {
     let (new, kept) = (partial(settings), folder(settings));
-    let old = settings.join("omop-vocabulary.old");
+    let old = earlier(settings);
     let _ = std::fs::remove_dir_all(&old);
     let had = kept.exists();
     if had {
@@ -659,6 +671,18 @@ mod tests {
             Err(Failure::Because(why)) => why,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_earlier_vocabulary_is_put_back_after_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, kept) = (earlier(dir.path()), folder(dir.path()));
+        std::fs::create_dir(&old).unwrap();
+        clean_up(dir.path());
+        assert!(kept.exists() && !old.exists());
+        std::fs::create_dir(&old).unwrap();
+        clean_up(dir.path());
+        assert!(kept.exists() && !old.exists());
     }
 
     #[test]
