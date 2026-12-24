@@ -13,7 +13,7 @@ use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::{PageNote, ServerKind};
 use crate::http::FhirClient;
-use crate::progress::Progress;
+use crate::progress::{self, Kind, Progress};
 use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, MergeStats, id_and_updated, merge_file};
@@ -342,6 +342,7 @@ fn apply_manifest(
             ),
             None => println!("{t}: {total} resources, {files} files -> {}", out.display()),
         }
+        progress::output(Kind::Resources, t, &out, total);
         done.push((t.clone(), type_state(Some(transaction_time.clone()), total)));
     }
     // A type to export again in full loses its watermark, so a run that
@@ -493,7 +494,7 @@ fn download_job(
     let failed = AtomicBool::new(false);
     let progress: HashMap<&str, Progress> = files
         .iter()
-        .map(|&(t, _)| (t, Progress::new(t, None)))
+        .map(|&(t, _)| (t, Progress::new(t, listed_count(manifest, t))))
         .collect();
     let indexes: Vec<usize> = (0..files.len()).collect();
     let results = crate::work::parallel(&indexes, args.concurrency, |&i| {
@@ -534,6 +535,17 @@ fn download_job(
         by_type.insert(t.clone(), d);
     }
     Ok(by_type)
+}
+
+/// How many resources of a type the manifest's files have, when it says so
+/// for each of them.
+fn listed_count(manifest: &bulk::Manifest, resource_type: &str) -> Option<u64> {
+    manifest
+        .output
+        .iter()
+        .filter(|f| f.resource_type == resource_type)
+        .map(|f| f.count.as_ref()?.as_u64())
+        .sum()
 }
 
 /// Merge one type's downloaded files into OUT/<TYPE>.ndjson by id

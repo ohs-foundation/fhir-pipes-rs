@@ -18,7 +18,7 @@ Each file is written beside the target and renamed into place, so a file is neve
 | `--hapi-db` | off | Read a HAPI server's PostgreSQL database. |
 | `--server-kind` | `generic` | `generic`, `hapi`, `medplum` or `aidbox`. |
 
-A type that takes a while prints how many resources have arrived, at most every five seconds. A type that is split into windows (see [Parallel downloads](#parallel-downloads)) first prints its count.
+A type that takes a while prints how many resources have arrived, at most every five seconds. A type that is split into windows (see [Parallel downloads](#parallel-downloads)) first prints its count. For a program that shows progress, `--progress json` writes events ([progress.md](progress.md)).
 
 On Unix, SIGTERM or Ctrl-C stops a run once the requests in progress have ended. It removes its partial files, prints `stopped by signal` and exits 1. Types completed before the stop stay updated. A second signal exits at once and can leave partial files (`.<TYPE>…`) in `OUT`; they can hold patient data.
 

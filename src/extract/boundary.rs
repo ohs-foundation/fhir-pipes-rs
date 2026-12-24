@@ -18,6 +18,7 @@ use base64::Engine;
 use crate::error::{PipesError, Result};
 use crate::extract::cache::Cache;
 use crate::http::FhirClient;
+use crate::progress::{Progress, Task};
 use crate::report::Report;
 use crate::work::InOrder;
 
@@ -144,6 +145,7 @@ pub fn fetch_boundaries(
     let mut any_success = false;
     let mut order = InOrder::new(0);
     let mut breaker: Option<String> = None;
+    let progress = Progress::events_only(Task::Boundaries, None, Some(total as u64));
 
     crate::work::run(
         workers,
@@ -194,6 +196,7 @@ pub fn fetch_boundaries(
                         }
                     }
                 }
+                progress.add(1);
                 let done = cursor + 1;
                 if total >= PROGRESS_MIN_ITEMS && (done.is_multiple_of(interval) || done == total) {
                     eprintln!(

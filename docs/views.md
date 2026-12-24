@@ -36,6 +36,8 @@ fhir-pipes views test crates/sof/tests/spec
 - `--output parquet` writes typed columns. A value that does not fit its column type is written as null (an integral `5.0` in an `integer` column is written as `5`; `5.5` is not rounded). Each case is counted per column and printed on stderr at the end; the run does not fail. CSV and NDJSON write every value as it is.
 - With `--parquet-temporal native`, a dateTime in a `date` column is written as its date part as written (not converted to UTC), and partial dates (`2026`, `2026-06`) are floored to the start of the period.
 
+- `views run --progress json` writes progress events for another program to stderr ([progress.md](progress.md)).
+
 ## Checks
 
 - `views validate` and `views lint` exit 1 when they find problems. Both write findings as JSON (`--json`) or SARIF (`--sarif`), with the JSON pointer, line and column of what each is about.

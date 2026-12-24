@@ -14,43 +14,62 @@ use anyhow::{Context, Result};
 use crate::error::usage;
 use crate::fhir::chunks;
 use crate::fhir::ndjson::{Splitter, is_gz, read_text};
+use crate::progress::Progress;
 
 /// Read `files` in order and hand their resources to `f` a chunk at a time:
 /// an NDJSON file (`is_ndjson`) a chunk of lines at a time,
 /// parsed on `threads` threads, other files whole, several small ones
 /// together, up to a chunk's worth of resources. A Bundle or an array is
-/// handed on as its resources. Returns the number of resources.
+/// handed on as its resources. `progress` is told how far through the files'
+/// bytes the reading is; a gzip file counts once it is read. Returns the
+/// number of resources.
 pub(crate) fn for_each_chunk(
     files: &[PathBuf],
     threads: usize,
     keep_bundles: bool,
+    progress: &Progress,
     mut f: impl FnMut(Vec<serde_json::Value>) -> Result<()>,
 ) -> Result<usize> {
     let mut count = 0;
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|f| fs::metadata(f).map_or(0, |m| m.len()))
+        .collect();
+    let all: u64 = sizes.iter().sum();
+    // The bytes of the files before this one.
+    let mut before_file = 0;
     // Resources of JSON files not yet handed on.
     let mut pending = Vec::new();
-    for file in files {
+    for (file, size) in files.iter().zip(sizes) {
         if is_ndjson(file) {
             if !pending.is_empty() {
                 f(std::mem::take(&mut pending))?;
             }
             for chunk in chunks::open(file)? {
+                let chunk = chunk?;
                 let mut resources = Vec::new();
                 // A line that is not JSON is the input's fault.
-                for value in chunk?.values(threads).map_err(usage)? {
+                for value in chunk.values(threads).map_err(usage)? {
                     push_resource(value, &mut resources, keep_bundles);
                 }
-                count += resources.len();
+                let n = resources.len();
+                count += n;
                 f(resources)?;
+                let read = if is_gz(file) { 0 } else { chunk.end() };
+                progress.read_to(n, before_file + read, all);
             }
         } else {
             let before = pending.len();
             load_json_file(file, &mut pending, keep_bundles)?;
-            count += pending.len() - before;
+            let n = pending.len() - before;
+            count += n;
+            progress.read_to(n, before_file + size, all);
             if pending.len() >= chunks::CHUNK_LINES {
                 f(std::mem::take(&mut pending))?;
             }
         }
+        before_file += size;
+        progress.read_to(0, before_file, all);
     }
     if !pending.is_empty() {
         f(pending)?;

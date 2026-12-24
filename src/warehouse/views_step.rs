@@ -12,6 +12,7 @@ use fhir_pipes_sof::output::WriteSummary;
 use serde_json::Value;
 
 use crate::error::usage;
+use crate::progress::{self, Kind, Progress, Task};
 use crate::views::run::{View, ViewRows};
 
 use super::config::{Lookup, Settings};
@@ -105,15 +106,20 @@ pub(super) fn views_step(s: &Settings, stage: &stage::Stage) -> Result<ViewsDone
             println!("   {rtype}: none in the files; its views write empty tables");
             return Ok(0);
         }
+        let size = std::fs::metadata(ndjson(rtype)).map_or(0, |m| m.len());
+        let progress = Progress::events_only(Task::Views, Some(rtype), None);
         let mut n = 0;
         for chunk in crate::fhir::chunks::open(&ndjson(rtype))? {
             crate::stop::check()?;
-            let resources = chunk?.values(s.threads)?;
+            let chunk = chunk?;
+            let resources = chunk.values(s.threads)?;
             n += resources.len();
             rows.add(&resources, s.threads)?;
             drop(resources);
             rows_of(rows.take())?;
+            progress.read_to(chunk.len(), chunk.end(), size);
         }
+        progress.read_to(0, size, size);
         Ok(n)
     };
     let views_of = |idx: &[usize]| {
@@ -439,6 +445,8 @@ impl<'a> TableWriter<'a> {
             "   {} ({}) → parquet/{} ({n} rows)",
             v.name, v.resource, v.table
         );
+        let dir = self.s.parquet_dir().join(&v.table);
+        progress::output(Kind::Table, &v.table, &dir, n);
         self.mismatches
             .push((table.index, v.table.clone(), summary));
         if let Some(l) = &table.lookup {
