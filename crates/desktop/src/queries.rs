@@ -153,7 +153,7 @@ pub async fn read(
     rows: &BTreeMap<String, u64>,
 ) -> Result<Tables, String> {
     let since = Instant::now();
-    let answer = run(program, folder, SCHEMA, SCHEMA_ROWS)
+    let answer = run(program, &[folder.to_path_buf()], SCHEMA, SCHEMA_ROWS)
         .await
         .map_err(|wrong| wrong.message)?;
     let mut tables: Vec<Table> = Vec::new();
@@ -207,9 +207,14 @@ pub struct Wrong {
     pub at: Option<Range<usize>>,
 }
 
-/// Runs `sql` on the tables in `folder`, for its first `limit` rows. Dropping
+/// Runs `sql` on the tables in `folders`, for its first `limit` rows. Dropping
 /// the future stops it.
-pub async fn run(program: &Path, folder: &Path, sql: &str, limit: usize) -> Result<Answer, Wrong> {
+pub async fn run(
+    program: &Path,
+    folders: &[PathBuf],
+    sql: &str,
+    limit: usize,
+) -> Result<Answer, Wrong> {
     #[derive(Deserialize)]
     struct Column {
         name: String,
@@ -234,14 +239,11 @@ pub async fn run(program: &Path, folder: &Path, sql: &str, limit: usize) -> Resu
         length: Option<usize>,
     }
     let wrong = |message| Wrong { message, at: None };
-    let args: Vec<OsString> = vec![
-        "query".into(),
-        "--tables".into(),
-        folder.into(),
-        "--limit".into(),
-        limit.to_string().into(),
-        "-".into(),
-    ];
+    let mut args: Vec<OsString> = vec!["query".into()];
+    for folder in folders {
+        args.extend(["--tables".into(), folder.into()]);
+    }
+    args.extend(["--limit".into(), limit.to_string().into(), "-".into()]);
     // It can name a patient, and other users of the Mac can list arguments.
     let call = Call::new(args, Vec::new()).with_input(sql);
     let ended = end(start(program, call).map_err(wrong)?).await;
@@ -295,6 +297,20 @@ pub fn write_csv(answer: &Answer, path: &Path) -> Result<(), String> {
     written.map_err(|e| format!("Could not save the rows: {e}"))
 }
 
+/// A query as a part of another can be: without the `;` at its end, or the
+/// comments after that.
+pub fn without_semicolon(sql: &str) -> &str {
+    let mut sql = sql.trim_end();
+    while let Some((before, after)) = sql.rsplit_once(';') {
+        let comment = |line: &str| line.trim().is_empty() || line.trim().starts_with("--");
+        if !after.lines().all(comment) {
+            break;
+        }
+        sql = before.trim_end();
+    }
+    sql
+}
+
 /// The names and keywords in `sql`, in their order and in small letters.
 pub fn names_in(sql: &str) -> Vec<String> {
     let mut names = Vec::new();
@@ -327,9 +343,13 @@ pub fn names_in(sql: &str) -> Vec<String> {
 
 /// The tables that `sql` reads, in small letters, as DuckDB understands it.
 /// `None` when it cannot tell: it reads no SQL with mistakes or a `PIVOT`.
-pub async fn tables_read(program: &Path, folder: &Path, sql: &str) -> Option<BTreeSet<String>> {
+pub async fn tables_read(
+    program: &Path,
+    folders: &[PathBuf],
+    sql: &str,
+) -> Option<BTreeSet<String>> {
     let sql = format!("SELECT json_serialize_sql('{}')", sql.replace('\'', "''"));
-    let answer = run(program, folder, &sql, 1).await.ok()?;
+    let answer = run(program, folders, &sql, 1).await.ok()?;
     let parsed: Value = serde_json::from_str(answer.rows.first()?.first()?).ok()?;
     if parsed["error"] != Value::Bool(false) {
         return None;
@@ -676,12 +696,13 @@ mod tests {
         let program = script(
             dir.path(),
             &format!(
-                "test \"$*\" = \"query --tables $3 --limit 5 -\" || exit 2\n\
+                "test \"$*\" = \"query --tables $3 --tables /codes --limit 5 -\" || exit 2\n\
                  test \"$(cat)\" = \"$(printf -- '-- all\\nSELECT 1')\" || exit 3\n\
                  cat <<'E'\n{answer}\nE\n"
             ),
         );
-        let got = wait(run(&program, dir.path(), "-- all\nSELECT 1", 5)).unwrap();
+        let folders = [dir.path().to_path_buf(), "/codes".into()];
+        let got = wait(run(&program, &folders, "-- all\nSELECT 1", 5)).unwrap();
         assert_eq!(got.columns[0], ("n".to_string(), "BIGINT".to_string()));
         assert_eq!(got.rows, [["2", "2026-01-02"], ["", "x"]]);
         assert!(got.more);
@@ -696,7 +717,7 @@ mod tests {
                 dir.path(),
                 &format!("echo 'fhir-pipes: no such folder' >&2\necho '{out}'\nexit 1\n"),
             );
-            wait(run(&program, dir.path(), "SELECT nope", 5)).unwrap_err()
+            wait(run(&program, &folders, "SELECT nope", 5)).unwrap_err()
         };
         let bad = failing(
             r#"{"error":{"type":"Binder","message":"no nope","offset":7,"length":4,"line":1,"column":8}}"#,
@@ -756,6 +777,18 @@ done
 
         let none = wait(make(program, dir.path().into(), Vec::new(), |_| false));
         assert!(none.unwrap_err().contains("no resources of the types"));
+    }
+
+    #[test]
+    fn the_end_of_a_query_is_found() {
+        for (sql, without) in [
+            ("SELECT 1;\n; ", "SELECT 1"),
+            ("SELECT ';' -- a\n; -- b\n-- c", "SELECT ';' -- a"),
+            ("SELECT ';'", "SELECT ';'"),
+            ("SELECT 1 -- a; b", "SELECT 1 -- a; b"),
+        ] {
+            assert_eq!(without_semicolon(sql), without);
+        }
     }
 
     #[test]

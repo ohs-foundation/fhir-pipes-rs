@@ -34,8 +34,8 @@ pub enum Subject {
     },
     Query {
         sql: String,
-        /// The folder of the tables it reads, once there is one.
-        folder: Option<PathBuf>,
+        /// The folders of the tables it reads, once there are some.
+        folders: Vec<PathBuf>,
         tables: Vec<Table>,
     },
 }
@@ -76,7 +76,7 @@ pub async fn run(
     // Nothing is paid for when the draft could not be checked.
     let known_good = match &subject {
         Subject::View { .. } => starters().remove(0).json,
-        Subject::Query { folder: None, .. } => {
+        Subject::Query { folders, .. } if folders.is_empty() => {
             return Err("Choose an export or a warehouse that has tables first.".into());
         }
         Subject::Query { .. } => "SELECT 1".to_string(),
@@ -203,7 +203,7 @@ impl Subject {
                 Ok(view) => format!("{view:#}\n"),
                 Err(_) => draft.to_string(),
             },
-            Subject::Query { .. } => format!("{}\n", without_semicolon(draft)),
+            Subject::Query { .. } => format!("{}\n", queries::without_semicolon(draft)),
         }
     }
 }
@@ -219,31 +219,25 @@ async fn check(program: &Path, subject: &Subject, text: String) -> Vec<Problem> 
                 .await
                 .problems
         }
-        Subject::Query { folder, .. } => match folder {
-            Some(folder) => check_query(program, folder, &text).await,
-            None => Vec::new(),
-        },
+        Subject::Query { folders, .. } if folders.is_empty() => Vec::new(),
+        Subject::Query { folders, .. } => check_query(program, folders, &text).await,
     }
 }
 
 /// What DuckDB finds wrong with `sql` before it reads a row. The error of a
 /// run could quote a value, and is not for the model.
-async fn check_query(program: &Path, folder: &Path, sql: &str) -> Vec<Problem> {
+async fn check_query(program: &Path, folders: &[PathBuf], sql: &str) -> Vec<Problem> {
     const BEFORE: &str = "SELECT * FROM (\n";
-    let sql = without_semicolon(sql);
+    let sql = queries::without_semicolon(sql);
     // The query can end in a comment.
     let whole = format!("{BEFORE}{sql}\n) LIMIT 0");
-    let Err(wrong) = queries::run(program, folder, &whole, 1).await else {
+    let Err(wrong) = queries::run(program, folders, &whole, 1).await else {
         return Vec::new();
     };
     let start = wrong.at.and_then(|at| at.start.checked_sub(BEFORE.len()));
     let line = start.and_then(|start| Some(sql.get(..start)?.matches('\n').count() + 1));
     let place = line.map_or(String::new(), |line| format!("Line {line}: "));
     vec![Problem::error(format!("{place}{}", wrong.message))]
-}
-
-fn without_semicolon(sql: &str) -> &str {
-    sql.trim_end_matches(|c: char| c == ';' || c.is_whitespace())
 }
 
 /// All that is sent to draft `wish`, for the person to see. `problems` are
@@ -555,11 +549,11 @@ echo '{"columns":[],"rows":[],"truncated":false,"elapsed_ms":1}'"#;
                 ("Group".into(), "DATE".into()),
             ],
         };
-        let query = |folder| Wish {
+        let query = |folders| Wish {
             request: "the names".into(),
             subject: Subject::Query {
                 sql: String::new(),
-                folder,
+                folders,
                 tables: vec![table.clone()],
             },
         };
@@ -568,7 +562,7 @@ echo '{"columns":[],"rows":[],"truncated":false,"elapsed_ms":1}'"#;
             (200, reply(Provider::Claude, &text))
         };
 
-        let wish = query(Some(dir.path().to_path_buf()));
+        let wish = query(vec![dir.path().to_path_buf()]);
         let replies = vec![
             answer("SELECT id,\n  nam FROM patients;"),
             answer("SELECT name FROM patients;\n"),
@@ -586,7 +580,7 @@ echo '{"columns":[],"rows":[],"truncated":false,"elapsed_ms":1}'"#;
             sent[1]
         );
 
-        let (draft, _, _) = self::draft(&program, query(None), Vec::new());
+        let (draft, _, _) = self::draft(&program, query(Vec::new()), Vec::new());
         assert!(draft.unwrap_err().contains("Choose an export"));
     }
 }

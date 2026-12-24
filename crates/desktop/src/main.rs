@@ -8,6 +8,8 @@ mod builder;
 mod builder_pane;
 mod cases;
 mod checks;
+mod codes;
+mod codes_page;
 mod conversion_editor;
 mod conversions;
 mod conversions_page;

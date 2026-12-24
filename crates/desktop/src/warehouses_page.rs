@@ -12,6 +12,7 @@ use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Task, Wind
 
 use jiff::Timestamp;
 
+use crate::codes;
 use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
 use crate::progress::Progress;
@@ -247,6 +248,14 @@ impl WarehousesPage {
             .collect::<Result<_, _>>()?;
         let queries = saved_in(&own_folder(&self.settings))?;
         warehouse.check(&library.views, &queries)?;
+        let queries =
+            queries
+                .into_iter()
+                .map(|query| match warehouse.queries.contains(&query.name()) {
+                    true => codes::with_rows(&self.settings, query),
+                    false => Ok(query),
+                });
+        let queries = queries.collect::<Result<Vec<_>, _>>()?;
         warehouse.prepare(server, &views, &queries)
     }
 
