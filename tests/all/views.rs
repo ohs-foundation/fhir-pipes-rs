@@ -1048,3 +1048,22 @@ fn the_desktop_apps_starter_views_lint_and_run_together() {
     let observations = fs::read_to_string(out.join("Observations.csv")).unwrap();
     assert!(observations.contains("71.5,kg"), "{observations}");
 }
+
+#[test]
+fn a_types_fields_are_listed_for_other_programs() {
+    let out = views()
+        .args(["fields", "Patient", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let types: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let fields = types["fields"]["Patient"].as_array().unwrap();
+    assert!(fields.iter().any(|field| field["name"] == "birthDate"));
+    assert!(types["fields"]["HumanName"].is_array());
+
+    views()
+        .args(["fields", "Patients"])
+        .assert()
+        .code(2)
+        .stderr(contains("Patients is not a FHIR type"));
+}

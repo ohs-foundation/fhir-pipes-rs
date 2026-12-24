@@ -57,7 +57,14 @@ The Views page lists the ViewDefinitions the app comes with and the person's own
 are the JSON files in `views` in the settings folder and in folders they add
 (`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each.
 
-Opening a view shows its JSON. After each edit it is checked again and run on the first
+Opening a view shows the builder. Its left side lists the fields of the resource type and
+how many of the sample's resources have each; clicking one adds a column for it, in the
+list of the view that holds the field if there is one. The right side has the resource
+type, the conditions, and the columns with their problems. "Add a list, one row per item…"
+adds a `forEach`. Each change is made to the view's JSON, which is under JSON. "Undo"
+takes back the last one. Parts of a view that the builder does not know are kept.
+
+After each edit it is checked again and run on the first
 500 resources of an export's folder, with the time the run took. Mistakes are marked in
 the text, and rows from before an error stay until it is fixed. Clicking a row shows the
 resource it came from. The file changes only on Save, which asks first if another
@@ -71,7 +78,8 @@ fields the view's paths name, and warns that what is left can still identify a p
 They are saved in `tests` beside the view, in a file of the same name, in the format
 [`fhir-pipes views test`](../../docs/views.md#tests) runs.
 
-`src/trial.rs` does the checking and running, on private temporary files that are
+The fields come from `fhir-pipes views fields`. `src/fields.rs` makes them a tree and
+`src/builder.rs` makes the changes to a view. `src/trial.rs` does the checking and running, on private temporary files that are
 deleted afterwards.
 
 ## Tables
