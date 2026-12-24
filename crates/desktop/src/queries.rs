@@ -26,6 +26,11 @@ const SCHEMA: &str = "SELECT table_name, column_name, data_type FROM information
 /// More columns than all the tables together have.
 const SCHEMA_ROWS: usize = 100_000;
 
+/// The column that a warehouse of the app splits its tables by when it has no
+/// settings file. `fhir-pipes refresh` needs one, and this one is always
+/// empty, so it is not shown.
+pub const UNSPLIT: &str = "partition_key";
+
 /// Where the tables of a query are from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -161,6 +166,10 @@ pub async fn read(
         let [table, column, ty] = row.as_slice() else {
             continue;
         };
+        let empty = format!("{UNSPLIT}=__HIVE_DEFAULT_PARTITION__");
+        if column == UNSPLIT && folder.join(table).join(empty).is_dir() {
+            continue;
+        }
         let column = (column.clone(), ty.clone());
         match tables.last_mut().filter(|last| last.name == *table) {
             Some(last) => last.columns.push(column),
@@ -269,13 +278,27 @@ pub async fn run(program: &Path, folder: &Path, sql: &str, limit: usize) -> Resu
         Value::String(text) => text,
         other => other.to_string(),
     };
+    let mut columns: Vec<_> = good.columns.into_iter().map(|c| (c.name, c.ty)).collect();
+    let mut rows: Vec<Vec<String>> = good
+        .rows
+        .into_iter()
+        .map(|row| row.into_iter().map(text).collect())
+        .collect();
+    // `SELECT *` has it too.
+    let empty = |i: &usize| {
+        rows.iter()
+            .all(|row| row.get(*i).is_none_or(String::is_empty))
+    };
+    let unsplit = columns.iter().position(|(name, _)| name == UNSPLIT);
+    if let Some(i) = unsplit.filter(empty) {
+        columns.remove(i);
+        for row in rows.iter_mut().filter(|row| i < row.len()) {
+            row.remove(i);
+        }
+    }
     Ok(Answer {
-        columns: good.columns.into_iter().map(|c| (c.name, c.ty)).collect(),
-        rows: good
-            .rows
-            .into_iter()
-            .map(|row| row.into_iter().map(text).collect())
-            .collect(),
+        columns,
+        rows,
         more: good.truncated,
         took: Duration::try_from_secs_f64(good.elapsed_ms / 1_000.).unwrap_or(ended.took),
     })
@@ -709,6 +732,40 @@ mod tests {
         let outside = failing(r#"{"error":{"message":"m","offset":99,"length":4}}"#);
         assert_eq!(outside.at, None);
         assert_eq!(failing("").message, "no such folder");
+    }
+
+    #[test]
+    fn the_column_of_tables_that_are_not_split_is_not_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let split = |table: &str, value: &str| {
+            let part = dir.path().join(table).join(format!("{UNSPLIT}={value}"));
+            std::fs::create_dir_all(part).unwrap();
+        };
+        split("visits", "__HIVE_DEFAULT_PARTITION__");
+        split("own", "a");
+        let answering = |columns: &str, rows: &str| {
+            let answer = format!(
+                r#"{{"columns":[{columns}],"rows":[{rows}],"truncated":false,"elapsed_ms":1}}"#
+            );
+            script(dir.path(), &format!("cat <<'E'\n{answer}\nE\n"))
+        };
+
+        let schema = r#"["own","id","VARCHAR"],["own","partition_key","VARCHAR"],
+            ["visits","id","VARCHAR"],["visits","partition_key","VARCHAR"]"#;
+        let program = answering("", schema);
+        let tables = wait(read(&program, dir.path(), &BTreeMap::new())).unwrap();
+        let columns: Vec<usize> = tables.tables.iter().map(|t| t.columns.len()).collect();
+        assert_eq!(columns, [2, 1]);
+
+        let names = r#"{"name":"id","type":"VARCHAR"},{"name":"partition_key","type":"VARCHAR"},
+            {"name":"n","type":"BIGINT"}"#;
+        let columns = |rows: &str| {
+            let got = wait(run(&answering(names, rows), dir.path(), "SELECT", 5)).unwrap();
+            assert!(got.rows.iter().all(|row| row.len() == got.columns.len()));
+            (got.columns.len(), got.rows[0].last().cloned().unwrap())
+        };
+        assert_eq!(columns(r#"["a",null,1],["b",null,2]"#), (2, "1".into()));
+        assert_eq!(columns(r#"["a",null,1],["b","x",2]"#), (3, "1".into()));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! `packages` feature), or from the R4 and R5 core types built into
 //! fhir-pipes-sof ([`CoreTypes`]), which needs no package.
 
-use fhir_pipes_sof::fhir_model::{self, ElementType, Kind};
+use fhir_pipes_sof::fhir_model::{self, ElementType, Kind, Release};
 
 /// The shape of a resolved FHIR element, for column-selector validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +38,14 @@ pub trait ElementModel {
 
 /// The FHIR R4 and R5 core types built into fhir-pipes-sof, as one model (see
 /// its `fhir_model`). An element whose type differs between the versions is
-/// known to exist, but not what it holds.
+/// known to exist, but not what it holds; one that repeats in only one of them,
+/// not whether it repeats.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CoreTypes;
+
+/// [`CoreTypes`] for a view that is for one release, whose lists are known.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CoreTypesOf(pub(crate) Release);
 
 impl CoreTypes {
     /// The type or backbone element whose elements follow `path`.
@@ -51,6 +56,11 @@ impl CoreTypes {
             owner = fhir_model::element_owner(&owner, step)?.to_string();
         }
         Some(owner)
+    }
+
+    fn repeats_only_in(root: &str, path: &[&str]) -> Option<Release> {
+        let (name, parent) = path.split_last()?;
+        fhir_model::repeats_only_in(&Self::owner(root, parent)?, name)
     }
 
     /// The last element of `path`: whether it repeats and its type, by its
@@ -99,7 +109,10 @@ impl ElementModel for CoreTypes {
     }
 
     fn is_array(&self, root: &str, path: &[&str]) -> Option<bool> {
-        Self::last(root, path).map(|(repeats, ..)| repeats)
+        let (repeats, ..) = Self::last(root, path)?;
+        Self::repeats_only_in(root, path)
+            .is_none()
+            .then_some(repeats)
     }
 
     fn is_choice(&self, root: &str, path: &[&str]) -> bool {
@@ -117,6 +130,27 @@ impl ElementModel for CoreTypes {
             }
             _ => ElementKind::Complex,
         })
+    }
+}
+
+impl ElementModel for CoreTypesOf {
+    fn element_names(&self, root: &str, path: &[&str]) -> Option<Vec<String>> {
+        CoreTypes.element_names(root, path)
+    }
+
+    fn is_array(&self, root: &str, path: &[&str]) -> Option<bool> {
+        match CoreTypes::repeats_only_in(root, path) {
+            Some(release) => Some(release == self.0),
+            None => CoreTypes.is_array(root, path),
+        }
+    }
+
+    fn is_choice(&self, root: &str, path: &[&str]) -> bool {
+        CoreTypes.is_choice(root, path)
+    }
+
+    fn kind(&self, root: &str, path: &[&str]) -> Option<ElementKind> {
+        CoreTypes.kind(root, path)
     }
 }
 
