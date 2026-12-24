@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -14,6 +15,14 @@ use serde::{Deserialize, Serialize};
 /// Names the fhir-pipes binary to run, in place of the one next to this
 /// program or on the PATH.
 pub const PROGRAM_ENV: &str = "FHIR_PIPES_BIN";
+
+/// How many started programs have not ended.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a program this app started is still running.
+pub fn running() -> bool {
+    RUNNING.load(Ordering::Relaxed) > 0
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
@@ -68,6 +77,7 @@ impl Call {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
+        RUNNING.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = async_channel::unbounded();
         let readers = [
             forward_lines(
@@ -93,6 +103,7 @@ impl Call {
             // Both pipes are closed, so the program has exited or is about to.
             let mut state = state.lock().unwrap();
             let status = state.child.wait();
+            RUNNING.fetch_sub(1, Ordering::Relaxed);
             let _ = events.send_blocking(Event::Ended(outcome(status, state.stopped)));
         });
         Ok((run, receiver))
@@ -235,6 +246,7 @@ pub mod tests {
         let started = Instant::now();
         let (run, events) = call().start(&program).unwrap();
         assert_eq!(events.recv_blocking().unwrap(), Event::Out("first".into()));
+        assert!(running());
         run.stop();
         assert_eq!(collect(&events).1, Outcome::Stopped);
         assert!(started.elapsed() < Duration::from_secs(20));

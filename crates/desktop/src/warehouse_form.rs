@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use crate::servers::{Server, is_postgres_url, new_id};
+use crate::settings::typed_folder;
 use crate::ui::{Message, body, choose_path, header, labelled, muted, page};
 use crate::views::View;
 use crate::warehouses::{Source, Warehouse, Warehouses};
@@ -147,7 +148,7 @@ impl WarehouseForm {
             source: self
                 .source(cx)
                 .ok_or("Choose where the resources come from.")?,
-            folder: text(&self.folder).into(),
+            folder: typed_folder(&text(&self.folder)),
             // One that was removed since is left out.
             views: self
                 .views

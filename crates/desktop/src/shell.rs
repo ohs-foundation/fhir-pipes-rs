@@ -9,6 +9,8 @@ use gpui_kit::{AnyElement, App, Context, Entity, TestSupportExt as _, Window, di
 
 use crate::export_page::{self, ExportPage};
 use crate::jobs_page::{self, JobsPage};
+use crate::menus;
+use crate::process;
 use crate::queries_page::QueriesPage;
 use crate::servers_page::{ServersChanged, ServersPage};
 use crate::settings_page::{OpenSettings, SettingsPage};
@@ -138,13 +140,13 @@ impl Shell {
             },
         )
         .detach();
-        // The window closes once a view or query with edits is saved or given up.
         let shell = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
+        let may_close = move |window: &mut Window, cx: &mut App| {
             shell
                 .update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
-        });
+        };
+        menus::close_when(may_close, window, cx);
         let shell = cx.weak_entity();
         App::on_action(cx, move |_: &OpenSettings, cx| {
             let _ = shell.update(cx, |this, cx| {
@@ -172,8 +174,10 @@ impl Shell {
         }
     }
 
+    /// Whether the window can close now. Else it closes once each view and
+    /// query with edits is saved or given up, and what is running may be
+    /// stopped. It asks about one after the other.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Asks about one after the other, and then closes.
         if self.views.update(cx, |views, cx| views.changed(cx)) {
             self.go(Place::Views, window, cx);
             let shell = cx.weak_entity();
@@ -189,6 +193,10 @@ impl Shell {
             self.close_queries(window, cx);
             return false;
         }
+        if process::running() {
+            menus::close(window, cx);
+            return false;
+        }
         true
     }
 
@@ -197,9 +205,8 @@ impl Shell {
         if self.queries.update(cx, |queries, cx| queries.changed(cx)) {
             self.go(Place::Queries, window, cx);
         }
-        self.queries.update(cx, |queries, cx| {
-            queries.leave(|window, _| window.remove_window(), window, cx)
-        });
+        self.queries
+            .update(cx, |queries, cx| queries.leave(menus::close, window, cx));
     }
 
     fn servers_changed(
