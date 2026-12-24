@@ -182,6 +182,11 @@ impl QueryEditor {
         self.editor.read(cx).value().to_string()
     }
 
+    /// Whether its file was deleted, and it has no edits to keep.
+    pub fn is_gone(&self, cx: &Context<Self>) -> bool {
+        self.path.as_ref().is_some_and(|path| !path.exists()) && !self.changed(cx)
+    }
+
     /// Whether there is something that is not saved.
     pub fn changed(&self, cx: &Context<Self>) -> bool {
         let text = self.text(cx);

@@ -111,6 +111,7 @@ impl QueryTables {
             self.from = None;
             self.made = None;
             self.state = State::Empty;
+            cx.notify();
         }
         if self.from.is_none() {
             let saved = Workbench::read(&self.settings).ok();

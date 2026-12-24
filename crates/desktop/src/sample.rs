@@ -20,7 +20,7 @@ const QUERY: &str = "\
 SELECT
   c.condition,
   count(DISTINCT c.patient_id) AS patients,
-  round(avg(o.value_number)) AS average_systolic
+  round(avg(o.value_number))::INTEGER AS average_systolic
 FROM conditions c
 JOIN observations o ON o.patient_id = c.patient_id
 WHERE o.observation_code = '8480-6'

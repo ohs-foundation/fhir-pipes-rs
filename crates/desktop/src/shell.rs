@@ -436,6 +436,39 @@ mod tests {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{MouseButton, TestAppContext};
 
+    #[gpui_kit::test]
+    fn the_sample_opens_its_query_and_can_be_opened_again(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let shell = cx.new(|cx| Shell::new(dir.path(), window, cx));
+            Root::new(shell, window, cx)
+        });
+        let click = |label: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let button = window.find_by_label(label).bounds().center();
+                window.pointer_down(button, MouseButton::Left, cx);
+                window.pointer_up(button, MouseButton::Left, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click("Try sample data", cx);
+        assert!(sample::is_there(dir.path()));
+        // The query is open: its page has the button that runs it.
+        click("Run", cx);
+        click("Start", cx);
+        click("Open the query", cx);
+        click("Run", cx);
+        click("Start", cx);
+        click("Remove", cx);
+        assert!(!sample::is_there(dir.path()));
+        // Its query is closed, and there is a list again.
+        click("Queries", cx);
+        click("New query", cx);
+    }
+
     /// Adds a server through the form, from the export page. The test
     /// platform has no Keychain, so starting the export then stops at the
     /// missing secret.

@@ -37,6 +37,12 @@ impl QueriesPage {
 
     /// The page was opened: files may have changed since.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
+        // Such as the sample's, once it is removed.
+        if let Some((editor, _)) = &self.editor
+            && editor.update(cx, |editor, cx| editor.is_gone(cx))
+        {
+            self.editor = None;
+        }
         if self.editor.is_some() {
             self.tables.update(cx, |tables, cx| tables.shown(cx));
         }
@@ -73,19 +79,20 @@ impl QueriesPage {
         cx: &mut Context<Self>,
     ) {
         let page = cx.weak_entity();
-        self.leave(
-            move |window, cx| {
-                let _ = page.update(cx, |this, cx| {
-                    this.tables.update(cx, |tables, cx| tables.choose(from, cx));
-                    this.open(Some(saved), window, cx);
-                    if let Some((editor, _)) = &this.editor {
-                        editor.update(cx, |editor, cx| editor.run_when_ready(cx));
-                    }
-                });
-            },
-            window,
-            cx,
-        );
+        let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.tables.update(cx, |tables, cx| tables.choose(from, cx));
+            this.open(Some(saved), window, cx);
+            if let Some((editor, _)) = &this.editor {
+                editor.update(cx, |editor, cx| editor.run_when_ready(cx));
+            }
+        };
+        // With nothing to ask, this is done while the page is being updated.
+        let then = move |window: &mut Window, cx: &mut App| {
+            window.defer(cx, move |window, cx| {
+                let _ = page.update(cx, |this, cx| show(this, window, cx));
+            });
+        };
+        self.leave(then, window, cx);
     }
 
     /// Whether a query has edits that are not saved.
