@@ -25,7 +25,7 @@ FROM conditions c
 JOIN observations o ON o.patient_id = c.patient_id
 WHERE o.observation_code = '8480-6'
 GROUP BY c.condition
-ORDER BY patients DESC
+ORDER BY patients DESC, c.condition
 ";
 
 const GIVEN: [(&str, &str); 16] = [
