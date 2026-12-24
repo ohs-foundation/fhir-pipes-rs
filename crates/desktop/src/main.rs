@@ -2,6 +2,8 @@
 // ABOUTME: Started directly, or as `fhir-pipes desktop` when installed next to fhir-pipes.
 
 mod export;
+mod server_form;
+mod servers;
 mod window;
 
 use gpui_kit::{
@@ -17,7 +19,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(760.), px(620.)),
+                    size(px(760.), px(700.)),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
@@ -27,7 +29,7 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| window::ExportWindow::new(window, cx))
+                cx.new(|cx| window::ExportWindow::new(&servers::settings_dir(), window, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -1796,6 +1796,8 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "libc",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,4 +1,4 @@
-// ABOUTME: Runs `fhir-pipes export` as a subprocess and reports its output lines and exit.
+// ABOUTME: Runs `fhir-pipes export` or `check` as a subprocess and reports its output lines and exit.
 // ABOUTME: Holds no window code, so it is tested without one.
 
 use std::ffi::OsString;
@@ -10,6 +10,8 @@ use std::thread;
 
 use async_channel::{Receiver, Sender};
 
+use crate::servers::{AUTH_ENV, Server};
+
 /// Names the fhir-pipes binary to run, in place of the one next to this
 /// program or on the PATH.
 pub const PROGRAM_ENV: &str = "FHIR_PIPES_BIN";
@@ -17,7 +19,7 @@ pub const PROGRAM_ENV: &str = "FHIR_PIPES_BIN";
 /// What the window asks to have downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
-    pub server: String,
+    pub server: Server,
     pub types: Vec<String>,
     pub out: PathBuf,
     pub incremental: bool,
@@ -40,21 +42,20 @@ impl Export {
     /// The export for the text typed into the window, or what is missing
     /// from it. Types are separated by commas or spaces.
     pub fn from_fields(
-        server: &str,
+        server: Option<&Server>,
         types: &str,
         out: &str,
         incremental: bool,
     ) -> Result<Export, &'static str> {
-        let server = server.trim();
         let out = out.trim();
         let types: Vec<String> = types
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .collect();
-        if server.is_empty() {
-            return Err("Enter the FHIR server's base URL.");
-        }
+        let Some(server) = server else {
+            return Err("Add a server first.");
+        };
         if types.is_empty() {
             return Err("Enter at least one resource type, such as Patient.");
         }
@@ -62,16 +63,16 @@ impl Export {
             return Err("Choose an output folder.");
         }
         Ok(Export {
-            server: server.to_string(),
+            server: server.clone(),
             types,
             out: PathBuf::from(out),
             incremental,
         })
     }
 
-    fn args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["export".into(), "--server".into()];
-        args.push(self.server.clone().into());
+    /// The command for this export, signing in with `secret`.
+    pub fn call(&self, secret: Option<&str>) -> Call {
+        let mut args = server_args("export", &self.server);
         for t in &self.types {
             args.push("--type".into());
             args.push(t.into());
@@ -81,14 +82,52 @@ impl Export {
         if self.incremental {
             args.push("--incremental".into());
         }
-        args
+        Call {
+            args,
+            env: self.server.env(secret),
+        }
     }
+}
 
-    /// Start `program` on this export. Credentials are not arguments: the
-    /// program reads the `FHIR_PIPES_*` variables this process was given.
+/// The command that tests the connection to `server`.
+pub fn check(server: &Server, secret: Option<&str>) -> Call {
+    Call {
+        args: server_args("check", server),
+        env: server.env(secret),
+    }
+}
+
+fn server_args(command: &str, server: &Server) -> Vec<OsString> {
+    [
+        command,
+        "--server",
+        &server.url,
+        "--server-kind",
+        server.kind.flag(),
+    ]
+    .map(OsString::from)
+    .into()
+}
+
+/// A fhir-pipes command line and the variables that carry its credentials.
+/// Not `Debug`, so that a secret is not printed by accident.
+pub struct Call {
+    args: Vec<OsString>,
+    env: Vec<(&'static str, String)>,
+}
+
+impl Call {
+    /// Start `program`. Credentials are in its environment, not its
+    /// arguments, which other programs can list. Those this process was
+    /// given are left out: only the saved server's are used.
     pub fn start(&self, program: &Path) -> std::io::Result<(Run, Receiver<Event>)> {
-        let mut child = Command::new(program)
-            .args(self.args())
+        let mut command = Command::new(program);
+        for name in AUTH_ENV {
+            command.env_remove(name);
+        }
+        let mut child = command
+            .args(&self.args)
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -121,7 +160,7 @@ struct State {
     stopped: bool,
 }
 
-/// A started export.
+/// A started command.
 pub struct Run(Arc<Mutex<State>>);
 
 impl Run {
@@ -186,17 +225,27 @@ pub fn program() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::servers::SignIn;
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    fn export(out: &Path) -> Export {
+    fn server() -> Server {
+        Server {
+            url: "https://example.org/fhir".into(),
+            sign_in: SignIn::Token,
+            ..Server::default()
+        }
+    }
+
+    fn export(out: &Path) -> Call {
         Export::from_fields(
-            " https://example.org/fhir ",
+            Some(&server()),
             "Patient, Encounter\nObservation",
             out.to_str().unwrap(),
             true,
         )
         .unwrap()
+        .call(Some("s3cret"))
     }
 
     /// A program that stands in for fhir-pipes.
@@ -219,10 +268,11 @@ mod tests {
 
     #[test]
     fn missing_fields_are_named() {
+        let server = server();
         let missing = |s, t, o| Export::from_fields(s, t, o, false).unwrap_err();
-        assert!(missing(" ", "Patient", "/tmp/x").contains("server"));
-        assert!(missing("https://x", " , ", "/tmp/x").contains("resource type"));
-        assert!(missing("https://x", "Patient", "").contains("folder"));
+        assert!(missing(None, "Patient", "/tmp/x").contains("server"));
+        assert!(missing(Some(&server), " , ", "/tmp/x").contains("resource type"));
+        assert!(missing(Some(&server), "Patient", "").contains("folder"));
     }
 
     #[test]
@@ -234,9 +284,32 @@ mod tests {
         assert_eq!(outcome, Outcome::Succeeded);
         assert_eq!(
             lines.join(" "),
-            "export --server https://example.org/fhir --type Patient --type Encounter \
+            "export --server https://example.org/fhir --server-kind generic --type Patient --type Encounter \
              --type Observation --out /data/raw --incremental"
         );
+    }
+
+    #[test]
+    fn the_secret_is_in_the_environment_and_inherited_credentials_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        // HOME stands in for a variable this process was given and passes on.
+        let program = script(
+            dir.path(),
+            r#"echo "$*"; echo "token=$FHIR_PIPES_TOKEN home=${HOME:+set}""#,
+        );
+        let (_run, events) = check(&server(), Some("s3cret")).start(&program).unwrap();
+        assert_eq!(
+            collect(&events).0,
+            [
+                "check --server https://example.org/fhir --server-kind generic",
+                "token=s3cret home=set"
+            ]
+        );
+        // SAFETY: no other test reads or sets this variable.
+        unsafe { std::env::set_var("FHIR_PIPES_PASSWORD", "inherited") };
+        let program = script(dir.path(), r#"echo "password=$FHIR_PIPES_PASSWORD""#);
+        let (_run, events) = check(&server(), Some("s3cret")).start(&program).unwrap();
+        assert_eq!(collect(&events).0, ["password="]);
     }
 
     #[test]
