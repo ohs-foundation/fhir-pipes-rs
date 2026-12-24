@@ -11,8 +11,8 @@ use crate::omop::find_program;
 /// own rclone settings are not read or changed.
 const REMOTE: &str = "fhirpipes";
 
-pub const NO_RCLONE: &str = "The upload needs the program rclone, which is not installed. \
-     Install it with `brew install rclone`, or turn the upload off.";
+pub const NO_RCLONE: &str = "The upload needs the program rclone, which comes with the app and is \
+     missing. Install the app again, or turn the upload off.";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
