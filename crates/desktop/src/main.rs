@@ -47,6 +47,8 @@ mod ui;
 mod view_editor;
 mod views;
 mod views_page;
+mod vocabulary;
+mod vocabulary_page;
 mod warehouse_form;
 mod warehouses;
 mod warehouses_page;

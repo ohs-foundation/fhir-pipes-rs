@@ -8,5 +8,6 @@ SELECT * FROM (VALUES
   ('http://unitsofmeasure.org', 'UCUM', 1),
   ('http://hl7.org/fhir/sid/icd-10', 'ICD10', 2),
   ('http://hl7.org/fhir/sid/icd-10-cm', 'ICD10CM', 2),
+  ('http://www.ama-assn.org/go/cpt', 'CPT4', 2),
   ('http://www.whocc.no/atc', 'ATC', 3)
 ) AS s(system, vocabulary_id, priority)

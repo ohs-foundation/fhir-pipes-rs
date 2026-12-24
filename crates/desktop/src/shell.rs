@@ -216,7 +216,7 @@ impl Shell {
             (Place::Exports, self.exports.read(cx).running()),
             (Place::Tables, self.tables.read(cx).busy()),
             (Place::Warehouses, self.warehouses.read(cx).busy()),
-            (Place::Omop, self.omop.read(cx).busy()),
+            (Place::Omop, self.omop.read(cx).busy(cx)),
             (Place::Sources, self.sources.read(cx).busy(cx)),
         ];
         let busy: Vec<Place> = busy.into_iter().filter(|b| b.1).map(|b| b.0).collect();
