@@ -58,6 +58,8 @@ pub enum Origin {
     New(PathBuf),
     /// It comes with the app and cannot be changed.
     Included,
+    /// It is from the guide with this name and version, and cannot be changed.
+    Guide(String),
 }
 
 impl Origin {
@@ -65,8 +67,13 @@ impl Origin {
     fn file(&self) -> Option<&Path> {
         match self {
             Origin::File(path) | Origin::New(path) => Some(path),
-            Origin::Included => None,
+            Origin::Included | Origin::Guide(_) => None,
         }
+    }
+
+    /// It can only be read, or copied.
+    fn fixed(&self) -> bool {
+        self.file().is_none()
     }
 }
 
@@ -156,10 +163,10 @@ impl ViewEditor {
         };
         let ai = cx.new(|cx| AiPanel::new(settings, subject, window, cx));
         let builder = cx.new(|cx| BuilderPane::new(text.clone(), window, cx));
-        builder.update(cx, |builder, _| builder.fixed = origin == Origin::Included);
+        builder.update(cx, |builder, _| builder.fixed = origin.fixed());
         let subscriptions = [
             cx.subscribe_in(&ai, window, |this, _, draft: &Drafted, window, cx| {
-                if this.origin == Origin::Included {
+                if this.origin.fixed() {
                     this.edit_copy(cx);
                 }
                 this.take_draft(draft.0.clone(), window, cx);
@@ -192,7 +199,7 @@ impl ViewEditor {
             name: None,
             saved: match origin {
                 Origin::New(_) => String::new(),
-                Origin::File(_) | Origin::Included => text,
+                Origin::File(_) | Origin::Included | Origin::Guide(_) => text,
             },
             // For a new view it is the quickest start, when it can be used.
             ai_open: matches!(origin, Origin::New(_)) && !is_narrow(window) && ai.read(cx).ready(),
@@ -241,7 +248,7 @@ impl ViewEditor {
     }
 
     fn text_changed(&self, cx: &Context<Self>) -> bool {
-        self.origin != Origin::Included && self.text(cx) != self.saved
+        !self.origin.fixed() && self.text(cx) != self.saved
     }
 
     /// Whether there is something that is not saved.
@@ -476,7 +483,7 @@ impl ViewEditor {
         let (path, expected) = match &self.origin {
             Origin::File(path) => (path.clone(), Some(self.saved.clone())),
             Origin::New(path) => (path.clone(), None),
-            Origin::Included => return,
+            Origin::Included | Origin::Guide(_) => return,
         };
         let on_disk = std::fs::read_to_string(&path).ok();
         if on_disk.is_none() || on_disk == expected {
@@ -580,6 +587,10 @@ impl ViewEditor {
     /// Goes on with a copy of an included view in the person's own folder.
     fn edit_copy(&mut self, cx: &mut Context<Self>) {
         let file = own_folder(&self.settings).join(format!("{}.json", self.name()));
+        let of = match &self.origin {
+            Origin::Guide(_) => "the guide's",
+            _ => "the included one",
+        };
         self.origin = Origin::New(file);
         self.saved = String::new();
         self.builder.update(cx, |builder, cx| {
@@ -588,7 +599,7 @@ impl ViewEditor {
         });
         self.reread_tests(cx);
         self.message = Message::Info(
-            "This is now your copy. Once saved, it is used in place of the included one.".into(),
+            format!("This is now your copy. Once saved, it is used in place of {of}.").into(),
         );
         cx.notify();
     }
@@ -611,7 +622,7 @@ impl ViewEditor {
         match (&self.name, &self.origin) {
             (Some(name), _) => name.clone(),
             (None, Origin::File(path) | Origin::New(path)) => file_name(path),
-            (None, Origin::Included) => "View".to_string(),
+            (None, Origin::Included | Origin::Guide(_)) => "View".to_string(),
         }
     }
 
@@ -660,6 +671,7 @@ impl ViewEditor {
         let note = match &self.origin {
             Origin::File(path) | Origin::New(path) => short(path),
             Origin::Included => "Comes with the app".to_string(),
+            Origin::Guide(label) => format!("From {label}"),
         };
         let header = header_marked(
             back,
@@ -697,7 +709,7 @@ impl ViewEditor {
             });
         let header = header.child(modes);
         let header = match self.origin {
-            Origin::Included => header.child(
+            Origin::Included | Origin::Guide(_) => header.child(
                 Button::new("copy-view")
                     .label("Edit a copy")
                     .on_click(cx.listener(|this, _, _, cx| this.edit_copy(cx))),
@@ -979,7 +991,7 @@ impl ViewEditor {
                     .py(px(8.))
                     .child(section(source.title.clone()).truncate())
                     .child(muted("where this row came from", cx).flex_1())
-                    .when(self.origin != Origin::Included, |this| {
+                    .when(!self.origin.fixed(), |this| {
                         this.child(
                             Button::new("keep")
                                 .small()
@@ -1028,7 +1040,7 @@ impl Render for ViewEditor {
                         .h_full()
                         .appearance(false)
                         .bordered(false)
-                        .readonly(self.origin == Origin::Included)
+                        .readonly(self.origin.fixed())
                         .aria_label("The view's JSON"),
                 ),
             )

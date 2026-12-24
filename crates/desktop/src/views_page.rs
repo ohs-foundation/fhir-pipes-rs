@@ -1,12 +1,12 @@
 // ABOUTME: The page that lists the views by folder, with what is wrong with each, and opens and starts them.
-// ABOUTME: One is written in view_editor.rs; tables are made from them on the tables page.
+// ABOUTME: Guides are linked here for their views. One is written in view_editor.rs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription,
@@ -16,16 +16,21 @@ use serde_json::{Value, json};
 
 use crate::cases::TestFile;
 use crate::checks::{Checks, count_badge};
+use crate::guides::{self, Guide};
+use crate::jobs::local_time;
+use crate::package::{newest, web_page};
 use crate::process;
 use crate::settings::make_private_dir;
 use crate::tables::types_in;
 use crate::trial;
 use crate::ui::{
-    Col, Message, Tone, badge, body, card, header, header_under, labelled, list_head, list_row,
-    muted, page,
+    Col, Message, Tone, badge, body, card, choose_path, header, header_under, labelled, list_head,
+    list_row, muted, on_enter, page, section,
 };
 use crate::view_editor::{self, Origin, ViewEditor, short};
-use crate::views::{View, Workbench, file_name, files_in, own_folder, same_names, starters};
+use crate::views::{
+    View, Workbench, file_name, files_in, guide_not_used, own_folder, same_names, starters,
+};
 
 /// The person wants the table of the view with this name, from this export.
 pub struct Build(pub String, pub Option<PathBuf>);
@@ -35,6 +40,8 @@ pub struct Build(pub String, pub Option<PathBuf>);
 enum Shelf {
     All,
     Folder(PathBuf),
+    /// The guide with this package name.
+    Guide(String),
     Included,
 }
 
@@ -96,10 +103,18 @@ fn offered(typed: &str, types: &[String], exported: &[String]) -> Vec<String> {
     found.into_iter().take(OFFERED).cloned().collect()
 }
 
+/// The field of a guide that is being linked.
+struct NewGuide {
+    from: Entity<InputState>,
+    message: Message,
+    _entered: Vec<Subscription>,
+}
+
 pub struct ViewsPage {
     settings: PathBuf,
     /// The person's folders, their own one first.
     folders: Vec<PathBuf>,
+    guides: Vec<Guide>,
     entries: Vec<Entry>,
     shelf: Shelf,
     find: Option<Entity<InputState>>,
@@ -110,6 +125,9 @@ pub struct ViewsPage {
     /// Runs the tests that were not yet.
     testing: Option<Task<()>>,
     new: Option<NewView>,
+    new_guide: Option<NewGuide>,
+    /// A guide is being fetched; dropping it gives up on that.
+    fetching: Option<Task<()>>,
     editor: Option<(Entity<ViewEditor>, Subscription)>,
     problems: Vec<String>,
     message: Message,
@@ -126,12 +144,12 @@ fn tests_of(path: &Path) -> Option<Result<Value, String>> {
 }
 
 const COLS: [Col; 6] = [
-    Col::new("Name", 0.23),
-    Col::new("Title", 0.15),
+    Col::new("Name", 0.24),
+    Col::new("Title", 0.25),
     Col::new("Reads", 0.15),
-    Col::number("Columns", 0.17),
-    Col::new("Checks", 0.14),
-    Col::new("Tests", 0.16),
+    Col::number("Columns", 0.10),
+    Col::new("Checks", 0.13),
+    Col::new("Tests", 0.13),
 ];
 
 impl ViewsPage {
@@ -139,6 +157,7 @@ impl ViewsPage {
         ViewsPage {
             settings: settings.to_path_buf(),
             folders: Vec::new(),
+            guides: Vec::new(),
             entries: Vec::new(),
             shelf: Shelf::All,
             find: None,
@@ -146,6 +165,8 @@ impl ViewsPage {
             tested: HashMap::new(),
             testing: None,
             new: None,
+            new_guide: None,
+            fetching: None,
             editor: None,
             problems: Vec::new(),
             message: Message::None,
@@ -192,6 +213,32 @@ impl ViewsPage {
             _ => None,
         });
         self.problems.extend(same_names(views));
+        let (guides, problems) = guides::linked(&self.settings);
+        self.problems.extend(problems);
+        self.guides = guides;
+        let own = self.entries.len();
+        for guide in &self.guides {
+            for (json, view) in guide.parsed() {
+                let name = guides::name_in(json);
+                let same = |e: &Entry| e.name.eq_ignore_ascii_case(&name);
+                if self.entries[..own].iter().any(same) {
+                    continue;
+                }
+                let first = self.entries[own..].iter().find(|e| same(e));
+                if let Some(Origin::Guide(first)) = first.map(|e| &e.origin) {
+                    self.problems.push(guide_not_used(guide, &name, first));
+                    continue;
+                }
+                self.entries.push(Entry {
+                    shelf: Shelf::Guide(guide.name.clone()),
+                    origin: Origin::Guide(guide.label()),
+                    name,
+                    json: json.clone(),
+                    view,
+                    tests: None,
+                });
+            }
+        }
         let replaced = |view: &View| {
             let same = |e: &Entry| e.name.eq_ignore_ascii_case(&view.name);
             self.entries.iter().any(same)
@@ -211,6 +258,11 @@ impl ViewsPage {
         self.entries.extend(included);
         if let Shelf::Folder(folder) = &self.shelf
             && !self.folders.contains(folder)
+        {
+            self.shelf = Shelf::All;
+        }
+        if let Shelf::Guide(name) = &self.shelf
+            && !self.guides.iter().any(|guide| guide.name == *name)
         {
             self.shelf = Shelf::All;
         }
@@ -334,7 +386,7 @@ impl ViewsPage {
             _listing: listing,
             folder: match &self.shelf {
                 Shelf::Folder(folder) => folder.clone(),
-                Shelf::All | Shelf::Included => own_folder(&self.settings),
+                Shelf::All | Shelf::Included | Shelf::Guide(_) => own_folder(&self.settings),
             },
             message: Message::None,
         });
@@ -410,6 +462,99 @@ impl ViewsPage {
         };
     }
 
+    fn start_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://icr.healthcampaigns.org"));
+        from.update(cx, |from, cx| from.focus(window, cx));
+        self.new_guide = Some(NewGuide {
+            _entered: on_enter(&[&from], window, cx, |this, _, cx| this.link(cx)),
+            from,
+            message: Message::None,
+        });
+        cx.notify();
+    }
+
+    /// Links the guide that the field names, and shows its views.
+    fn link(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = self.new_guide.as_mut().filter(|_| self.fetching.is_none()) else {
+            return;
+        };
+        let from = new.from.read(cx).value().trim().to_string();
+        new.message = Message::Info("Getting the guide…".into());
+        self.fetch(from, None, cx);
+    }
+
+    /// Fetches the guide again.
+    fn get_newest(&mut self, guide: Guide, cx: &mut Context<Self>) {
+        if self.fetching.is_none() {
+            self.message = Message::Info(format!("Getting {}…", guide.name).into());
+            self.fetch(newest(&guide.from), Some(guide), cx);
+        }
+    }
+
+    fn fetch(&mut self, from: String, earlier: Option<Guide>, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let fetched = cx.background_spawn(async move { Guide::fetch(&settings, &from) });
+        self.fetching = Some(cx.spawn(async move |this, cx| {
+            let fetched = fetched.await;
+            let _ = this.update(cx, |this, cx| this.fetched(fetched, earlier, cx));
+        }));
+        cx.notify();
+    }
+
+    fn fetched(
+        &mut self,
+        fetched: Result<Guide, String>,
+        earlier: Option<Guide>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fetching = None;
+        let known = self.guides.iter();
+        let kept = fetched.and_then(|guide| {
+            let linked = { known }.find(|g| g.name == guide.name).cloned();
+            match (&earlier, linked) {
+                (Some(earlier), _) if earlier.name != guide.name => Err(format!(
+                    "{} now has another guide, {}. Link it if you want that one.",
+                    earlier.from, guide.name
+                )),
+                (None, Some(linked)) => Err(format!(
+                    "{} is linked already, from {}.",
+                    linked.name, linked.from
+                )),
+                _ => guide.save(&self.settings).map(|()| guide),
+            }
+        });
+        let message = match (&kept, &earlier) {
+            (Err(why), _) => Message::Problem(why.clone().into()),
+            (Ok(guide), Some(earlier)) => {
+                let changes = earlier.changes(guide);
+                Message::Good(format!("Now {}. {changes}", guide.label()).into())
+            }
+            (Ok(guide), None) if guide.views.is_empty() => Message::Info(
+                format!("Linked {}. It has no SQL-on-FHIR views.", guide.label()).into(),
+            ),
+            (Ok(guide), None) => Message::Good(format!("Linked {}", guide.label()).into()),
+        };
+        match (&mut self.new_guide, &kept) {
+            (Some(new), Err(_)) => new.message = message,
+            (_, Ok(guide)) => {
+                self.new_guide = None;
+                self.shelf = Shelf::Guide(guide.name.clone());
+                self.message = message;
+            }
+            (None, Err(_)) => self.message = message,
+        }
+        self.look(cx);
+    }
+
+    fn unlink(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.message = match guides::unlink(&self.settings, name) {
+            Ok(()) => Message::None,
+            Err(why) => Message::Problem(why.into()),
+        };
+        self.look(cx);
+    }
+
     fn open_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let made = match folder == own_folder(&self.settings) {
             true => make_private_dir(folder),
@@ -437,8 +582,13 @@ impl ViewsPage {
             let shelf = Shelf::Folder(folder.clone());
             (self.folder_name(folder), count(&shelf), shelf)
         });
+        let guides = self.guides.iter().map(|guide| {
+            let shelf = Shelf::Guide(guide.name.clone());
+            (guide.name.clone(), count(&shelf), shelf)
+        });
         let shelves = std::iter::once(("All views".to_string(), self.entries.len(), Shelf::All))
             .chain(folders)
+            .chain(guides)
             .chain([(
                 "Included".to_string(),
                 count(&Shelf::Included),
@@ -465,6 +615,15 @@ impl ViewsPage {
                         .small()
                         .label("Add folder…")
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
+                ),
+            )
+            .child(
+                div().h_flex().child(
+                    Button::new("link-guide")
+                        .ghost()
+                        .small()
+                        .label("Link a guide…")
+                        .on_click(cx.listener(|this, _, window, cx| this.start_guide(window, cx))),
                 ),
             )
     }
@@ -609,6 +768,10 @@ impl ViewsPage {
             .collect();
         let about = match &self.shelf {
             Shelf::Folder(folder) => Some(self.about_folder(folder, cx)),
+            Shelf::Guide(name) => {
+                let guide = self.guides.iter().find(|guide| guide.name == *name);
+                guide.map(|guide| self.about_guide(guide, cx))
+            }
             Shelf::Included => Some(div().child(muted(
                 "These come with the app. Open one to see it, or to edit a copy.",
                 cx,
@@ -623,6 +786,7 @@ impl ViewsPage {
         });
         let list = if rows.is_empty() {
             let why = match wanted.is_empty() {
+                true if matches!(self.shelf, Shelf::Guide(_)) => "There are no views to list.",
                 true => "There are no views in this folder yet.",
                 false => "No view has that in its name, title or resource type.",
             };
@@ -696,6 +860,129 @@ impl ViewsPage {
                         })),
                 )
             })
+    }
+
+    /// Which guide it is, and what can be done with it.
+    fn about_guide(&self, guide: &Guide, cx: &Context<Self>) -> Div {
+        let fetching = self.fetching.is_some();
+        let built = match guide.built.as_str() {
+            "" => String::new(),
+            day => format!(", built {day}"),
+        };
+        let copied: Vec<String> = guide
+            .parsed()
+            .map(|(json, _)| guides::name_in(json))
+            .filter(|name| {
+                let same = |e: &Entry| e.name.eq_ignore_ascii_case(name);
+                let own = |e: &&Entry| matches!(e.shelf, Shelf::Folder(_));
+                self.entries.iter().filter(own).any(same)
+            })
+            .collect();
+        let (again, name) = (guide.clone(), guide.name.clone());
+        let buttons = div()
+            .h_flex()
+            .gap(px(8.))
+            .children(web_page(&guide.from).map(|page| {
+                Button::new("open-guide")
+                    .small()
+                    .label("Open guide")
+                    .on_click(move |_, _, cx| cx.open_url(&page))
+            }))
+            .child(
+                Button::new("get-newest")
+                    .small()
+                    .label("Get newest")
+                    .disabled(fetching)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.get_newest(again.clone(), cx);
+                    })),
+            )
+            .child(
+                Button::new("unlink-guide")
+                    .small()
+                    .label("Remove from list")
+                    .disabled(fetching)
+                    .on_click(cx.listener(move |this, _, _, cx| this.unlink(&name, cx))),
+            );
+        div()
+            .v_flex()
+            .gap(px(6.))
+            .child(
+                div()
+                    .h_flex()
+                    .gap(px(8.))
+                    .child(section(guide.title.clone()).flex_1().min_w_0().truncate())
+                    .child(buttons),
+            )
+            .child(muted(
+                format!(
+                    "Version {}{built}. From {}, {}.",
+                    guide.version,
+                    guide.from,
+                    local_time(guide.fetched)
+                ),
+                cx,
+            ))
+            .when(!copied.is_empty(), |this| {
+                this.child(muted(
+                    format!("Not listed, as you have your own: {}", copied.join(", ")),
+                    cx,
+                ))
+            })
+    }
+
+    fn guide_page(&self, new: &NewGuide, cx: &Context<Self>) -> Div {
+        let fetching = self.fetching.is_some();
+        let back = Button::new("close-new-guide")
+            .link()
+            .label("Views")
+            .accessibility_label("Back to views")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.new_guide = None;
+                this.fetching = None;
+                cx.notify();
+            }));
+        let from = new.from.clone();
+        page()
+            .child(
+                header_under(back, "Link a guide", "", cx).child(
+                    Button::new("link-this-guide")
+                        .primary()
+                        .label("Link")
+                        .disabled(fetching)
+                        .on_click(cx.listener(|this, _, _, cx| this.link(cx))),
+                ),
+            )
+            .child(
+                body()
+                    .max_w(px(620.))
+                    .child(muted(
+                        "A FHIR implementation guide can publish SQL-on-FHIR views. Link one to \
+                         make tables from its views, or to edit copies of them.",
+                        cx,
+                    ))
+                    .child(labelled(
+                        "Address or package file",
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(Input::new(&new.from).disabled(fetching))
+                            .child(
+                                Button::new("choose-package")
+                                    .label("Choose…")
+                                    .disabled(fetching)
+                                    .on_click(move |_, window, cx| {
+                                        choose_path(&from, false, window, cx)
+                                    }),
+                            ),
+                    ))
+                    .child(muted(
+                        "The address of the guide's site, its package.tgz, or a package of the \
+                         FHIR registry as name#version, such as hl7.fhir.us.core#7.0.0.",
+                        cx,
+                    ))
+                    .children(new.message.line(cx)),
+            )
     }
 
     fn types_offered(&self, new: &NewView, cx: &Context<Self>) -> Option<Div> {
@@ -795,10 +1082,11 @@ fn first_text(name: &str, resource: &str) -> String {
 
 impl Render for ViewsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match (&self.editor, &self.new) {
-            (Some((editor, _)), _) => editor.clone().into_any_element(),
-            (None, Some(new)) => self.new_page(new, cx).into_any_element(),
-            (None, None) => self.list_page(cx).into_any_element(),
+        match (&self.editor, &self.new, &self.new_guide) {
+            (Some((editor, _)), ..) => editor.clone().into_any_element(),
+            (None, Some(new), _) => self.new_page(new, cx).into_any_element(),
+            (None, None, Some(new)) => self.guide_page(new, cx).into_any_element(),
+            (None, None, None) => self.list_page(cx).into_any_element(),
         }
     }
 }
@@ -883,5 +1171,70 @@ mod tests {
                 assert!(added.join("a.json").exists());
             })
             .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_guide_is_linked_fetched_again_and_removed(cx: &mut TestAppContext) {
+        use crate::guides::tests::{guide, view};
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings");
+        cx.update(gpui_kit::init);
+        let (page, cx) = cx.add_window_view(|_, _| ViewsPage::new(&settings));
+        let from = guide(dir.path(), "1.0.0", &[view("A", "id"), view("B", "id")]);
+        let link = |cx: &mut gpui_kit::VisualTestContext| {
+            page.update_in(cx, |page, window, cx| {
+                page.shown(window, cx);
+                page.start_guide(window, cx);
+                let field = page.new_guide.as_ref().unwrap().from.clone();
+                field.update(cx, |field, cx| field.set_value(from.clone(), window, cx));
+                page.link(cx);
+            });
+            cx.run_until_parked();
+        };
+        let listed = |page: &ViewsPage| -> Vec<String> {
+            let of_guide = |e: &&Entry| matches!(e.shelf, Shelf::Guide(_));
+            let entries = page.entries.iter().filter(of_guide);
+            entries.map(|e| e.name.clone()).collect()
+        };
+        link(cx);
+        page.update(cx, |page, _| {
+            assert!(page.new_guide.is_none());
+            assert_eq!(page.shelf, Shelf::Guide("org.example.guide".into()));
+            assert_eq!(listed(page), ["A", "B"]);
+        });
+        // Not twice.
+        link(cx);
+        page.update(cx, |page, _| {
+            let new = page.new_guide.take().unwrap();
+            assert!(matches!(new.message, Message::Problem(_)));
+        });
+
+        // A view of the person's own is used in place of the guide's.
+        let own = own_folder(&settings);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("A.json"), first_text("A", "Patient")).unwrap();
+        guide(dir.path(), "1.1.0", &[view("A", "id"), view("C", "id")]);
+        page.update(cx, |page, cx| {
+            let linked = page.guides[0].clone();
+            page.get_newest(linked, cx)
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            assert_eq!(listed(page), ["C"]);
+            assert_eq!(page.guides[0].version, "1.1.0");
+            let Message::Good(said) = &page.message else {
+                panic!("not fetched");
+            };
+            assert!(said.contains("Added: C. Removed: B."), "{said}");
+            let library = crate::views::Library::of(&settings);
+            let guide = |name: &str| {
+                let view = library.views.iter().find(|view| view.name == name);
+                view.unwrap().guide.clone()
+            };
+            assert_eq!(guide("A"), None);
+            assert_eq!(guide("C").as_deref(), Some("org.example.guide 1.1.0"));
+            page.unlink("org.example.guide", cx);
+            assert!(listed(page).is_empty() && page.shelf == Shelf::All);
+        });
     }
 }
