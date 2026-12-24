@@ -1,0 +1,81 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Conditions",
+  "title": "Conditions",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Condition",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "encounter_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "string"
+        },
+        {
+          "name": "condition",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "condition_code",
+          "path": "code.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "condition_system",
+          "path": "code.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "condition_display",
+          "path": "code.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "clinical_status",
+          "path": "clinicalStatus.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "verification_status",
+          "path": "verificationStatus.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "category",
+          "path": "category.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "onset_at",
+          "path": "onset.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "abated_at",
+          "path": "abatement.ofType(dateTime)",
+          "type": "dateTime"
+        },
+        {
+          "name": "recorded_at",
+          "path": "recordedDate",
+          "type": "dateTime"
+        }
+      ]
+    }
+  ]
+}

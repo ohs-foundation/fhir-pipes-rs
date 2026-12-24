@@ -1,31 +1,12 @@
 // ABOUTME: The saved FHIR servers: what each type needs, and the settings file they are kept in.
 // ABOUTME: Secrets are never written here; the window keeps them in the macOS Keychain.
 
-use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// Names the folder of the settings file, in place of the one in
-/// ~/Library/Application Support.
-pub const DIR_ENV: &str = "FHIR_PIPES_DESKTOP_DIR";
-
-/// Every variable fhir-pipes reads credentials from.
-pub const AUTH_ENV: [&str; 11] = [
-    "FHIR_PIPES_TOKEN",
-    "FHIR_PIPES_CLIENT_ID",
-    "FHIR_PIPES_CLIENT_SECRET",
-    "FHIR_PIPES_CLIENT_KEY",
-    "FHIR_PIPES_CLIENT_KEY_ID",
-    "FHIR_PIPES_TOKEN_URL",
-    "FHIR_PIPES_TOKEN_AUTH",
-    "FHIR_PIPES_SCOPE",
-    "FHIR_PIPES_USERNAME",
-    "FHIR_PIPES_PASSWORD",
-    "FHIR_PIPES_GOOGLE_AUTH",
-];
+use crate::settings;
 
 const MEDPLUM_BASE: &str = "/fhir/R4";
 
@@ -294,7 +275,7 @@ impl Server {
         env
     }
 
-    fn token_endpoint(&self) -> String {
+    pub fn token_endpoint(&self) -> String {
         match self.url.strip_suffix(MEDPLUM_BASE) {
             Some(origin) if self.kind == Kind::Medplum => format!("{origin}/oauth2/token"),
             _ => self.token_url.clone(),
@@ -353,12 +334,7 @@ impl Store {
     /// Reads `servers.json` in `dir`; without one there are no servers yet.
     pub fn read(dir: &Path) -> Result<Store, String> {
         let path = dir.join("servers.json");
-        let file: File = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Could not read {}: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::default(),
-            Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
-        };
+        let file: File = settings::read(&path)?;
         Ok(Store {
             path,
             servers: file.servers,
@@ -388,42 +364,10 @@ impl Store {
         store
     }
 
-    /// Writes the file whole or not at all, readable by its owner only.
     pub fn write(&self) -> Result<(), String> {
-        let failed = |e: std::io::Error| format!("Could not save {}: {e}", self.path.display());
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(failed)?;
-        let partial = self.path.with_extension("json.tmp");
-        let mut json = serde_json::to_vec_pretty(&File {
-            servers: self.servers.clone(),
-        })
-        .map_err(|e| failed(e.into()))?;
-        json.push(b'\n');
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&partial)
-            .map_err(failed)?;
-        file.write_all(&json).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        std::fs::rename(&partial, &self.path).map_err(failed)
+        let servers = self.servers.clone();
+        settings::write(&self.path, &File { servers })
     }
-}
-
-/// `$FHIR_PIPES_DESKTOP_DIR`, else `FHIR Pipes` in the person's
-/// Application Support folder.
-pub fn settings_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(DIR_ENV).filter(|d| !d.is_empty()) {
-        return dir.into();
-    }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    Path::new(&home).join("Library/Application Support/FHIR Pipes")
 }
 
 #[cfg(test)]

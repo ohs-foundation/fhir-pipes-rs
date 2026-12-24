@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Allergies",
+  "title": "Allergies",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "AllergyIntolerance",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "patient_id",
+          "path": "patient.getReferenceKey(Patient)",
+          "type": "string"
+        },
+        {
+          "name": "allergy",
+          "path": "code.text",
+          "type": "string"
+        },
+        {
+          "name": "allergy_code",
+          "path": "code.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "allergy_system",
+          "path": "code.coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "allergy_display",
+          "path": "code.coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "clinical_status",
+          "path": "clinicalStatus.coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "type",
+          "path": "type",
+          "type": "code"
+        },
+        {
+          "name": "category",
+          "path": "category.first()",
+          "type": "code"
+        },
+        {
+          "name": "criticality",
+          "path": "criticality",
+          "type": "code"
+        },
+        {
+          "name": "recorded_at",
+          "path": "recordedDate",
+          "type": "dateTime"
+        }
+      ]
+    }
+  ]
+}

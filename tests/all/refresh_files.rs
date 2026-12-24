@@ -242,7 +242,7 @@ fn types_the_files_lack_give_empty_tables() {
         .args(["--only", "views"])
         .assert()
         .success()
-        .stdout(has("removed raw/Observation.ndjson"))
+        .stdout(has("removed Observation.ndjson"))
         .stdout(has(
             "Observation: none in the files; its views write empty tables",
         ))

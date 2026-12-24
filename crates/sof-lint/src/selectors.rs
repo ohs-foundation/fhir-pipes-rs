@@ -4,11 +4,15 @@
 //! model, so unknown elements and un-narrowed collections are reported
 //! before any data is read (FH01–FH05).
 
-use fhir_pipes_sof::{Column, SelectColumn, ViewDefinition};
+use std::ops::Range;
+
+use fhir_pipes_sof::{SelectColumn, ViewDefinition, fhir_model};
 use octofhir_fhirpath::{ExpressionNode, parse_ast};
 
 use crate::finding::{Finding, Severity};
 use crate::model::{CoreTypes, ElementKind, ElementModel};
+use crate::paths::lint_paths;
+use crate::walk;
 
 /// One navigation step extracted from a FHIRPath selector.
 #[derive(Clone)]
@@ -24,11 +28,51 @@ enum Step {
     Func(String),
 }
 
+impl Step {
+    /// Whether it leaves one value of however many it gets, so the arrays
+    /// before it do not reach the column.
+    fn reduces(&self) -> bool {
+        match self {
+            Step::Collapse => true,
+            Step::Func(name) => REDUCING.contains(&name.as_str()),
+            Step::Field(_) | Step::OfType => false,
+        }
+    }
+}
+
+/// Functions, besides the ones that are a [`Step::Collapse`], that yield one
+/// value for a collection.
+const REDUCING: &[&str] = &[
+    "aggregate",
+    "all",
+    "allFalse",
+    "allTrue",
+    "anyFalse",
+    "anyTrue",
+    "avg",
+    "count",
+    "empty",
+    "exists",
+    "hasValue",
+    "isDistinct",
+    "join",
+    "max",
+    "min",
+    "subsetOf",
+    "sum",
+    "supersetOf",
+];
+
 /// Lint a ViewDefinition against the FHIR R4 and R5 core types built into
-/// fhir-pipes-sof: structural validation plus [`lint_selectors`] with
-/// [`CoreTypes`]. Needs no FHIR package.
+/// fhir-pipes-sof: structural validation, [`lint_paths`], and
+/// [`lint_selectors`] with [`CoreTypes`]. Needs no FHIR package.
 pub fn lint_core(view: &ViewDefinition) -> Vec<Finding> {
     let mut findings = crate::structure::validate_structure(view);
+    // Without a known type, no selector can be checked.
+    if !view.resource.trim().is_empty() && !fhir_model::is_type(&view.resource) {
+        findings.push(unknown_type(&view.resource));
+    }
+    findings.extend(lint_paths(view));
     findings.extend(lint_selectors(view, &CoreTypes));
     findings
 }
@@ -37,21 +81,18 @@ pub fn lint_core(view: &ViewDefinition) -> Vec<Finding> {
 pub fn lint_selectors(view: &ViewDefinition, model: &dyn ElementModel) -> Vec<Finding> {
     let mut findings = Vec::new();
     let resource = view.resource.as_str();
-    for select in &view.select {
-        walk_select(select, resource, Some(&[]), model, &mut findings);
+    for (pointer, select) in walk::top(view) {
+        walk_select(select, &pointer, resource, Some(&[]), model, &mut findings);
     }
     // A where path is a filter: it may go through arrays.
-    for w in &view.where_ {
-        check(
-            &w.path,
-            &w.path,
-            resource,
-            &[],
-            true,
-            false,
-            model,
-            &mut findings,
-        );
+    for (i, w) in view.where_.iter().enumerate() {
+        let selector = Selector {
+            path: &w.path,
+            location: &w.path,
+            pointer: format!("/where/{i}/path"),
+            shape: Shape::Any,
+        };
+        selector.check(resource, &[], model, &mut findings);
     }
     findings
 }
@@ -61,18 +102,26 @@ pub fn lint_selectors(view: &ViewDefinition, model: &dyn ElementModel) -> Vec<Fi
 /// and the selectors below are not checked.
 fn walk_select(
     select: &SelectColumn,
+    pointer: &str,
     resource: &str,
     prefix: Option<&[Step]>,
     model: &dyn ElementModel,
     out: &mut Vec<Finding>,
 ) {
-    let for_each = select
-        .for_each
-        .as_ref()
-        .or(select.for_each_or_null.as_ref());
+    let for_each = match (&select.for_each, &select.for_each_or_null) {
+        (Some(path), _) => Some((path, "forEach")),
+        (None, Some(path)) => Some((path, "forEachOrNull")),
+        (None, None) => None,
+    };
     let mut inner = prefix.map(<[Step]>::to_vec);
-    if let (Some(path), Some(pre)) = (for_each, prefix) {
-        check(path, path, resource, pre, true, false, model, out);
+    if let (Some((path, key)), Some(pre)) = (for_each, prefix) {
+        let selector = Selector {
+            path,
+            location: path,
+            pointer: format!("{pointer}/{key}"),
+            shape: Shape::Any,
+        };
+        selector.check(resource, pre, model, out);
         inner = steps(path).map(|own| {
             let mut all = pre.to_vec();
             all.extend(own);
@@ -87,12 +136,21 @@ fn walk_select(
             .and_then(|pre| repeat_focus(&select.repeat, resource, pre, model));
     }
     if let Some(pre) = inner.as_deref() {
-        for col in select.column.iter().flatten() {
-            check_column(col, resource, pre, model, out);
+        for (i, col) in select.column.iter().flatten().enumerate() {
+            let selector = Selector {
+                path: &col.path,
+                location: &col.name,
+                pointer: format!("{pointer}/column/{i}/path"),
+                shape: match col.collection {
+                    Some(true) => Shape::Any,
+                    _ => Shape::Scalar,
+                },
+            };
+            selector.check(resource, pre, model, out);
         }
     }
-    for nested in select.nested() {
-        walk_select(nested, resource, inner.as_deref(), model, out);
+    for (pointer, nested) in walk::nested(pointer, select) {
+        walk_select(nested, &pointer, resource, inner.as_deref(), model, out);
     }
 }
 
@@ -164,19 +222,6 @@ fn repeat_focus(
     Some(out)
 }
 
-fn check_column(
-    col: &Column,
-    resource: &str,
-    prefix: &[Step],
-    model: &dyn ElementModel,
-    out: &mut Vec<Finding>,
-) {
-    let collection = col.collection.unwrap_or(false);
-    check(
-        &col.path, &col.name, resource, prefix, collection, true, model, out,
-    );
-}
-
 /// The steps of a plain navigation selector; `None` for anything else
 /// (operators, unions, literals) or a parse error, which are not checked.
 fn steps(path: &str) -> Option<Vec<Step>> {
@@ -185,138 +230,171 @@ fn steps(path: &str) -> Option<Vec<Step>> {
     linearize(&ast, &mut steps).then_some(steps)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check(
-    path: &str,
-    location: &str,
-    resource: &str,
-    prefix: &[Step],
-    collection_ok: bool,
-    is_column: bool,
-    model: &dyn ElementModel,
-    out: &mut Vec<Finding>,
-) {
-    let Some(own) = steps(path) else {
-        return;
-    };
-    let mut all = prefix.to_vec();
-    all.extend(own);
-    validate_steps(
-        &all,
-        prefix.len(),
-        location,
-        resource,
-        collection_ok,
-        is_column,
-        model,
-        out,
-    );
+/// What a selector may yield.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// One primitive value: a column that is not a collection.
+    Scalar,
+    /// Anything: a filter, a `forEach` or a collection column.
+    Any,
 }
 
-/// `own` is where the selector's own steps start in `steps` (after its
-/// `forEach` prefix): findings are reported only for those.
-#[allow(clippy::too_many_arguments)]
-fn validate_steps(
-    steps: &[Step],
-    own: usize,
-    location: &str,
-    resource: &str,
-    collection_ok: bool,
-    is_column: bool,
-    model: &dyn ElementModel,
-    out: &mut Vec<Finding>,
-) {
-    let mut path: Vec<String> = Vec::new();
-    let mut pending_array = false;
-    let mut resolvable = true;
-    let mut fh04_emitted = false;
-    // How many elements the forEach prefix reached, so a column that adds
-    // none (`getResourceKey()`) is not checked as selecting the focus.
-    let mut prefix_len = 0;
+/// A FHIRPath selector of the view.
+struct Selector<'a> {
+    path: &'a str,
+    /// What findings name: the column, or the path itself.
+    location: &'a str,
+    pointer: String,
+    shape: Shape,
+}
 
-    for (i, step) in steps.iter().enumerate() {
-        let reporting = i >= own;
-        if i == own {
+impl Selector<'_> {
+    /// Check the selector, which starts at what `prefix` reaches.
+    fn check(
+        &self,
+        resource: &str,
+        prefix: &[Step],
+        model: &dyn ElementModel,
+        out: &mut Vec<Finding>,
+    ) {
+        let Some(own) = steps(self.path) else {
+            return;
+        };
+        let mut all = prefix.to_vec();
+        all.extend(own);
+        let mut found = Vec::new();
+        self.validate_steps(&all, prefix.len(), resource, model, &mut found);
+        out.extend(found.into_iter().map(|f| f.pointing(&self.pointer)));
+    }
+
+    /// `own` is where the selector's own steps start in `steps` (after its
+    /// `forEach` prefix): findings are reported only for those.
+    fn validate_steps(
+        &self,
+        steps: &[Step],
+        own: usize,
+        resource: &str,
+        model: &dyn ElementModel,
+        out: &mut Vec<Finding>,
+    ) {
+        let location = self.location;
+        let scalar = self.shape == Shape::Scalar;
+        let mut path: Vec<String> = Vec::new();
+        let mut pending_array = false;
+        let mut resolvable = true;
+        let mut fh04_emitted = false;
+        // How many elements the forEach prefix reached, so a column that adds
+        // none (`getResourceKey()`) is not checked as selecting the focus.
+        let mut prefix_len = 0;
+
+        for (i, step) in steps.iter().enumerate() {
+            let reporting = i >= own;
+            if i == own {
+                prefix_len = path.len();
+            }
+            match step {
+                Step::Field(f) => {
+                    if path.is_empty() && f == resource {
+                        continue; // leading resource type
+                    }
+                    if !resolvable {
+                        continue;
+                    }
+                    let parent: Vec<&str> = path.iter().map(String::as_str).collect();
+                    match model.element_names(resource, &parent) {
+                        Some(fields) => {
+                            if !fields.iter().any(|x| x == f) {
+                                if reporting {
+                                    out.push(Finding {
+                                        span: only_word(self.path, f),
+                                        ..unknown_field(f, &fields, location)
+                                    });
+                                }
+                                resolvable = false;
+                                continue;
+                            }
+                            // Going through an array is what a forEach, a where
+                            // path or a collection column asks for.
+                            if pending_array
+                                && !fh04_emitted
+                                && reporting
+                                && scalar
+                                && !steps[i..].iter().any(Step::reduces)
+                            {
+                                out.push(array_navigation(location));
+                                fh04_emitted = true;
+                            }
+                            path.push(f.clone());
+                            let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+                            pending_array = model.is_array(resource, &refs) == Some(true);
+                            if model.is_choice(resource, &refs)
+                                && !matches!(steps.get(i + 1), Some(Step::OfType))
+                            {
+                                if reporting {
+                                    out.push(choice_not_narrowed(f, location));
+                                }
+                                resolvable = false;
+                            }
+                        }
+                        None => resolvable = false,
+                    }
+                }
+                Step::Collapse => pending_array = false,
+                Step::OfType => resolvable = false,
+                Step::Func(name) if name == "where" || name == "tail" => {}
+                Step::Func(_) => resolvable = false,
+            }
+        }
+
+        if own >= steps.len() {
             prefix_len = path.len();
         }
-        match step {
-            Step::Field(f) => {
-                if path.is_empty() && f == resource {
-                    continue; // leading resource type
-                }
-                if !resolvable {
-                    continue;
-                }
-                let parent: Vec<&str> = path.iter().map(String::as_str).collect();
-                match model.element_names(resource, &parent) {
-                    Some(fields) => {
-                        if !fields.iter().any(|x| x == f) {
-                            if reporting {
-                                out.push(unknown_field(f, &fields, location));
-                            }
-                            resolvable = false;
-                            continue;
-                        }
-                        // Going through an array is what a forEach, a where
-                        // path or a collection column asks for.
-                        if pending_array && !fh04_emitted && reporting && !collection_ok {
-                            out.push(array_navigation(location));
-                            fh04_emitted = true;
-                        }
-                        path.push(f.clone());
-                        let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-                        pending_array = model.is_array(resource, &refs) == Some(true);
-                        if model.is_choice(resource, &refs)
-                            && !matches!(steps.get(i + 1), Some(Step::OfType))
-                        {
-                            if reporting {
-                                out.push(choice_not_narrowed(f, location));
-                            }
-                            resolvable = false;
-                        }
-                    }
-                    None => resolvable = false,
-                }
-            }
-            Step::Collapse => pending_array = false,
-            Step::OfType => resolvable = false,
-            Step::Func(name) if name == "where" || name == "tail" => {}
-            Step::Func(_) => resolvable = false,
+        if resolvable && pending_array && scalar && !fh04_emitted {
+            out.push(array_terminal(location));
         }
-    }
 
-    if own >= steps.len() {
-        prefix_len = path.len();
-    }
-    if resolvable && pending_array && !collection_ok && !fh04_emitted {
-        out.push(array_terminal(location));
-    }
-
-    // Type-shape checks for scalar column selectors: the spec expects a column
-    // to yield a primitive value. A non-array path that lands on a Reference or
-    // any other complex element is flagged (FH05/FH03). Array terminals are
-    // already covered by FH04; collection columns opt into structured output.
-    if is_column && resolvable && !collection_ok && !pending_array && path.len() > prefix_len {
-        let refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        match model.kind(resource, &refs) {
-            Some(ElementKind::Reference) => out.push(reference_not_resolved(location)),
-            Some(ElementKind::Complex) => out.push(complex_into_scalar(location)),
-            _ => {}
+        // Type-shape checks for scalar column selectors: the spec expects a column
+        // to yield a primitive value. A non-array path that lands on a Reference or
+        // any other complex element is flagged (FH05/FH03). Array terminals are
+        // already covered by FH04; collection columns opt into structured output.
+        if resolvable && scalar && !pending_array && path.len() > prefix_len {
+            let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+            match model.kind(resource, &refs) {
+                Some(ElementKind::Reference) => out.push(reference_not_resolved(location)),
+                Some(ElementKind::Complex) => out.push(complex_into_scalar(location)),
+                _ => {}
+            }
         }
     }
 }
 
 fn unknown_field(field: &str, valid: &[String], location: &str) -> Finding {
     let mut msg = format!("unknown FHIR element `{field}`");
-    if let Some(s) = suggest_similar(field, valid) {
+    let similar = suggest_similar(field, valid);
+    if let Some(s) = similar {
         msg.push_str(&format!(" — did you mean `{s}`?"));
     }
-    Finding::fhir("FH01", Severity::Error, msg).at(location)
+    Finding {
+        replacement: similar.map(str::to_string),
+        ..Finding::fhir("FH01", Severity::Error, msg).at(location)
+    }
+}
+
+/// The bytes of `word` in `path`, unless it is there more than once.
+fn only_word(path: &str, word: &str) -> Option<Range<usize>> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = path
+        .match_indices(word)
+        .filter(|(at, _)| {
+            !path[..*at].ends_with(part) && !path[at + word.len()..].starts_with(part)
+        })
+        .map(|(at, _)| at..at + word.len());
+    found.next().filter(|_| found.next().is_none())
 }
 
 /// The known name closest to `needle`: one it starts, or one within two
 /// edits, case ignored.
-fn suggest_similar<'a>(needle: &str, haystack: &'a [String]) -> Option<&'a str> {
+pub(crate) fn suggest_similar<'a>(needle: &str, haystack: &'a [String]) -> Option<&'a str> {
     let needle = needle.to_lowercase();
     haystack
         .iter()
@@ -343,6 +421,20 @@ fn levenshtein(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+fn unknown_type(resource: &str) -> Finding {
+    Finding {
+        // octofhir's rule pages have none for it.
+        help_url: None,
+        ..Finding::fhir(
+            "FH13",
+            Severity::Warning,
+            format!("`{resource}` is not a FHIR R4 or R5 type, so its elements are not checked"),
+        )
+    }
+    .at(resource)
+    .pointing("/resource")
 }
 
 fn choice_not_narrowed(field: &str, location: &str) -> Finding {
@@ -473,7 +565,13 @@ mod tests {
             "{}",
             f[0].message
         );
-        assert_eq!(codes(&column("Patient", "name.familly", true)), ["FH01"]);
+        let f = column("Patient", "name.familly", true);
+        assert_eq!(codes(&f), ["FH01"]);
+        assert_eq!(f[0].span, Some(5..12));
+        assert_eq!(f[0].replacement.as_deref(), Some("family"));
+        // Which of the two it is about is not known.
+        let f = column("Patient", "name.where(ues = 'a').ues", true);
+        assert_eq!(f[0].span, None, "{f:?}");
         assert!(column("Patient", "gender", false).is_empty());
         assert!(column("Patient", "Patient.gender", false).is_empty());
     }
@@ -501,6 +599,54 @@ mod tests {
         assert!(column("Observation", "valueQuantity.value", false).is_empty());
         // An element the versions type differently is known, its kind is not.
         assert!(column("Account", "description", false).is_empty());
+    }
+
+    #[test]
+    fn an_array_that_is_reduced_later_is_not_reported() {
+        for path in [
+            "name.family.first()",
+            "name.given[0]",
+            "name.given.join(' ')",
+            "name.where(use = 'official').given.exists()",
+            "identifier.value.count()",
+        ] {
+            let f = column("Patient", path, false);
+            assert!(f.is_empty(), "{path}: {f:?}");
+        }
+        // What comes after the reduction still can.
+        assert_eq!(
+            codes(&column("Patient", "name.first().given", false)),
+            ["FH04"]
+        );
+    }
+
+    #[test]
+    fn findings_point_at_the_path() {
+        let v = view(
+            "Patient",
+            json!([{ "select": [{ "forEachOrNull": "nmae", "column": [] }] },
+                { "unionAll": [{ "column": [
+                    { "name": "id", "path": "id" }, { "name": "g", "path": "gendr" }] }] }]),
+        );
+        let f = lint_selectors(&v, &CoreTypes);
+        let at: Vec<_> = f.iter().map(|f| f.pointer.as_deref().unwrap()).collect();
+        assert_eq!(
+            at,
+            [
+                "/select/0/select/0/forEachOrNull",
+                "/select/1/unionAll/0/column/1/path"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_type_is_reported() {
+        let v = view(
+            "Patien",
+            json!([{ "column": [{ "name": "id", "path": "id" }] }]),
+        );
+        let f = lint_core(&v);
+        assert_eq!(codes(&f), ["FH13"], "{f:?}");
     }
 
     #[test]

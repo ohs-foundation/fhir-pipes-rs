@@ -1,0 +1,71 @@
+{
+  "resourceType": "ViewDefinition",
+  "name": "Organizations",
+  "title": "Organizations",
+  "status": "active",
+  "fhirVersion": [
+    "4.0.1"
+  ],
+  "resource": "Organization",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "id",
+          "path": "getResourceKey()",
+          "type": "string"
+        },
+        {
+          "name": "name",
+          "path": "name",
+          "type": "string"
+        },
+        {
+          "name": "active",
+          "path": "active",
+          "type": "boolean"
+        },
+        {
+          "name": "type",
+          "path": "type.first().text",
+          "type": "string"
+        },
+        {
+          "name": "type_code",
+          "path": "type.first().coding.first().code",
+          "type": "code"
+        },
+        {
+          "name": "type_system",
+          "path": "type.first().coding.first().system",
+          "type": "uri"
+        },
+        {
+          "name": "type_display",
+          "path": "type.first().coding.first().display",
+          "type": "string"
+        },
+        {
+          "name": "part_of_id",
+          "path": "partOf.getReferenceKey(Organization)",
+          "type": "string"
+        },
+        {
+          "name": "city",
+          "path": "address.first().city",
+          "type": "string"
+        },
+        {
+          "name": "state",
+          "path": "address.first().state",
+          "type": "string"
+        },
+        {
+          "name": "country",
+          "path": "address.first().country",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

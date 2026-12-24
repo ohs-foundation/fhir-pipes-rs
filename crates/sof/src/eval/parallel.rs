@@ -27,11 +27,7 @@ use super::{CompiledView, execute};
 ///
 /// Same as [`execute`].
 pub fn execute_blocking(view: &ViewDefinition, resources: &[Value]) -> Result<ViewResult> {
-    std::thread::scope(|s| {
-        s.spawn(|| block_on(execute(view, resources))?)
-            .join()
-            .map_err(|_| thread_panicked())?
-    })
+    blocking(execute(view, resources))
 }
 
 /// Rows, each its column values in column order.
@@ -91,6 +87,16 @@ fn block_on<F: Future>(future: F) -> Result<F::Output> {
     Ok(out)
 }
 
+/// [`block_on`] on a thread of its own, so that calling this from inside an
+/// async runtime never starts a runtime on that runtime's thread.
+pub(super) fn blocking<T: Send>(future: impl Future<Output = Result<T>> + Send) -> Result<T> {
+    std::thread::scope(|s| {
+        s.spawn(|| block_on(future)?)
+            .join()
+            .map_err(|_| thread_panicked())?
+    })
+}
+
 fn thread_panicked() -> Error {
     Error::FhirPath("evaluation thread panicked".to_string())
 }
@@ -104,11 +110,7 @@ impl CompiledView {
     ///
     /// Same as [`CompiledView::compile`].
     pub fn compile_blocking(view: &ViewDefinition) -> Result<Self> {
-        std::thread::scope(|s| {
-            s.spawn(|| block_on(Self::compile(view))?)
-                .join()
-                .map_err(|_| thread_panicked())?
-        })
+        blocking(Self::compile(view))
     }
 
     /// [`CompiledView::compile_with_position`] for non-async callers.
@@ -117,11 +119,7 @@ impl CompiledView {
     ///
     /// Same as [`CompiledView::compile_with_position`].
     pub fn compile_with_position_blocking(view: &ViewDefinition, name: &str) -> Result<Self> {
-        std::thread::scope(|s| {
-            s.spawn(|| block_on(Self::compile_with_position(view, name))?)
-                .join()
-                .map_err(|_| thread_panicked())?
-        })
+        blocking(Self::compile_with_position(view, name))
     }
 
     /// Execute the view against in-memory FHIR resources on up to `threads`

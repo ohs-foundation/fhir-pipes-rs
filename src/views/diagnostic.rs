@@ -2,14 +2,17 @@
 //!
 //! Uses `annotate-snippets` (the renderer the Rust compiler itself uses) to
 //! print each finding with a `severity[CODE]:` header, the offending source
-//! line from the ViewDefinition JSON, and a caret underline. Findings carry a
-//! selector or column name rather than a byte offset, so the span is recovered
-//! by locating that quoted string in the source.
+//! line from the ViewDefinition JSON, and a caret underline. A finding has the
+//! JSON pointer of the value it is about; where that value is in the source is
+//! found by reading the JSON again.
 
+use std::collections::BTreeMap;
 use std::io::IsTerminal;
+use std::ops::Range;
 
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 use fhir_pipes_sof_lint::{Finding, Severity};
+use serde_json::value::RawValue;
 
 /// Whether coloured output should be used: not forced off, `NO_COLOR` unset,
 /// and the stream is a TTY.
@@ -27,14 +30,56 @@ fn level_of(severity: Severity) -> Level<'static> {
     }
 }
 
-/// Find the byte range of a finding's location (a column name or selector) by
-/// locating its quoted occurrence in the source. Returns the range inside the
-/// quotes.
-fn find_span(source: &str, location: &str) -> Option<(usize, usize)> {
-    let needle = format!("\"{location}\"");
-    let at = source.find(&needle)?;
-    let start = at + 1;
-    Some((start, start + location.len()))
+/// The bytes of `source` that `finding` is about: the part of a string it
+/// names, the string without its quotes, or a whole object.
+fn find_span(source: &str, finding: &Finding) -> Option<Range<usize>> {
+    let value = value_at(source, finding.pointer.as_deref()?)?;
+    let text = &source[value.clone()];
+    if !text.starts_with('"') {
+        return Some(value);
+    }
+    let inside = value.start + 1..value.end - 1;
+    match &finding.span {
+        // An escape is longer in the source than in the string.
+        Some(span) if !text.contains('\\') && span.end <= inside.len() => {
+            Some(inside.start + span.start..inside.start + span.end)
+        }
+        _ => Some(inside),
+    }
+}
+
+/// The bytes of the JSON value at `pointer`, or of the nearest one around it
+/// that there is. The pointers of findings need no escapes.
+fn value_at(source: &str, pointer: &str) -> Option<Range<usize>> {
+    let mut value: &RawValue = serde_json::from_str(source).ok()?;
+    for step in pointer.split('/').skip(1) {
+        let inner: Option<&RawValue> = match step.parse::<usize>() {
+            Ok(i) => serde_json::from_str::<Vec<&RawValue>>(value.get())
+                .ok()
+                .and_then(|items| items.get(i).copied()),
+            Err(_) => serde_json::from_str::<BTreeMap<String, &RawValue>>(value.get())
+                .ok()
+                .and_then(|fields| fields.get(step).copied()),
+        };
+        match inner {
+            Some(inner) => value = inner,
+            None => break,
+        }
+    }
+    // Each value borrows from `source`.
+    let start = value.get().as_ptr() as usize - source.as_ptr() as usize;
+    Some(start..start + value.get().len())
+}
+
+/// The line and column of byte `at`, each counted from 1, the column in
+/// characters.
+fn position(source: &str, at: usize) -> (usize, usize) {
+    let before = &source[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (
+        before.matches('\n').count() + 1,
+        before[line_start..].chars().count() + 1,
+    )
 }
 
 /// Render findings against the source as a rustc-style report.
@@ -48,17 +93,15 @@ pub fn render_findings(origin: &str, source: &str, findings: &[Finding], color: 
     let mut out = String::new();
     for f in findings {
         let level = level_of(f.severity);
-        let span = f.location.as_deref().and_then(|loc| find_span(source, loc));
+        let span = find_span(source, f);
         let help = f.help_url.as_ref().map(|u| format!("see {u}"));
 
         let mut message = Group::with_title(level.primary_title(&f.message).id(&f.code));
-        if let Some((start, end)) = span {
-            let start = start.min(source.len());
-            let end = end.min(source.len()).max(start);
+        if let Some(span) = span {
             let snippet = Snippet::source(source)
                 .path(origin)
                 .fold(true)
-                .annotation(AnnotationKind::Primary.span(start..end));
+                .annotation(AnnotationKind::Primary.span(span));
             message = message.element(snippet);
         }
         if let Some(help) = &help {
@@ -71,17 +114,30 @@ pub fn render_findings(origin: &str, source: &str, findings: &[Finding], color: 
 }
 
 /// Render findings as a machine-readable JSON array.
-pub fn render_findings_json(findings: &[Finding]) -> String {
+pub fn render_findings_json(source: &str, findings: &[Finding]) -> String {
     let items: Vec<serde_json::Value> = findings
         .iter()
         .map(|f| {
-            serde_json::json!({
+            let mut item = serde_json::json!({
                 "code": f.code,
                 "severity": f.severity.to_string(),
                 "message": f.message,
                 "location": f.location,
+                "pointer": f.pointer,
                 "helpUrl": f.help_url,
-            })
+            });
+            if let Some(span) = find_span(source, f) {
+                let (line, column) = position(source, span.start);
+                let (end_line, end_column) = position(source, span.end);
+                item["line"] = line.into();
+                item["column"] = column.into();
+                item["endLine"] = end_line.into();
+                item["endColumn"] = end_column.into();
+            }
+            if let Some(replacement) = &f.replacement {
+                item["replacement"] = replacement.as_str().into();
+            }
+            item
         })
         .collect();
     serde_json::to_string_pretty(&serde_json::Value::Array(items)).unwrap_or_default()
@@ -89,9 +145,7 @@ pub fn render_findings_json(findings: &[Finding]) -> String {
 
 /// Render findings as SARIF 2.1.0 for CI code-scanning ingestion. `origin` is
 /// the analysed file, used as the result artifact URI.
-pub fn render_findings_sarif(origin: &str, findings: &[Finding]) -> String {
-    use std::collections::BTreeMap;
-
+pub fn render_findings_sarif(origin: &str, source: &str, findings: &[Finding]) -> String {
     // Unique rules (id -> helpUri) for tool.driver.rules.
     let mut rules: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for f in findings {
@@ -127,6 +181,16 @@ pub fn render_findings_sarif(origin: &str, findings: &[Finding]) -> String {
                     }
                 }],
             });
+            if let Some(span) = find_span(source, f) {
+                let (line, column) = position(source, span.start);
+                let (end_line, end_column) = position(source, span.end);
+                result["locations"][0]["physicalLocation"]["region"] = serde_json::json!({
+                    "startLine": line,
+                    "startColumn": column,
+                    "endLine": end_line,
+                    "endColumn": end_column,
+                });
+            }
             if let Some(loc) = &f.location {
                 result["locations"][0]["logicalLocations"] = serde_json::json!([{ "name": loc }]);
             }
@@ -182,12 +246,32 @@ mod tests {
     #[test]
     fn caret_when_locatable() {
         let source = r#"{"select":[{"column":[{"name":"id","path":"name.family"}]}]}"#;
-        let findings =
-            vec![Finding::fhir("FH04", Severity::Error, "array into scalar").at("name.family")];
+        let findings = vec![
+            Finding::fhir("FH04", Severity::Error, "array into scalar")
+                .at("id")
+                .pointing("/select/0/column/0/path"),
+        ];
         let out = render_findings("view.json", source, &findings, false);
         assert!(out.contains("FH04"));
         assert!(out.contains("^"), "expected a caret underline:\n{out}");
         assert!(out.contains("name.family"));
+    }
+
+    #[test]
+    fn a_finding_has_the_place_of_what_it_is_about() {
+        let source = "{\n  \"é\": \"name\", \"select\": [\n    {\"path\": \"name.frist()\"}]}";
+        let at = |pointer: &str, span| {
+            let mut f = Finding::fhir("FH12", Severity::Error, "x").pointing(pointer);
+            f.span = span;
+            let json: serde_json::Value =
+                serde_json::from_str(&render_findings_json(source, &[f])).unwrap();
+            ["line", "column", "endLine", "endColumn"].map(|k| json[0][k].as_u64().unwrap())
+        };
+        assert_eq!(at("/select/0/path", Some(5..10)), [3, 20, 3, 25]);
+        assert_eq!(at("/select/0/path", None), [3, 15, 3, 27]);
+        assert_eq!(at("/é", None), [2, 9, 2, 13]);
+        // What is not there is reported on what should have it.
+        assert_eq!(at("/select/0/name", None), [3, 5, 3, 29]);
     }
 
     #[test]
@@ -207,6 +291,9 @@ mod tests {
             message: "unknown element".into(),
             severity: Severity::Warning,
             location: Some("имя.family".into()),
+            pointer: Some("/path".into()),
+            span: None,
+            replacement: None,
             help_url: Some("https://example.com/help".into()),
         };
         let out = render_findings("view.json", source, &[finding], false);
@@ -221,14 +308,14 @@ mod tests {
     fn machine_reports_keep_their_public_fields() {
         let findings = vec![Finding::fhir("FH04", Severity::Error, "array into scalar").at("name")];
         let json: serde_json::Value =
-            serde_json::from_str(&render_findings_json(&findings)).unwrap();
+            serde_json::from_str(&render_findings_json("{}", &findings)).unwrap();
         assert_eq!(json[0]["code"], "FH04");
         assert_eq!(json[0]["severity"], "error");
         assert_eq!(json[0]["message"], "array into scalar");
         assert_eq!(json[0]["location"], "name");
         assert!(json[0]["helpUrl"].as_str().unwrap().contains("fh04"));
         let sarif: serde_json::Value =
-            serde_json::from_str(&render_findings_sarif("view.json", &findings)).unwrap();
+            serde_json::from_str(&render_findings_sarif("view.json", "{}", &findings)).unwrap();
         assert_eq!(sarif["version"], "2.1.0");
         let run = &sarif["runs"][0];
         assert_eq!(run["tool"]["driver"]["rules"][0]["id"], "FH04");

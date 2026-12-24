@@ -34,6 +34,7 @@ pub mod runtime;
 #[cfg(unix)]
 mod serve;
 pub mod snapshot;
+mod split;
 mod stop;
 mod sync;
 mod terminology;
@@ -108,6 +109,7 @@ fn run(cli: cli::Cli) -> anyhow::Result<()> {
         cli::Command::Export(args) => {
             progress::run("export", args.progress, || export::run_export(&args))
         }
+        cli::Command::Split(args) => split::run_split(&args),
         cli::Command::Check(args) => check::run_check(&args),
         cli::Command::Run(args) => run::run(&args, profile),
         cli::Command::Diff(args) => diff::run_diff(&args, profile),

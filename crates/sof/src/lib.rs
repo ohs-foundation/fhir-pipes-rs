@@ -60,7 +60,8 @@ mod view_definition;
 
 pub use column::{ColumnInfo, ColumnType};
 pub use eval::{
-    CompiledView, calls_any, execute, execute_blocking, execute_parallel, execute_views_parallel,
+    CompiledView, PathChecker, PathProblem, calls_any, execute, execute_blocking, execute_parallel,
+    execute_views_parallel,
 };
 pub use lexer::percent_variables;
 pub use runner::ViewResult;
@@ -90,6 +91,15 @@ pub enum Error {
     /// An error occurred during FHIRPath evaluation or compilation.
     #[error("FHIRPath error: {0}")]
     FhirPath(String),
+
+    /// A view failed on one resource.
+    #[error("{resource}: {source}")]
+    Resource {
+        /// The resource, as `Type/id`.
+        resource: String,
+        /// What went wrong.
+        source: Box<Error>,
+    },
 
     /// An error occurred while generating output.
     #[error("Output error: {0}")]
