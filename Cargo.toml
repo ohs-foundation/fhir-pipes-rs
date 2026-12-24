@@ -154,7 +154,7 @@ zerofrom-derive = { opt-level = 0 }
 zerovec-derive = { opt-level = 0 }
 
 [workspace]
-members = ["crates/sof", "crates/sof-lint", "crates/dhis2"]
+members = ["crates/sof", "crates/sof-lint", "crates/dhis2", "crates/digit"]
 
 # Shared by the crates under crates/. sof came from octofhir/sof, which used
 # arrow and parquet 58; it is on 59 here so the whole binary links one arrow.

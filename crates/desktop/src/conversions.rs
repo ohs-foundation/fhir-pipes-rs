@@ -20,6 +20,8 @@ const INCLUDED: &[Package] = include!(concat!(env!("OUT_DIR"), "/packages.rs"));
 
 /// The package that converts what fhir-pipes-dhis2 reads.
 pub const DHIS2: &str = "icr-dhis2";
+/// The package that converts what fhir-pipes-digit reads.
+pub const DIGIT: &str = "icr-digit";
 
 const MANIFEST: &str = "import.toml";
 /// The folders of a package that are read.
@@ -181,6 +183,19 @@ impl Which {
             )),
             Which::Guide(folder) | Which::Folder(folder) => Ok(folder.clone()),
         }
+    }
+
+    /// The names of its parameters, which a run can set.
+    pub fn parameters(&self) -> BTreeSet<String> {
+        let manifest = self.read(MANIFEST).ok();
+        let manifest = manifest.and_then(|text| text.parse::<toml::Table>().ok());
+        let parameters = manifest
+            .as_ref()
+            .and_then(|m| m.get("parameters")?.as_table());
+        parameters
+            .into_iter()
+            .flat_map(|p| p.keys().cloned())
+            .collect()
     }
 
     /// The types of resource its maps name, which has all that it writes.

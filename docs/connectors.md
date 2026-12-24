@@ -42,21 +42,19 @@ file that `import run` would read.
 A connector can be written in any language. Examples:
 
 - A Python script that pages through an API and writes one file per type.
-  The DIGIT connector is one: it is in Python, in the implementation
-  guide's repository. The package for the records is here, in
-  [examples/import/icr-digit](../examples/import/icr-digit).
 - An OpenFn workflow, where scheduling, credentials and retries are wanted,
   or where OpenFn already has an adaptor for the source. The workflow
   extracts, runs `fhir-pipes import run`, then runs `fhir-pipes load`.
 - A database export that writes NDJSON.
-- `fhir-pipes-dhis2`, the DHIS2 connector, below. It is written in Rust
+- `fhir-pipes-dhis2`, the DHIS2 connector, below, and `fhir-pipes-digit`,
+  the DIGIT connector (see [digit.md](digit.md)). They are written in Rust
   and released with fhir-pipes.
 
 ## Running a connector as a fhir-pipes command
 
 `fhir-pipes NAME ARGS…`, where NAME is not a fhir-pipes command, runs the
 program `fhir-pipes-NAME` with ARGS, as git and cargo run theirs. So a
-program installed as `fhir-pipes-digit` can be run as `fhir-pipes digit`.
+program installed as `fhir-pipes-kobo` can be run as `fhir-pipes kobo`.
 
 - fhir-pipes looks for `fhir-pipes-NAME` first in the folder of the
   running `fhir-pipes`, then in each folder of the `PATH`. On Windows it

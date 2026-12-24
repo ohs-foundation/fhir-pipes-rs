@@ -21,6 +21,8 @@ pub struct Work {
     package: PathBuf,
     records: PathBuf,
     out: PathBuf,
+    /// The values for the conversion's parameters.
+    parameters: Vec<(&'static str, String)>,
 }
 
 impl Work {
@@ -34,7 +36,20 @@ impl Work {
             records: records.map_or_else(written, Path::to_path_buf),
             dir: Arc::new(dir),
             out: out.to_path_buf(),
+            parameters: Vec::new(),
         })
+    }
+
+    /// With these values for the parameters that `conversion` has.
+    pub fn given(
+        mut self,
+        conversion: &Which,
+        mut parameters: Vec<(&'static str, String)>,
+    ) -> Self {
+        let has = conversion.parameters();
+        parameters.retain(|(name, _)| has.contains(*name));
+        self.parameters = parameters;
+        self
     }
 
     /// `extract` writes the records here.
@@ -53,7 +68,7 @@ impl Work {
 
     /// Makes the resources of the records.
     pub fn map(&self) -> Call {
-        let args = vec![
+        let mut args = vec![
             "import".into(),
             "run".into(),
             path_option("--package", &self.package),
@@ -63,6 +78,8 @@ impl Work {
             // `in_the_way` has looked for files that are not an import's.
             "--overwrite".into(),
         ];
+        let given = self.parameters.iter();
+        args.extend(given.map(|(name, value)| format!("--param={name}={value}").into()));
         Call::new(args, Vec::new()).keeping(&self.dir)
     }
 
@@ -142,6 +159,20 @@ echo '{"status": "ok", "output": {"Location": 4, "Organization": 2}}' > "$report
         );
         let counts = [("Location".to_string(), 4), ("Organization".to_string(), 2)];
         assert_eq!(work.counts(), BTreeMap::from(counts));
+    }
+
+    #[test]
+    fn only_the_parameters_a_conversion_has_are_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), r#"for a in "$@"; do echo "$a"; done"#);
+        let digit = Which::Included(crate::conversions::DIGIT.into());
+        let given = vec![("instance", "mz".to_string()), ("other", "x".to_string())];
+        let work = Work::new(&digit, None, dir.path()).unwrap();
+        let work = work.given(&digit, given);
+        let (_run, events) = work.map().start(&program).unwrap();
+        let (mut lines, _) = collect(&events);
+        lines.retain(|line| line.starts_with("--param"));
+        assert_eq!(lines, ["--param=instance=mz"]);
     }
 
     #[test]

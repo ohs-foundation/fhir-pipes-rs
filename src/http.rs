@@ -305,6 +305,23 @@ impl FhirClient {
         self.post_json_counted(url, body).0
     }
 
+    /// POST a search to a plain JSON API (DIGIT), or the form that signs in
+    /// to it, with the retry policy of a read: it changes nothing there.
+    pub fn post_for_json(
+        &self,
+        url: &str,
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> std::result::Result<Fetched, FetchError> {
+        self.read(|| {
+            self.http
+                .post(url)
+                .header(ACCEPT, "application/json")
+                .header(CONTENT_TYPE, content_type)
+                .body(body.clone())
+        })
+    }
+
     /// `post_json`, with how many times the body was sent. After a timeout
     /// or a 5xx the server may have committed an earlier attempt, so the
     /// final answer can be about the server's own copy of this body.

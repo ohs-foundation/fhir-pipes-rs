@@ -51,7 +51,7 @@ MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$here/Inf
 export MACOSX_DEPLOYMENT_TARGET
 
 cd "$root"
-cargo build --release --locked --target "$target" -p fhir-pipes -p fhir-pipes-dhis2
+cargo build --release --locked --target "$target" -p fhir-pipes -p fhir-pipes-dhis2 -p fhir-pipes-digit
 cargo build --release --locked --target "$target" --manifest-path crates/desktop/Cargo.toml
 # CARGO_TARGET_DIR, when set, is the folder of both workspaces.
 tools="${CARGO_TARGET_DIR:-$root/target}/$target/release"
@@ -108,7 +108,7 @@ app="$out/FHIR Pipes Studio.app"
 zip="$out/FHIR-Pipes-Studio-$version-$arch.zip"
 rm -rf "$app" "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$window/fhir-pipes-studio" "$tools/fhir-pipes" "$tools/fhir-pipes-dhis2" "$app/Contents/MacOS/"
+cp "$window/fhir-pipes-studio" "$tools/fhir-pipes" "$tools/fhir-pipes-dhis2" "$tools/fhir-pipes-digit" "$app/Contents/MacOS/"
 tar -xzf "$duckdb_file" -C "$app/Contents/MacOS" duckdb
 unzip -q -j "$rclone_file" "$rclone/rclone" -d "$app/Contents/MacOS"
 cp "$tippecanoe" "$app/Contents/MacOS/tippecanoe"
@@ -131,12 +131,14 @@ sign() {
 # DuckDB keeps the signature of its makers, which lets it load its extensions.
 sign --identifier org.ohs-foundation.fhir-pipes.cli "$app/Contents/MacOS/fhir-pipes"
 sign --identifier org.ohs-foundation.fhir-pipes.dhis2 "$app/Contents/MacOS/fhir-pipes-dhis2"
+sign --identifier org.ohs-foundation.fhir-pipes.digit "$app/Contents/MacOS/fhir-pipes-digit"
 sign --identifier org.ohs-foundation.fhir-pipes.rclone "$app/Contents/MacOS/rclone"
 sign --identifier org.ohs-foundation.fhir-pipes.tippecanoe "$app/Contents/MacOS/tippecanoe"
 sign "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/fhir-pipes" --version
 "$app/Contents/MacOS/fhir-pipes" dhis2 --version
+"$app/Contents/MacOS/fhir-pipes" digit --version
 "$app/Contents/MacOS/duckdb" --version
 "$app/Contents/MacOS/rclone" version | head -1
 "$app/Contents/MacOS/tippecanoe" --version 2>&1
