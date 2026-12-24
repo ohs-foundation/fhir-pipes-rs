@@ -19,12 +19,13 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, PromptLevel,
-    SharedString, StyledText, Subscription, Task, Window, div, px,
+    Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, PathPromptOptions, Pixels,
+    PromptLevel, SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::ai_panel::{AiPanel, Drafted};
+use crate::builder_pane::{self, BuilderPane};
 use crate::grid::{Grid, grid_state, grid_table};
 use crate::jobs::{History, Jobs, precise_duration, thousands};
 use crate::process;
@@ -67,9 +68,13 @@ impl Origin {
     }
 }
 
+/// How wide the panel for drafting is.
+const AI_WIDTH: Pixels = px(340.);
+
 /// What the page shows of the view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    Builder,
     Json,
     Tests,
 }
@@ -113,11 +118,12 @@ pub struct ViewEditor {
     source: Option<Source>,
     message: Message,
     mode: Mode,
+    builder: Entity<BuilderPane>,
     tests: Entity<TestsPane>,
     ai: Entity<AiPanel>,
     /// The panel for drafting with AI is open.
     ai_open: bool,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<Ask> for ViewEditor {}
@@ -146,12 +152,18 @@ impl ViewEditor {
         let file = origin.file().map(Path::to_path_buf);
         let tests = cx.new(|cx| TestsPane::new(file, text.clone(), cx));
         let ai = cx.new(|cx| AiPanel::new(settings, window, cx));
+        let builder = cx.new(|cx| BuilderPane::new(text.clone(), window, cx));
+        builder.update(cx, |builder, _| builder.fixed = origin == Origin::Included);
         let subscriptions = [
             cx.subscribe_in(&ai, window, |this, _, draft: &Drafted, window, cx| {
                 if this.origin == Origin::Included {
                     this.edit_copy(cx);
                 }
                 this.take_draft(draft.0.clone(), window, cx);
+            }),
+            cx.subscribe_in(&builder, window, |this, _, ask, window, cx| match ask {
+                builder_pane::Ask::Edited(text) => this.take_draft(text.clone(), window, cx),
+                builder_pane::Ask::Fix(problem) => this.fix(*problem, window, cx),
             }),
             // The number that failed is on the button that shows them.
             cx.observe(&tests, |_, _, cx| cx.notify()),
@@ -175,7 +187,8 @@ impl ViewEditor {
                 Origin::New(_) => String::new(),
                 Origin::File(_) | Origin::Included => text,
             },
-            ai_open: matches!(origin, Origin::New(_)),
+            // For a new view it is the quickest start, when it can be used.
+            ai_open: matches!(origin, Origin::New(_)) && !is_narrow(window) && ai.read(cx).ready(),
             origin,
             editor,
             marks,
@@ -188,7 +201,8 @@ impl ViewEditor {
             table,
             source: None,
             message: Message::None,
-            mode: Mode::Json,
+            mode: Mode::Builder,
+            builder,
             tests,
             ai,
             _subscriptions: subscriptions,
@@ -280,6 +294,8 @@ impl ViewEditor {
         let folder = self.data().cloned();
         self.ai
             .update(cx, |ai, cx| ai.set_view(text.clone(), folder, cx));
+        self.builder
+            .update(cx, |builder, cx| builder.set_text(text.clone(), cx));
         let data = match self.data() {
             Some(folder) => Data::Export(folder.clone(), self.sample_size()),
             None => Data::None,
@@ -331,6 +347,9 @@ impl ViewEditor {
             Some(Err(why)) => self.failed = Some(why),
             None => self.failed = None,
         }
+        let (problems, sample) = (self.problems.clone(), self.sample.clone());
+        self.builder
+            .update(cx, |builder, cx| builder.set_trial(problems, sample, cx));
         cx.notify();
     }
 
@@ -540,6 +559,10 @@ impl ViewEditor {
         let file = own_folder(&self.settings).join(format!("{}.json", self.name()));
         self.origin = Origin::New(file);
         self.saved = String::new();
+        self.builder.update(cx, |builder, cx| {
+            builder.fixed = false;
+            cx.notify();
+        });
         self.reread_tests(cx);
         self.message = Message::Info(
             "This is now your copy. Once saved, it is used in place of the included one.".into(),
@@ -632,14 +655,20 @@ impl ViewEditor {
         let modes = TabBar::new("mode")
             .segmented()
             .selected_index(match self.mode {
-                Mode::Json => 0,
-                Mode::Tests => 1,
+                Mode::Builder => 0,
+                Mode::Json => 1,
+                Mode::Tests => 2,
             })
+            .child(Tab::new().label("Builder"))
             .child(Tab::new().label("JSON"))
             .child(Tab::new().label(tests))
             .on_click(move |at, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.mode = if *at == 0 { Mode::Json } else { Mode::Tests };
+                    this.mode = match at {
+                        0 => Mode::Builder,
+                        1 => Mode::Json,
+                        _ => Mode::Tests,
+                    };
                     cx.notify();
                 })
             });
@@ -841,7 +870,9 @@ impl ViewEditor {
             .map(|_| match self.problems.iter().find(|p| p.error) {
                 Some(Problem {
                     span: Some(span), ..
-                }) => format!("Rows from before the error on line {}", span.line + 1),
+                }) if self.mode == Mode::Json => {
+                    format!("Rows from before the error on line {}", span.line + 1)
+                }
                 _ => "Rows from before the error".to_string(),
             });
         bar.child(div().flex_1())
@@ -962,7 +993,8 @@ impl ViewEditor {
 }
 
 impl Render for ViewEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = is_narrow(window);
         let text = div()
             .h_flex()
             .items_start()
@@ -977,44 +1009,59 @@ impl Render for ViewEditor {
                         .aria_label("The view's JSON"),
                 ),
             )
-            .when(!self.problems.is_empty(), |this| {
-                this.child(self.problem_list(cx))
-            });
-        let top = div()
-            .h_flex()
-            .items_start()
-            .size_full()
-            .child(div().flex_1().min_w_0().h_full().child(text))
-            .when(self.ai_open, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .w(px(340.))
-                        .h_full()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .child(self.ai.clone()),
-                )
-            });
+            // They are marked in the text too.
+            .when(
+                !self.problems.is_empty() && !(narrow && self.ai_open),
+                |this| this.child(self.problem_list(cx)),
+            );
+        let made = match self.mode {
+            Mode::Builder => self.builder.clone().into_any_element(),
+            _ => text.into_any_element(),
+        };
+        let ai = self.ai_open.then(|| {
+            div()
+                .flex_none()
+                .w(AI_WIDTH)
+                .h_full()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .child(self.ai.clone())
+        });
+        let top = div().relative().h_flex().items_start().size_full();
+        let top = if narrow && self.mode == Mode::Builder {
+            // The builder needs the width, so the panel is over its fields.
+            top.child(div().size_full().child(made))
+                .children(ai.map(|ai| ai.absolute().top_0().left_0().border_r_1().occlude()))
+        } else {
+            top.child(div().flex_1().min_w_0().h_full().child(made))
+                .children(ai.map(|ai| ai.border_l_1()))
+        };
         let page = page().child(self.header(cx));
         if self.mode == Mode::Tests {
             return page
                 .children(self.message.line(cx).map(|line| strip(cx).child(line)))
                 .child(div().flex_1().min_h(px(0.)).child(self.tests.clone()));
         }
+        // In a small window the view needs its share of the height too.
+        let rows = px(330.).min(window.viewport_size().height * 0.35);
         page.child(self.toolbar(cx)).child(
             div().flex_1().min_h(px(0.)).child(
                 v_resizable("view-and-rows")
                     .child(resizable_panel().child(top))
                     .child(
                         resizable_panel()
-                            .size(px(330.))
+                            .size(rows)
                             .size_range(px(120.)..px(2_000.))
                             .child(self.results(cx)),
                     ),
             ),
         )
     }
+}
+
+/// Whether the view and the panel for drafting do not fit side by side.
+fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(1_200.)
 }
 
 /// Whichever of the two ends first; the other is dropped.
@@ -1028,7 +1075,7 @@ async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
 }
 
 /// The message with the names in it, which are in backticks, in bold.
-fn named(message: &str) -> StyledText {
+pub fn named(message: &str) -> StyledText {
     let mut text = String::new();
     let mut names = Vec::new();
     for (i, part) in message.split('`').enumerate() {
@@ -1206,6 +1253,7 @@ mod tests {
                     end_column: 65,
                 }),
                 replacement: Some("family".into()),
+                pointer: None,
             };
             let trial = Trial {
                 problems: vec![problem],

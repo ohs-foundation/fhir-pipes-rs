@@ -3,10 +3,13 @@
 
 mod ai;
 mod ai_panel;
+mod builder;
+mod builder_pane;
 mod cases;
 mod draft;
 mod export;
 mod export_page;
+mod fields;
 mod files_form;
 mod grid;
 mod jobs;

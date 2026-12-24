@@ -81,6 +81,12 @@ impl AiPanel {
         }
     }
 
+    /// Whether the chosen service has a key.
+    pub fn ready(&self) -> bool {
+        let saved = self.choices.as_ref().map(|c| &c.saved);
+        saved.is_ok_and(|saved| saved.has_key(saved.provider))
+    }
+
     /// The editor says what its view is now, each time that changes.
     pub fn set_view(&mut self, view: String, data: Option<PathBuf>, cx: &mut Context<Self>) {
         self.view = view;
