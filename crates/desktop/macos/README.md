@@ -33,6 +33,10 @@ Without a certificate the app is signed for the Mac that built it. Another
 Mac, or the same one after a download, refuses to open it until the person
 allows it in System Settings > Privacy & Security.
 
+To macOS, each build without a certificate is a different app. After a rebuild it
+may ask for the login password before the app can read a saved password or
+token, once for each one. "Always Allow" lasts until the next rebuild.
+
 To give it to other people, sign it with a Developer ID and have Apple
 notarise it. This needs a membership of the Apple Developer Program.
 
