@@ -36,7 +36,7 @@ use crate::ui::{
     GUTTER, Message, Tone, badge, first, header_marked, is_narrow, muted, page, section, strip,
     tick,
 };
-use crate::views::View;
+use crate::views::{View, text_on_disk};
 use crate::warehouses;
 
 /// The most rows that are shown.
@@ -401,7 +401,14 @@ impl QueryEditor {
             cx.notify();
             return;
         };
-        let on_disk = std::fs::read_to_string(&path).ok();
+        let on_disk = match text_on_disk(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                let why = format!("Could not save: the file there cannot be read: {e}");
+                self.message = Message::Problem(why.into());
+                return cx.notify();
+            }
+        };
         if on_disk.is_none_or(|text| text == self.saved) {
             self.write(path, cx);
             return;

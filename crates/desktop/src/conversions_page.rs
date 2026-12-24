@@ -304,6 +304,13 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(folder.join(map)).unwrap(), "theirs");
+        // One that is not text is not taken for one that is not there.
+        std::fs::write(folder.join(map), b"\xff").unwrap();
+        update(&page, cx, |this, window, cx| this.save(window, cx));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(folder.join(map)).unwrap(), b"\xff");
         // Closing asks too, and gives the edit up when told to.
         update(&page, cx, |this, window, cx| {
             editor(this).update(cx, |editor, cx| {

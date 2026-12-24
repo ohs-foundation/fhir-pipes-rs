@@ -39,7 +39,7 @@ use crate::ui::{
     GUTTER, Message, Tone, badge, choose_folder, first, header_marked, is_narrow, muted, named,
     page, section, short, strip,
 };
-use crate::views::{View, Workbench, file_name, own_folder, replace_file};
+use crate::views::{View, Workbench, file_name, own_folder, replace_file, text_on_disk};
 
 /// How long after the last edit the view is tried.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -514,7 +514,14 @@ impl ViewEditor {
             Origin::New(path) => (path.clone(), None),
             Origin::Included | Origin::Guide(_) => return,
         };
-        let on_disk = std::fs::read_to_string(&path).ok();
+        let on_disk = match text_on_disk(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                let why = format!("Could not save: the file there cannot be read: {e}");
+                self.message = Message::Problem(why.into());
+                return cx.notify();
+            }
+        };
         if on_disk.is_none() || on_disk == expected {
             if self.write(&path, cx) {
                 then(self, window, cx);
