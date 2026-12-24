@@ -374,17 +374,7 @@ impl QueryEditor {
     }
 
     fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let save = move |answer: Answer| {
-            let rows = counted(answer.rows.len() as u64, "row");
-            match queries::write_csv(&answer, &path) {
-                Ok(()) if answer.more => Message::Problem(
-                    format!("Saved the first {rows}. The query has more, which were left out.")
-                        .into(),
-                ),
-                Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
-                Err(why) => Message::Problem(why.into()),
-            }
-        };
+        let save = move |answer| save_rows(&answer, &path);
         self.start(EXPORTED, cx, save, |this, message, _| {
             this.message = message
         });
@@ -765,6 +755,18 @@ fn saved(no_url: &[String]) -> Message {
     }
 }
 
+/// Writes the rows to `path` as CSV, and says how that went.
+fn save_rows(answer: &Answer, path: &Path) -> Message {
+    let rows = counted(answer.rows.len() as u64, "row");
+    match queries::write_csv(answer, path) {
+        Ok(()) if answer.more => Message::Problem(
+            format!("Saved the first {rows}. The query has more, which were left out.").into(),
+        ),
+        Ok(()) => Message::Good(format!("Saved {rows} to {}", path.display()).into()),
+        Err(why) => Message::Problem(why.into()),
+    }
+}
+
 impl Render for QueryEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = px(420.).min(window.viewport_size().height * 0.45);
@@ -866,5 +868,31 @@ impl CompletionProvider for Names {
     fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
         let mut typed = new_text.chars();
         matches!((typed.next(), typed.next()), (Some(c), None) if c.is_alphanumeric() || c == '_' || c == '.')
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_rows_says_when_some_were_left_out_or_the_file_was_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.csv");
+        let answer = |more| Answer {
+            columns: vec![("id".into(), "VARCHAR".into())],
+            rows: vec![vec!["p1".into()]],
+            more,
+            took: std::time::Duration::ZERO,
+        };
+        let Message::Good(said) = save_rows(&answer(false), &path) else {
+            panic!("it was saved");
+        };
+        assert!(said.starts_with("Saved 1 row to "));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "id\np1\n");
+        let said = save_rows(&answer(true), &path);
+        assert!(said.problem().contains("The query has more"));
+        let said = save_rows(&answer(false), &dir.path().join("none/rows.csv"));
+        assert!(said.problem().starts_with("Could not save the rows"));
     }
 }
