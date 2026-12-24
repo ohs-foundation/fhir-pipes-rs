@@ -67,7 +67,8 @@ button is clicked; there is no schedule.
 
 The Views page lists the ViewDefinitions the app comes with and the person's own, which
 are the JSON files in `views` in the settings folder and in folders they add
-(`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each.
+(`workbench.json` keeps the list). It says what `fhir-pipes views lint` finds in each, and
+how many of its saved tests pass.
 
 Opening a view shows the builder. Its left side lists the fields of the resource type and
 how many of the sample's resources have each; clicking one adds a column for it, in the
