@@ -11,6 +11,7 @@ use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Task, Wind
 
 use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::{self, Event, Outcome, Run};
+use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::Server;
 use crate::ui::{
@@ -30,6 +31,7 @@ struct Refresh {
     run: Option<Run>,
     busy: bool,
     started: Instant,
+    progress: Progress,
     lines: Vec<SharedString>,
     message: Message,
 }
@@ -136,6 +138,7 @@ impl WarehousesPage {
             run: None,
             busy: ready,
             started: Instant::now(),
+            progress: Progress::default(),
             lines: Vec::new(),
             message: match prepared {
                 Ok(()) => Message::Info("Refreshing…".into()),
@@ -199,6 +202,7 @@ impl WarehousesPage {
             return;
         };
         match event {
+            Event::Err(line) if refresh.progress.take(&line) => {}
             Event::Out(line) | Event::Err(line) => refresh.lines.push(line.into()),
             Event::Ended(outcome) => {
                 refresh.busy = false;
@@ -226,6 +230,7 @@ impl WarehousesPage {
             && let Some(run) = &refresh.run
         {
             run.stop();
+            refresh.progress.stop();
             refresh.message = Message::Info("Stopping…".into());
             cx.notify();
         }
@@ -347,6 +352,11 @@ impl WarehousesPage {
                     }),
             )
             .children(refresh.and_then(|r| r.message.line(cx)))
+            .children(
+                refresh
+                    .filter(|r| r.busy)
+                    .and_then(|r| r.progress.bars("refresh-progress", cx)),
+            )
             .children(refresh.filter(|r| !r.lines.is_empty()).map(|r| {
                 output_lines("refresh-line", &r.lines, cx)
                     .id("refresh-lines")

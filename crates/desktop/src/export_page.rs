@@ -22,6 +22,7 @@ use crate::export::{self, Export};
 use crate::jobs::{Job, Record, duration};
 use crate::jobs_page::JobsPage;
 use crate::process::{self, Event, Outcome, Run};
+use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
@@ -55,6 +56,7 @@ struct Started {
     job: Option<(String, String)>,
     at: Timestamp,
     clock: Instant,
+    progress: Progress,
     /// Why it failed, as far as its standard error has said.
     problem: Option<String>,
 }
@@ -313,6 +315,7 @@ impl ExportPage {
             job,
             at: Timestamp::now(),
             clock: Instant::now(),
+            progress: Progress::default(),
             problem: None,
         });
         self.status = Status::Running;
@@ -324,6 +327,9 @@ impl ExportPage {
             Event::Out(line) => self.lines.push(line.into()),
             Event::Err(line) => {
                 if let Some(started) = &mut self.started {
+                    if started.progress.take(&line) {
+                        return;
+                    }
                     note_problem(&mut started.problem, &line);
                 }
                 self.lines.push(line.into());
@@ -462,6 +468,9 @@ impl Render for ExportPage {
                     if let Some(run) = &this.run {
                         run.stop();
                         this.status = Status::Stopping;
+                        if let Some(started) = &mut this.started {
+                            started.progress.stop();
+                        }
                         cx.notify();
                     }
                 }))
@@ -586,6 +595,10 @@ impl Render for ExportPage {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Ask::Tables(out.clone()))))
             }))
             .children((!self.lines.is_empty()).then(|| self.copy_button(cx)));
+        let bars = self
+            .started
+            .as_ref()
+            .and_then(|s| s.progress.bars("export-progress", cx));
         let output = div()
             .id("output")
             .flex_1()
@@ -610,6 +623,7 @@ impl Render for ExportPage {
             body()
                 .child(fields)
                 .child(ending)
+                .children(bars)
                 .when(!self.lines.is_empty(), |this| this.child(output)),
         )
     }

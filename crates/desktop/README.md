@@ -46,6 +46,13 @@ new enough to have those options. It appears at once, and the counts fill in as
 the server answers. Types with no resources are hidden until "Show the empty
 types" is on.
 
+## Progress
+
+Exports, jobs and warehouse refreshes show a bar for each resource type while they run.
+The app runs `fhir-pipes` with `--progress json` and reads its
+[events](../../docs/progress.md), so `fhir-pipes` must be new enough to have that
+option. A bar without a length means that the server has not said how many there are.
+
 ## Jobs
 
 "Save as job…" keeps the server, types, output folder and "Only what changed"
@@ -150,6 +157,8 @@ of the same names in the schema.
 - `src/ui.rs` has what pages are built from: `page`, `header`, `header_under` for a page
   inside another, `body`, `section`, `card`, `list_head` and `list_row`, `badge`, `muted`,
   `labelled` and `Message`.
+- `src/progress.rs` turns the events of a run into bars. A page gives it each line of
+  standard error and shows the lines it does not take.
 - `src/shell.rs` has the sidebar. A new page is an entity of its own, with an entry in
   `Place`.
 
