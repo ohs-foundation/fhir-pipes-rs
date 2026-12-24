@@ -1,0 +1,79 @@
+# The desktop app
+
+FHIR Pipes for the Mac exports resources from a FHIR server, turns them into tables, and runs SQL over them. It runs the same `fhir-pipes` program that you can use on the command line.
+
+The app is a prototype and is not in the releases yet. To build it, see [crates/desktop/macos](../crates/desktop/macos/README.md).
+
+## Try it with sample data
+
+The app opens on **Start** when nothing is set up yet. Click **Try sample data**. No server or network is needed.
+
+![The Start page, with "Add server…", "Open files…" and "Try sample data"](images/desktop-start.png)
+
+The sample is 60 invented patients of a clinic, with their visits, conditions, measurements, medications and vaccinations. The app makes tables from it, then opens and runs a query: the patients with each condition, and their average systolic blood pressure.
+
+![A query over the sample data, with its five rows below it](images/desktop-query.png)
+
+Things to try next:
+
+- Click a table or column on the left to put its name in the query. **Run**, or ⌘↩, runs it again.
+- Open **Views**, then **Conditions**, to see how a table is made from resources.
+- Open **Start** and click **Make tables…** to save the tables as CSV or Parquet files.
+
+To remove the sample, click **Remove** on the Start page. This also deletes tables that were saved in its folder. If you changed its query, the query stays.
+
+## Use your own data
+
+### From a FHIR server
+
+1. On Start, click **Add server…**. Choose the type, enter the address and how to sign in, and click **Test connection**. Passwords and tokens are kept in the macOS Keychain.
+2. The Exports page opens. Choose the resource types and an output folder, and click **Start export**.
+3. When it has finished, click **Make tables…** or **Convert to OMOP…**, or open Views or Queries, which list the export.
+
+![The Exports page](images/desktop-export.png)
+
+"Only what changed since the last export" gets less from the server the next time. "Only some dates, patients or a group" limits an export. **Save as job…** keeps the choices, to run them again from Jobs.
+
+### From files
+
+Click **Open files…** on Start and choose NDJSON files, Bundles or JSON resources, or folders of them. The app copies them, sorted by resource type, into the folder you choose. That folder then works like an export.
+
+### From DHIS2
+
+Open **External sources** and add your DHIS2 server. Its org units, indicators and values are imported as FHIR resources. See [dhis2.md](dhis2.md) for what they become.
+
+## Views
+
+A view says which fields of a resource become the columns of a table. It is a SQL on FHIR ViewDefinition, described in [views.md](views.md). The app comes with 13. **Edit a copy** makes one your own, and **New view** starts from nothing.
+
+![The Conditions view, with its columns and the rows it makes from the sample data](images/desktop-view.png)
+
+The rows below the columns are made from the data chosen at "Try on", and change as you edit. Click a row to see the resource it came from.
+
+## Queries
+
+A query is SQL over the tables of your views. At "Tables from", choose an export or a warehouse. **Save** keeps the query, and **Export rows…** writes its rows as CSV.
+
+Queries and OMOP need the [DuckDB](https://duckdb.org/install) program.
+
+## Warehouses
+
+A warehouse is a folder of Parquet tables that is kept up to date from a server or from files. **Refresh** gets what changed and updates the tables. It can also load them into PostgreSQL.
+
+## OMOP
+
+The OMOP page converts an export to [OMOP CDM v5.4](https://ohdsi.github.io/CommonDataModel/cdm54.html) tables. It shows the rows of each table, the codes that have no OMOP concept, and what was left out.
+
+You need your own copy of the OHDSI vocabularies. Register at [athena.ohdsi.org](https://athena.ohdsi.org), download them, unzip the download and choose its folder. They are not part of the app, because parts of them are licensed.
+
+## Where things are kept
+
+Settings, saved queries, your own views and the sample data are in `~/Library/Application Support/FHIR Pipes`. Exports and tables are in the folders you choose. They can hold patient data, so choose folders that only you can read.
+
+[crates/desktop](../crates/desktop/README.md) has the details of each page.
+
+## The sample's codes
+
+The conditions have ICD-10-CM codes, the medications RxNorm, the vaccinations CVX and the measurements LOINC. Every resource has the tag `HTEST`, for test data.
+
+This material contains content from LOINC (<http://loinc.org>). LOINC is copyright © Regenstrief Institute, Inc. and the Logical Observation Identifiers Names and Codes (LOINC) Committee and is available at no cost under the license at <http://loinc.org/license>. LOINC® is a registered United States trademark of Regenstrief Institute, Inc.
