@@ -76,7 +76,7 @@ impl Select {
 impl View {
     pub fn parse(json: String, own: bool) -> Result<View, String> {
         let d: Definition = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-        if d.resource_type != "ViewDefinition" {
+        if !is_view_type(&d.resource_type) {
             return Err(format!("it is a {}, not a ViewDefinition", d.resource_type));
         }
         // SQL on FHIR's rule for names; it also keeps one safe as a file name.
@@ -101,6 +101,12 @@ impl View {
             guide: None,
         })
     }
+}
+
+/// Whether a `resourceType` is a ViewDefinition's: the name, or the address of
+/// its definition, which is what the tools that build guides write.
+pub fn is_view_type(kind: &str) -> bool {
+    kind == "ViewDefinition" || kind.ends_with("/StructureDefinition/ViewDefinition")
 }
 
 /// The app's own views.
@@ -375,6 +381,20 @@ mod tests {
             {"column":[{"name":"a"},{"name":"b"}],"select":[{"column":[{"name":"c"}]}]},
             {"unionAll":[{"column":[{"name":"d"}]},{"column":[{"name":"d"}]}]}]}"#;
         assert_eq!(View::parse(json.into(), true).unwrap().columns, 4);
+    }
+
+    #[test]
+    fn a_view_can_give_its_type_as_an_address() {
+        let view = |kind: &str| {
+            let json = format!(
+                r#"{{"resourceType":"{kind}","name":"V","resource":"Patient","select":[]}}"#
+            );
+            View::parse(json, true)
+        };
+        let address = "https://sql-on-fhir.org/ig/StructureDefinition/ViewDefinition";
+        assert_eq!(view(address).unwrap().name, "V");
+        assert!(view("Patient").is_err());
+        assert!(view("https://example.org/StructureDefinition/Patient").is_err());
     }
 
     #[test]
