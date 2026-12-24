@@ -239,13 +239,27 @@ impl ViewEditor {
         } else if this.data().is_none() {
             let view = View::parse(this.text(cx), true).ok();
             let resource = view.as_ref().map(|v| v.resource.as_str());
-            if let Some(folder) = export_to_try(settings, resource) {
-                this.remember(|saved| saved.data = Some(folder));
-            }
+            this.find_data(resource.map(str::to_string), cx);
         }
         this.find_exports(cx);
         this.try_after(Duration::ZERO, cx);
         this
+    }
+
+    /// Tries the view on the export to begin with, unless one is chosen first.
+    fn find_data(&mut self, resource: Option<String>, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let finding =
+            cx.background_spawn(async move { export_to_try(&settings, resource.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = finding.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.data().is_none() {
+                    this.choose_data(folder, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Looks for the exports. A folder can be on a disk that is slow to
