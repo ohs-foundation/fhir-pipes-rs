@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopDeviceExposure"
+name = "OmopDeviceExposure"
+title = "OMOP device_exposure"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 device_exposure table."
+
+[[depends_on]]
+label = "event"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlEvent"

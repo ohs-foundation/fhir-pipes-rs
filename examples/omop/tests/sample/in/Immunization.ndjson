@@ -1,0 +1,2 @@
+{"resourceType": "Immunization", "id": "i1", "status": "completed", "patient": {"reference": "Patient/p1"}, "vaccineCode": {"coding": [{"system": "http://hl7.org/fhir/sid/cvx", "code": "V-MEASLES", "display": "v-measles"}]}, "occurrenceDateTime": "2024-03-15", "lotNumber": "LOT1"}
+{"resourceType": "Immunization", "id": "i2", "status": "not-done", "patient": {"reference": "Patient/p1"}, "vaccineCode": {"coding": [{"system": "http://hl7.org/fhir/sid/cvx", "code": "V-MEASLES", "display": "v-measles"}]}, "occurrenceDateTime": "2024-03-15"}

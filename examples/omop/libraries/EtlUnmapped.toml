@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlUnmapped"
+name = "EtlUnmapped"
+title = "Codes with no Standard concept"
+status = "draft"
+kind = "SQLQuery"
+description = "The codes of the rows written with concept 0, the most used first: the list to map next."
+
+[[depends_on]]
+label = "event"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlEvent"

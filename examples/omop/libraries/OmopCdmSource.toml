@@ -1,0 +1,6 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopCdmSource"
+name = "OmopCdmSource"
+title = "OMOP cdm_source"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 cdm_source table."

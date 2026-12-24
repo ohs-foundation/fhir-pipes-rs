@@ -1,3 +1,4 @@
-# The example import packages are read byte for byte by tools and tests:
+# The example packages are read byte for byte by tools and tests:
 # keep LF line ends on every platform.
 examples/import/** text eol=lf
+examples/omop/** text eol=lf

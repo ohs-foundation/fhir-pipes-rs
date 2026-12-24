@@ -1,0 +1,62 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/EtlEvent"
+name = "EtlEvent"
+title = "Clinical events and their OMOP tables"
+status = "draft"
+kind = "SQLQuery"
+description = "Every clinical resource, and every Observation component, a row per Standard concept: the concept, the table its domain puts it in, or why it has no row. Also the link from each OMOP id to its resource."
+
+[[depends_on]]
+label = "condition"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirCondition"
+
+[[depends_on]]
+label = "observation"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservation"
+
+[[depends_on]]
+label = "component"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationComponent"
+
+[[depends_on]]
+label = "value"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationValue"
+
+[[depends_on]]
+label = "component_value"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirObservationComponentValue"
+
+[[depends_on]]
+label = "procedure"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirProcedure"
+
+[[depends_on]]
+label = "medication_statement"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedicationStatement"
+
+[[depends_on]]
+label = "medication_request"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedicationRequest"
+
+[[depends_on]]
+label = "medication"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirMedication"
+
+[[depends_on]]
+label = "immunization"
+resource = "https://healthcampaigns.org/fhir/omop/ViewDefinition/FhirImmunization"
+
+[[depends_on]]
+label = "codes"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlCode"
+
+[[depends_on]]
+label = "concepts"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlConcept"
+
+[[depends_on]]
+label = "person"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"
+
+[[depends_on]]
+label = "visit"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlVisit"

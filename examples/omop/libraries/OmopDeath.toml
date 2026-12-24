@@ -1,0 +1,10 @@
+url = "https://healthcampaigns.org/fhir/omop/Library/OmopDeath"
+name = "OmopDeath"
+title = "OMOP death"
+status = "draft"
+kind = "SQLQuery"
+description = "The OMOP CDM v5.4 death table."
+
+[[depends_on]]
+label = "person"
+resource = "https://healthcampaigns.org/fhir/omop/Library/EtlPerson"
