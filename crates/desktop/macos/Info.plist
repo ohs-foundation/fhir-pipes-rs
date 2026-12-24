@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>FHIR Pipes</string>
+	<string>FHIR Pipes Studio</string>
 	<key>CFBundleExecutable</key>
-	<string>fhir-pipes-desktop</string>
+	<string>fhir-pipes-studio</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>FHIR Pipes</string>
+	<string>FHIR Pipes Studio</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- bundle.sh replaces both versions with the one in Cargo.toml. -->

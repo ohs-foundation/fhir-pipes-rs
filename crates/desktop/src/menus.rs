@@ -33,17 +33,17 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_window(cx, |window, _| window.zoom_window()));
     cx.set_menus([
-        Menu::new("FHIR Pipes").items([
-            MenuItem::action("About FHIR Pipes", About),
+        Menu::new("FHIR Pipes Studio").items([
+            MenuItem::action("About FHIR Pipes Studio", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide FHIR Pipes", Hide),
+            MenuItem::action("Hide FHIR Pipes Studio", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::separator(),
-            MenuItem::action("Quit FHIR Pipes", Quit),
+            MenuItem::action("Quit FHIR Pipes Studio", Quit),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -98,7 +98,13 @@ fn in_window(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
 fn about(window: &mut Window, cx: &mut App) {
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
     let answers = [PromptButton::ok("OK")];
-    drop(window.prompt(PromptLevel::Info, "FHIR Pipes", Some(version), &answers, cx));
+    drop(window.prompt(
+        PromptLevel::Info,
+        "FHIR Pipes Studio",
+        Some(version),
+        &answers,
+        cx,
+    ));
 }
 
 /// Closes the window, once the person agrees when something is running. The
