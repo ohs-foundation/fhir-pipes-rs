@@ -181,6 +181,9 @@ pub struct PushFile {
     /// rclone remote name.
     pub remote: String,
     pub bucket: String,
+    /// The folder in the bucket the warehouse goes to (default: its root).
+    #[serde(default, deserialize_with = "push_path")]
+    pub path: String,
     /// Directories of the warehouse to mirror (sync, deleting what is gone).
     #[serde(default = "default_push_dirs")]
     pub dirs: Vec<String>,
@@ -190,6 +193,34 @@ pub struct PushFile {
     /// rclone exclude patterns for the directory syncs.
     #[serde(default = "default_push_exclude")]
     pub exclude: Vec<String>,
+    /// Whether the files of [catalog] go too.
+    #[serde(default = "yes")]
+    pub catalog: bool,
+}
+
+impl PushFile {
+    /// Where `name`, a file or directory of the warehouse, goes, as rclone
+    /// writes it.
+    pub fn target(&self, name: &str) -> String {
+        let slash = if self.path.is_empty() { "" } else { "/" };
+        format!("{}:{}/{}{slash}{name}", self.remote, self.bucket, self.path)
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A folder in a bucket, without the slashes around it.
+fn push_path<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    let path = String::deserialize(d)?;
+    let path = path.trim_matches('/');
+    if !path.is_empty() && path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return Err(serde::de::Error::custom(format!(
+            "`{path}` is not a folder in the bucket, such as clinic or clinics/a"
+        )));
+    }
+    Ok(path.to_string())
 }
 
 fn default_push_dirs() -> Vec<String> {
