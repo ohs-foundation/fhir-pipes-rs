@@ -41,6 +41,8 @@ pub enum Ask {
 enum Status {
     Idle,
     Invalid(SharedString),
+    /// These types cannot be exported with the patients or group entered.
+    NotOfPatients(Vec<String>),
     /// The fields were saved as a job.
     Saved(SharedString),
     /// The Keychain is being read; macOS may be asking for permission.
@@ -140,6 +142,8 @@ pub struct ExportPage {
     jobs: Entity<JobsPage>,
     run: Option<Run>,
     started: Option<Started>,
+    /// The last export that ended, and when it began.
+    last: Option<(Export, Timestamp)>,
     status: Status,
     lines: Vec<SharedString>,
     log_scroll: ScrollHandle,
@@ -181,6 +185,7 @@ impl ExportPage {
             jobs,
             run: None,
             started: None,
+            last: None,
             status: Status::Idle,
             lines: Vec::new(),
             log_scroll: ScrollHandle::new(),
@@ -259,11 +264,35 @@ impl ExportPage {
         )
     }
 
+    /// The export of the fields, or `None` once the page says why they make
+    /// none.
+    fn checked(&mut self, cx: &mut Context<Self>) -> Option<Export> {
+        let status = match self.fields(cx) {
+            Err(missing) => Status::Invalid(missing.into()),
+            Ok(export) => match export.filter.does_not_fit(&export.types) {
+                misfits if misfits.is_empty() => return Some(export),
+                misfits => Status::NotOfPatients(misfits),
+            },
+        };
+        self.status = status;
+        cx.notify();
+        None
+    }
+
+    /// Takes `types` out of the types to export.
+    fn leave_out(&mut self, types: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let mut kept = export::split_types(&self.types.read(cx).value());
+        kept.retain(|t| !types.contains(t));
+        self.types
+            .update(cx, |field, cx| field.set_value(kept.join(", "), window, cx));
+        self.status = Status::Idle;
+        cx.notify();
+    }
+
     /// Asks for the name to save the fields under, once they are complete.
     fn name_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(missing) = self.fields(cx) {
-            self.status = Status::Invalid(missing.into());
-            return cx.notify();
+        if self.checked(cx).is_none() {
+            return;
         }
         let loaded = self.job.as_deref();
         let name = loaded
@@ -276,6 +305,10 @@ impl ExportPage {
                 .default_value(name)
         });
         field.update(cx, |field, cx| field.focus(window, cx));
+        // It ends with the field, which is dropped once the job is saved.
+        ui::on_enter(&[&field], window, cx, |this, _, cx| this.save_job(cx))
+            .into_iter()
+            .for_each(|enter| enter.detach());
         self.job_name = Some(field);
         self.status = Status::Idle;
         cx.notify();
@@ -296,7 +329,15 @@ impl ExportPage {
                     .filter(|job| job.name.eq_ignore_ascii_case(&name))
                     .map_or_else(new_id, |job| job.id.clone());
                 let job = job_of(&export, id.clone(), name.clone());
-                self.jobs.update(cx, |jobs, cx| jobs.save(job, cx))?;
+                // A job saved from the export that just ran was run once.
+                let last = self.last.as_ref().filter(|(ended, _)| *ended == export);
+                let started = last.map(|(_, started)| *started);
+                self.jobs.update(cx, |jobs, cx| {
+                    jobs.save(job.clone(), cx)?;
+                    // The job is saved even if the history cannot be written.
+                    let _ = started.map(|started| jobs.claim(started, &job, cx));
+                    Ok::<(), String>(())
+                })?;
                 Ok(id)
             })
         };
@@ -337,7 +378,7 @@ impl ExportPage {
         cx.notify();
     }
 
-    fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         self.run.is_some() || matches!(self.status, Status::SigningIn)
     }
 
@@ -346,12 +387,8 @@ impl ExportPage {
         if self.running() {
             return;
         }
-        let export = match self.fields(cx) {
-            Ok(export) => export,
-            Err(missing) => {
-                self.status = Status::Invalid(missing.into());
-                return cx.notify();
-            }
+        let Some(export) = self.checked(cx) else {
+            return;
         };
         let secret = saved_secret(&export.server, cx);
         self.job_name = None;
@@ -427,6 +464,7 @@ impl ExportPage {
             return;
         };
         let seconds = started.clock.elapsed().as_secs();
+        self.last = Some((started.export.clone(), started.at));
         let outcome = match outcome {
             Outcome::Failed(why) => Outcome::Failed(why_failed(started.problem, why)),
             other => other,
@@ -484,6 +522,7 @@ impl ExportPage {
         let (color, text): (_, SharedString) = match &self.status {
             Status::Idle => (theme.muted_foreground, "Ready".into()),
             Status::Invalid(why) => (theme.danger, why.clone()),
+            Status::NotOfPatients(types) => (theme.danger, not_of_patients(types).into()),
             Status::Saved(text) => (theme.success, text.clone()),
             Status::SigningIn => (theme.foreground, "Reading the Keychain…".into()),
             Status::Running => (theme.foreground, "Exporting…".into()),
@@ -506,6 +545,26 @@ impl ExportPage {
             .text_color(color)
             .child(text)
             .into_any_element()
+    }
+}
+
+/// Why `types` cannot be exported with patients or a group entered.
+fn not_of_patients(types: &[String]) -> String {
+    let (belong, them) = match types {
+        [_] => ("does not belong", "it"),
+        _ => ("do not belong", "them"),
+    };
+    format!(
+        "{} {belong} to a patient. Export {them} separately, without patients or a group.",
+        listed(types)
+    )
+}
+
+/// Such as `Location, Medication and Organization`.
+fn listed(words: &[String]) -> String {
+    match words {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => words.join(""),
     }
 }
 
@@ -557,6 +616,10 @@ impl Render for ExportPage {
         let selected = self.selected(cx).cloned();
         let exported = match &self.status {
             Status::Ended(Outcome::Succeeded, _, out) => Some(out.clone()),
+            _ => None,
+        };
+        let misfits = match &self.status {
+            Status::NotOfPatients(types) => Some(types.clone()),
             _ => None,
         };
         let button = if self.run.is_some() {
@@ -702,6 +765,13 @@ impl Render for ExportPage {
             .flex_none()
             .gap_3()
             .child(self.status_line(cx))
+            .children(misfits.map(|types| {
+                Button::new("leave-out")
+                    .label(format!("Leave out {}", listed(&types)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.leave_out(&types, window, cx)),
+                    )
+            }))
             .child(div().flex_1())
             .children(exported.clone().map(|out| {
                 Button::new("show-export")
@@ -831,6 +901,17 @@ mod tests {
                 some.filter = Filter::from_fields("2026-01-01", "", "p1, p2", "").unwrap();
                 v.open_job(&some, window, cx);
                 assert_eq!(v.fields(cx).unwrap().filter, some.filter);
+                // Types that are not of patients are named, and can be left out.
+                v.types
+                    .update(cx, |f, cx| f.set_value("Organization, Patient", window, cx));
+                v.name_job(window, cx);
+                let Status::NotOfPatients(types) = &v.status else {
+                    panic!("nothing was said about Organization")
+                };
+                assert_eq!(types, &["Organization"]);
+                assert!(v.job_name.is_none());
+                v.leave_out(&types.clone(), window, cx);
+                assert_eq!(v.types.read(cx).value(), "Patient");
                 v.open_job(&job, window, cx);
                 assert!(v.fields(cx).unwrap().filter.is_all());
                 assert_eq!(v.types.read(cx).value(), "Patient");
@@ -846,13 +927,21 @@ mod tests {
                 v.types.update(cx, |f, cx| f.set_value("Other", window, cx));
                 v.began(v.fields(cx).unwrap(), cx);
                 v.on_event(Event::Ended(Outcome::Succeeded), cx);
+                // A job saved from that export has its run.
+                v.job = None;
+                v.name_job(window, cx);
+                let name = v.job_name.clone().unwrap();
+                name.update(cx, |f, cx| f.set_value("Others", window, cx));
+                v.save_job(cx);
+                let others = v.job.clone();
+                assert!(others.is_some() && others.as_deref() != Some(&id));
                 let jobs = v.jobs.read(cx);
                 let [second, first] = jobs.runs() else {
                     panic!("{:?}", jobs.runs())
                 };
                 assert_eq!(first.job.as_deref(), Some(id.as_str()));
                 assert_eq!(first.outcome, Outcome::Failed("HTTP 404".into()));
-                assert_eq!((&second.job, second.server.as_str()), (&None, "Clinic"));
+                assert_eq!((&second.job, second.server.as_str()), (&others, "Clinic"));
             })
             .unwrap();
     }

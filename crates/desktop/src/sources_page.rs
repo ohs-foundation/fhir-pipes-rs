@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, EventEmitter, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, SharedString, Window, div};
 
 use crate::jobs::{duration, local_time, thousands};
 use crate::source_form::{Done, SourceForm};
@@ -51,6 +51,11 @@ impl SourcesPage {
             open: None,
             problem: None,
         }
+    }
+
+    /// Whether a source is being imported.
+    pub fn busy(&self, cx: &App) -> bool {
+        self.pages.values().any(|page| page.read(cx).running())
     }
 
     /// Opens the form for `saved`, or for a new source.
@@ -100,6 +105,8 @@ impl SourcesPage {
                 cx.notify();
             })
             .detach();
+            // The list and the sidebar show whether it is importing.
+            cx.observe(&opened, |_, _, cx| cx.notify()).detach();
             self.pages.insert(id.to_string(), opened);
         }
         self.open = Some(id.to_string());

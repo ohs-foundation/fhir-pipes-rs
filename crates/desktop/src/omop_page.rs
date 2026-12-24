@@ -12,7 +12,7 @@ use gpui_kit::{App, Context, Div, Entity, SharedString, Subscription, Window, di
 
 use crate::files_form::{self, FilesForm};
 use crate::jobs::{precise_duration, thousands};
-use crate::omop::{Conversion, Folders, Summary, Work, find_duckdb, is_vocabulary};
+use crate::omop::{Conversion, Folders, Summary, Work, find_duckdb};
 use crate::process::{self, Call, Event, Outcome, Run};
 use crate::progress::Progress;
 use crate::tables::Rows;
@@ -20,8 +20,9 @@ use crate::ui::{
     Col, Message, body, card, choose_path, follow, header, labelled, list_head, list_row, muted,
     output_lines, page, section,
 };
+use crate::vocabulary;
+use crate::vocabulary_page::{self, VocabularyPage, about, athena_link};
 
-const ATHENA: &str = "https://athena.ohdsi.org";
 const DUCKDB: &str = "https://duckdb.org/install";
 
 const TABLE_COLS: [Col; 2] = [Col::new("Table", 0.7), Col::number("Rows", 0.3)];
@@ -56,7 +57,12 @@ struct Running {
 pub struct OmopPage {
     settings: PathBuf,
     input: Entity<InputState>,
-    vocabulary: Entity<InputState>,
+    vocabulary: Entity<VocabularyPage>,
+    /// Shown in place of the page while the vocabulary is looked at.
+    vocabulary_open: bool,
+    /// A vocabulary's folder that is read where it is, from before the app
+    /// loaded them.
+    vocabulary_folder: String,
     code_maps: Entity<InputState>,
     out: Entity<InputState>,
     /// The output folder that follows from the input folder. Another one was
@@ -79,6 +85,10 @@ pub struct OmopPage {
 impl OmopPage {
     pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let folders = Folders::read(settings);
+        let vocabulary =
+            cx.new(|cx| VocabularyPage::new(settings, &folders.vocabulary, window, cx));
+        cx.observe(&vocabulary, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&vocabulary, Self::vocabulary_asks).detach();
         let mut field = |placeholder: &'static str, value: String| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -89,7 +99,9 @@ impl OmopPage {
         let input = field("Folder of an export", String::new());
         OmopPage {
             settings: settings.to_path_buf(),
-            vocabulary: field("Folder with CONCEPT.csv", folders.vocabulary),
+            vocabulary,
+            vocabulary_open: false,
+            vocabulary_folder: folders.vocabulary,
             code_maps: field("None", folders.code_maps),
             out: field("Folder for the OMOP tables", String::new()),
             _input_changed: cx.observe_in(&input, window, |this, _, window, cx| {
@@ -106,6 +118,32 @@ impl OmopPage {
             no_duckdb: false,
             files: None,
         }
+    }
+
+    /// Whether a conversion is running or a vocabulary is loading.
+    pub fn busy(&self, cx: &App) -> bool {
+        self.running.is_some() || self.vocabulary.read(cx).loading().is_some()
+    }
+
+    fn vocabulary_asks(
+        &mut self,
+        vocabulary: Entity<VocabularyPage>,
+        ask: &vocabulary_page::Ask,
+        cx: &mut Context<Self>,
+    ) {
+        let converting = self.running.is_some();
+        vocabulary.update(cx, |page, cx| match ask {
+            vocabulary_page::Ask::Back => {}
+            _ if converting => {
+                page.refuse("A conversion is reading it. Wait until that has ended.", cx)
+            }
+            vocabulary_page::Ask::Load => page.load(cx),
+            vocabulary_page::Ask::Remove => page.remove(cx),
+        });
+        if matches!(ask, vocabulary_page::Ask::Back) {
+            self.vocabulary_open = false;
+        }
+        cx.notify();
     }
 
     /// Converts the export in `dir` next, unless a conversion is running.
@@ -179,11 +217,22 @@ impl OmopPage {
 
     fn prepare(&mut self, cx: &Context<Self>) -> Result<(Work, PathBuf), String> {
         let typed = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
+        let vocabulary = self.vocabulary.read(cx);
+        if vocabulary.loading().is_some() {
+            return Err("The vocabulary is still being loaded.".into());
+        }
+        if vocabulary.loaded().is_some() {
+            self.vocabulary_folder.clear();
+        }
         let folders = Folders {
-            vocabulary: typed(&self.vocabulary),
+            vocabulary: self.vocabulary_folder.clone(),
             code_maps: typed(&self.code_maps),
         };
-        let conversion = Conversion::from_fields(&typed(&self.input), &folders, &typed(&self.out))?;
+        let mut read = folders.clone();
+        if vocabulary.loaded().is_some() {
+            read.vocabulary = vocabulary::folder(&self.settings).display().to_string();
+        }
+        let conversion = Conversion::from_fields(&typed(&self.input), &read, &typed(&self.out))?;
         let Some(duckdb) = find_duckdb() else {
             self.no_duckdb = true;
             return Err("The conversion needs the duckdb program, which is not installed.".into());
@@ -282,6 +331,57 @@ impl OmopPage {
             ))
     }
 
+    /// Which vocabulary is used, and a button to its page.
+    fn vocabulary_line(&self, cx: &Context<Self>) -> Div {
+        let vocabulary = self.vocabulary.read(cx);
+        let loaded = vocabulary.loaded();
+        let (text, button) = match (vocabulary.loading(), loaded) {
+            (Some(share), _) => (format!("Loading… {:.0}%", share * 100.), "Show…"),
+            (None, Some(loaded)) => (about(loaded), "Show…"),
+            (None, None) if !self.vocabulary_folder.is_empty() => {
+                (format!("The files in {}", self.vocabulary_folder), "Load…")
+            }
+            (None, None) => (
+                "None loaded yet. It has the standard concepts that codes are converted to."
+                    .to_string(),
+                "Load a vocabulary…",
+            ),
+        };
+        let nothing = loaded.is_none() && self.vocabulary_folder.is_empty();
+        let missing = loaded.map(|l| l.missing()).unwrap_or_default();
+        div()
+            .v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().child(text))
+                    .child(
+                        Button::new("open-vocabulary")
+                            .small()
+                            .label(button)
+                            .accessibility_label("Show the vocabulary")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vocabulary_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(!missing.is_empty(), |this| {
+                this.child(muted(format!("Not in it: {}", missing.join(", ")), cx))
+            })
+            .when(nothing, |this| {
+                this.child(
+                    div()
+                        .h_flex()
+                        .gap_1()
+                        .child(muted("Most people get one, free of charge, from", cx))
+                        .child(athena_link("athena").small()),
+                )
+            })
+    }
+
     fn fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let busy = self.running.is_some();
         let input = self.folder("choose-input", &self.input, cx).child(
@@ -290,13 +390,6 @@ impl OmopPage {
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx))),
         );
-        let vocabulary = div()
-            .v_flex()
-            .gap_2()
-            .child(self.folder("choose-vocabulary", &self.vocabulary, cx))
-            .when(!is_vocabulary(&self.vocabulary.read(cx).value()), |this| {
-                this.child(where_to_get_it(cx))
-            });
         let code_maps = div()
             .v_flex()
             .gap_2()
@@ -312,35 +405,13 @@ impl OmopPage {
             .max_w(px(720.))
             .gap(px(14.))
             .child(labelled("Data", input))
-            .child(labelled("OHDSI vocabulary", vocabulary))
+            .child(labelled("Vocabulary", self.vocabulary_line(cx)))
             .child(labelled("Code maps", code_maps))
             .child(labelled(
                 "Folder for the OMOP tables",
                 self.folder("choose-omop-out", &self.out, cx),
             ))
     }
-}
-
-/// How a person gets a vocabulary, which the app must not come with.
-fn where_to_get_it(cx: &App) -> Div {
-    div()
-        .v_flex()
-        .gap_2()
-        .child(muted(
-            "The app does not come with the vocabulary, as parts of it are licensed. OHDSI gives \
-             it out free of charge: register at athena.ohdsi.org, choose Download, and take \
-             SNOMED, LOINC, RxNorm and RxNorm Extension, and the ones your data uses, such as \
-             ICD10 or CVX. Unzip the download and choose its folder here.",
-            cx,
-        ))
-        .child(
-            div().h_flex().child(
-                Button::new("open-athena")
-                    .small()
-                    .label("Open athena.ohdsi.org")
-                    .on_click(|_, _, cx| cx.open_url(ATHENA)),
-            ),
-        )
 }
 
 fn number(text: &str) -> String {
@@ -390,7 +461,14 @@ fn results(summary: &Summary, cx: &App) -> Div {
     });
     let left_out = summary.left_out.rows.iter().map(|row| {
         let cell = |i: usize| row.get(i).cloned().unwrap_or_default();
-        vec![cell(0), cell(1), number(&cell(2))]
+        let reason = match cell(1) {
+            // Such as `intent order`, which says little on its own.
+            reason if reason.starts_with("intent ") => {
+                format!("{reason}: only instance-order is converted")
+            }
+            reason => reason,
+        };
+        vec![cell(0), reason, number(&cell(2))]
     });
     let codes = match summary.unmapped_codes {
         1 => "1 code has".to_string(),
@@ -464,6 +542,9 @@ impl Render for OmopPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(files) = &self.files {
             return page().child(files.clone());
+        }
+        if self.vocabulary_open {
+            return page().child(self.vocabulary.clone());
         }
         let action = if self.running.is_some() {
             Button::new("stop-omop")

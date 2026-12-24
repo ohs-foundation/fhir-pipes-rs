@@ -1,5 +1,5 @@
 // ABOUTME: Converts a folder of FHIR resources to OMOP CDM tables with the package in examples/omop.
-// ABOUTME: The app has its views and SQL. It has no vocabulary: a person chooses the folder of their own copy.
+// ABOUTME: The app has its views and SQL. It has no vocabulary: a person loads their own copy.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -126,6 +126,8 @@ COPY (
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Folders {
+    /// A folder that is read where it is. The one that was loaded, if any,
+    /// is used in its place.
     pub vocabulary: String,
     pub code_maps: String,
 }
@@ -155,10 +157,6 @@ fn vocabulary_suffix(dir: &Path) -> Option<&'static str> {
     })
 }
 
-pub fn is_vocabulary(dir: &str) -> bool {
-    !dir.trim().is_empty() && vocabulary_suffix(&typed_folder(dir)).is_some()
-}
-
 /// What the window asks to have converted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversion {
@@ -186,7 +184,7 @@ impl Conversion {
         }
         let vocabulary = typed_folder(&folders.vocabulary);
         if vocabulary.as_os_str().is_empty() {
-            return Err("Choose the folder of your OHDSI vocabulary.".into());
+            return Err("Load a vocabulary first.".into());
         }
         let suffix = vocabulary_suffix(&vocabulary)
             .ok_or_else(|| format!("The vocabulary folder must have {}.", VOCABULARY.join(", ")))?;
@@ -517,7 +515,7 @@ mod tests {
         assert!(wrong("", &good, "/x").contains("folder of an export"));
         assert!(wrong(&input, &good, "/x").contains("Patient"));
         std::fs::write(dir.path().join("Patient.ndjson"), "").unwrap();
-        assert!(wrong(&input, &Folders::default(), "/x").contains("OHDSI"));
+        assert!(wrong(&input, &Folders::default(), "/x").contains("Load a vocabulary"));
         assert!(wrong(&input, &folders(dir.path()), "/x").contains("CONCEPT.csv"));
         assert!(wrong(&input, &good, " ").contains("for the OMOP tables"));
         let maps = Folders {
@@ -529,7 +527,7 @@ mod tests {
 
         // Compressed files are found too, but not a mix.
         for name in VOCABULARY {
-            assert!(!is_vocabulary(&input));
+            assert_eq!(vocabulary_suffix(dir.path()), None);
             std::fs::write(dir.path().join(format!("{name}.zst")), "").unwrap();
         }
         assert_eq!(vocabulary_suffix(dir.path()), Some(".zst"));

@@ -16,12 +16,28 @@ use serde::{Deserialize, Serialize};
 /// program or on the PATH.
 pub const PROGRAM_ENV: &str = "FHIR_PIPES_BIN";
 
-/// How many started programs have not ended.
+/// How many started programs, and tasks of this app, have not ended.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether a program this app started is still running.
+/// Whether something this app started is still running.
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed) > 0
+}
+
+/// Work of this app's own that quitting would stop, until it is dropped.
+pub struct Busy(());
+
+impl Busy {
+    pub fn new() -> Busy {
+        RUNNING.fetch_add(1, Ordering::Relaxed);
+        Busy(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -66,7 +66,8 @@ impl WarehousesPage {
         cx.notify();
     }
 
-    fn busy(&self) -> bool {
+    /// Whether a warehouse is being refreshed.
+    pub fn busy(&self) -> bool {
         self.refresh.as_ref().is_some_and(|r| r.busy)
     }
 
