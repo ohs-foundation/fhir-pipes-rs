@@ -319,6 +319,56 @@ fn names_in(sql: &str) -> Vec<String> {
     names
 }
 
+/// The tables that `sql` reads, in small letters, as DuckDB understands it.
+/// `None` when it cannot tell: it reads no SQL with mistakes or a `PIVOT`.
+pub async fn tables_read(program: &Path, folder: &Path, sql: &str) -> Option<BTreeSet<String>> {
+    let sql = format!("SELECT json_serialize_sql('{}')", sql.replace('\'', "''"));
+    let answer = run(program, folder, &sql, 1).await.ok()?;
+    let parsed: Value = serde_json::from_str(answer.rows.first()?.first()?).ok()?;
+    if parsed["error"] != Value::Bool(false) {
+        return None;
+    }
+    let mut tables = BTreeSet::new();
+    add_tables(&parsed["statements"], &BTreeSet::new(), &mut tables);
+    Some(tables)
+}
+
+/// Adds the tables in a part of a parsed query. `named` has the names that a
+/// `WITH` around it gives to queries.
+fn add_tables(part: &Value, named: &BTreeSet<String>, tables: &mut BTreeSet<String>) {
+    let fields = match part {
+        Value::Array(parts) => {
+            for part in parts {
+                add_tables(part, named, tables);
+            }
+            return;
+        }
+        Value::Object(fields) => fields,
+        _ => return,
+    };
+    let text = |name: &str| fields.get(name).and_then(Value::as_str);
+    if text("type") == Some("BASE_TABLE")
+        && let Some(table) = text("table_name").map(str::to_lowercase)
+        && (text("schema_name").is_some_and(|s| !s.is_empty()) || !named.contains(&table))
+    {
+        tables.insert(table);
+    }
+    let mut named = named.clone();
+    // A recursive query reads itself by its name.
+    named.extend(text("cte_name").map(str::to_lowercase));
+    // Each query of a `WITH` can read the ones before it, but not itself.
+    let queries = part["cte_map"]["map"].as_array();
+    for query in queries.into_iter().flatten() {
+        add_tables(&query["value"], &named, tables);
+        named.extend(query["key"].as_str().map(str::to_lowercase));
+    }
+    for (name, field) in fields {
+        if name != "cte_map" {
+            add_tables(field, &named, tables);
+        }
+    }
+}
+
 /// Words that a table's or a column's name cannot be without quotes, and
 /// that are not another name for the table before them.
 const RESERVED: &str = " all and anti any array as asc asof both case cast check collate column \
@@ -482,7 +532,16 @@ pub fn check_name(name: &str) -> Result<(), String> {
 
 /// Saves a query as the source of a SQLQuery Library. Gives the views it
 /// reads that have no `url`, which `fhir-pipes refresh` needs to find them.
-pub fn save(path: &Path, sql: &str, views: &[View]) -> Result<Vec<String>, String> {
+///
+/// `read` has the tables the SQL reads, from [`tables_read`]. Without it they
+/// are those whose name is in the SQL, which can be too many: a name can also
+/// be a column's.
+pub fn save(
+    path: &Path,
+    sql: &str,
+    views: &[View],
+    read: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>, String> {
     let unsaved = |e: &dyn std::fmt::Display| format!("Could not save: {e}");
     let about = path.with_extension("toml");
     let mut library: toml::Table = match std::fs::read_to_string(&about) {
@@ -502,7 +561,9 @@ pub fn save(path: &Path, sql: &str, views: &[View]) -> Result<Vec<String>, Strin
         }
         Err(e) => return Err(unsaved(&e)),
     };
-    let names = names_in(sql);
+    let names = read
+        .cloned()
+        .unwrap_or_else(|| names_in(sql).into_iter().collect());
     let label = |entry: &toml::Value| Some(entry.get("label")?.as_str()?.to_string());
     let known: BTreeSet<String> = views.iter().map(|view| table_name(&view.name)).collect();
     // What was added by hand stays, such as another query that it reads.
@@ -548,6 +609,7 @@ pub fn save(path: &Path, sql: &str, views: &[View]) -> Result<Vec<String>, Strin
 mod tests {
     use super::*;
     use crate::process::tests::script;
+    use serde_json::json;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -705,6 +767,30 @@ done
     }
 
     #[test]
+    fn the_tables_a_query_reads_are_not_the_queries_in_it() {
+        // What DuckDB gives, without what is not read, for: WITH visits AS
+        // (SELECT * FROM Visits), v AS (SELECT * FROM visits) SELECT * FROM v
+        // JOIN main.v JOIN (SELECT * FROM vitals), and a recursive `r`.
+        let table =
+            |name: &str| json!({"type": "BASE_TABLE", "schema_name": "", "table_name": name});
+        let of = |from: Value| json!({"cte_map": {"map": []}, "from_table": from});
+        let query = json!([{"node": {
+            "cte_map": {"map": [
+                {"key": "visits", "value": {"query": {"node": of(table("Visits"))}}},
+                {"key": "v", "value": {"query": {"node": of(table("visits"))}}},
+                {"key": "r", "value": {"query": {"node": {
+                    "type": "RECURSIVE_CTE_NODE", "cte_name": "r", "right": of(table("r"))
+                }}}},
+            ]},
+            "from_table": {"type": "JOIN", "left": table("V"), "right": of(table("vitals"))},
+            "where": {"type": "BASE_TABLE", "schema_name": "main", "table_name": "v"},
+        }}]);
+        let mut tables = BTreeSet::new();
+        add_tables(&query, &BTreeSet::new(), &mut tables);
+        assert_eq!(Vec::from_iter(tables), ["v", "visits", "vitals"]);
+    }
+
+    #[test]
     fn a_query_is_saved_with_the_views_it_reads() {
         let dir = tempfile::tempdir().unwrap();
         let folder = own_folder(dir.path());
@@ -720,7 +806,7 @@ done
         ];
         let path = folder.join("Tall.sql");
         let sql = "\n-- visits\nSELECT 'visits', \"Vitals\".id FROM Patient_Names JOIN vitals v";
-        assert_eq!(save(&path, sql, &views).unwrap(), ["Vitals"]);
+        assert_eq!(save(&path, sql, &views, None).unwrap(), ["Vitals"]);
         let toml = || -> toml::Table {
             let text = std::fs::read_to_string(path.with_extension("toml")).unwrap();
             toml::from_str(&text).unwrap()
@@ -735,7 +821,9 @@ done
             + "\n[[depends_on]]\nlabel = \"places\"\nresource = \"https://a.org/P\"\n";
         let text = text.replace("draft", "active");
         std::fs::write(path.with_extension("toml"), text).unwrap();
-        save(&path, "SELECT * FROM visits, places", &views).unwrap();
+        let sql = "SELECT id AS patient_names FROM visits, places";
+        let read = BTreeSet::from(["visits".to_string(), "places".to_string()]);
+        save(&path, sql, &views, Some(&read)).unwrap();
         assert_eq!(toml()["status"].as_str(), Some("active"));
         let labels: Vec<String> = inputs(toml())
             .iter()
@@ -747,7 +835,7 @@ done
         let saved = saved_in(&folder).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name(), "Tall");
-        assert_eq!(saved[0].sql, "SELECT * FROM visits, places");
+        assert_eq!(saved[0].sql, sql);
         assert!(check_name("Tall_2").is_ok());
         for bad in ["", "2x", "a b", "../x"] {
             assert!(check_name(bad).is_err(), "{bad}");

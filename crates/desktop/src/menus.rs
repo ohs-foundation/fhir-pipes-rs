@@ -14,7 +14,16 @@ use crate::settings_page::OpenSettings;
 
 actions!(
     fhir_pipes,
-    [About, Hide, HideOthers, Quit, CloseWindow, Minimize, Zoom]
+    [
+        About,
+        Hide,
+        HideOthers,
+        Quit,
+        Save,
+        CloseWindow,
+        Minimize,
+        Zoom
+    ]
 );
 
 /// Sets the menu bar and what its items do.
@@ -24,6 +33,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
@@ -45,6 +55,7 @@ pub fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit FHIR Pipes", Quit),
         ]),
+        Menu::new("File").items([MenuItem::action("Save", Save)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),
@@ -61,6 +72,11 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Close Window", CloseWindow),
         ]),
     ]);
+}
+
+/// Does `save` for Save in the menu, wherever the cursor is.
+pub fn save_with(save: impl Fn(&mut Window, &mut App) + Clone + 'static, cx: &mut App) {
+    cx.on_action(move |_: &Save, cx| in_window(cx, save.clone()));
 }
 
 /// Closes the window, and so quits, from the menu or its own button once
