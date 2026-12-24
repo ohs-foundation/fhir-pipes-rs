@@ -18,38 +18,37 @@
 //! converted to the engine's tree form once; the foci of `forEach` and
 //! `repeat` are nodes of that tree, so moving into them copies no JSON.
 //!
-//! `evaluator` compiles and evaluates the paths, `rewrite` prepares them for
+//! `evaluator` compiles and evaluates the paths, `check` says what is wrong
+//! with one before any resource is read, `rewrite` prepares them for
 //! the engine, `functions` and `boundary` implement the functions whose
 //! engine versions differ from SQL-on-FHIR (or that it lacks), and
 //! `parallel` runs a view for non-async callers.
 
 mod boundary;
+mod check;
 mod evaluator;
 mod functions;
 mod parallel;
 mod rewrite;
 
+pub use check::{PathChecker, PathProblem};
 pub use parallel::{execute_blocking, execute_parallel, execute_views_parallel};
 pub use rewrite::calls_any;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use octofhir_fhirpath::EvaluationContext;
+use octofhir_fhirpath::FhirPathValue;
 use octofhir_fhirpath::core::node::FhirNode;
 use octofhir_fhirpath::evaluator::plan::CompiledPlan;
-use octofhir_fhirpath::{FhirPathEngine, FhirPathValue, ModelProvider, create_function_registry};
 use serde_json::Value;
 
 use crate::column::{ColumnInfo, ColumnType};
-use crate::fhir_model::TableModelProvider;
 use crate::runner::ViewResult;
-use crate::sql_generator::build_constants;
 use crate::view_definition::{Column, ViewDefinition};
 use crate::{Error, Result};
 
 use evaluator::{CompiledSelect, Evaluator, Focus};
-use functions::{GetReferenceKey, GetResourceKey, JoinFn};
 
 /// Execute a ViewDefinition against in-memory FHIR resources.
 ///
@@ -120,32 +119,7 @@ impl CompiledView {
                 "ViewDefinition is missing the required `resource`".to_string(),
             ));
         }
-        let constants = build_constants(view)?;
-
-        // Build the engine once with the SoF custom functions registered. The
-        // model is the FHIR type table built into the crate (R4 and R5; no
-        // network, no FHIR package). ofType() over a choice element is still
-        // rewritten to the element's JSON name, see `rewrite_of_type`.
-        let mut registry = create_function_registry();
-        registry.register_lazy_function(Arc::new(GetResourceKey));
-        registry.register_lazy_function(Arc::new(GetReferenceKey));
-        // SoF-divergent function semantics: override the engine's defaults to
-        // match the SQL-on-FHIR conformance suite (join() with no separator,
-        // and the spec's precision-boundary rules for low/highBoundary).
-        registry.register_pure_function(Arc::new(JoinFn));
-        let model: Arc<dyn ModelProvider + Send + Sync> = Arc::new(TableModelProvider);
-        let engine = FhirPathEngine::new(Arc::new(registry), model.clone())
-            .await
-            .map_err(|e| Error::FhirPath(format!("building FHIRPath engine: {e}")))?;
-
-        let ev = Evaluator {
-            resource_type: view.resource.clone(),
-            constants,
-            engine,
-            model,
-            uses_context: AtomicBool::new(false),
-            position,
-        };
+        let ev = Evaluator::new(view, position).await?;
 
         let mut mismatched = false;
         let shape: Vec<(String, ColumnType)> = view
@@ -219,8 +193,25 @@ impl CompiledView {
 
     /// [`CompiledView::execute_resource_at`] for one of several views run on
     /// `resource`: the first that reads its type fills `root`, and the
-    /// others use it.
+    /// others use it. An error names the resource.
     async fn execute_shared(
+        &self,
+        resource: &Value,
+        position: i64,
+        root: &mut Option<Root>,
+    ) -> Result<Vec<Vec<Value>>> {
+        self.rows_of(resource, position, root).await.map_err(|e| {
+            match resource.get("id").and_then(Value::as_str) {
+                Some(id) => Error::Resource {
+                    resource: format!("{}/{id}", self.ev.resource_type),
+                    source: Box::new(e),
+                },
+                None => e,
+            }
+        })
+    }
+
+    async fn rows_of(
         &self,
         resource: &Value,
         position: i64,

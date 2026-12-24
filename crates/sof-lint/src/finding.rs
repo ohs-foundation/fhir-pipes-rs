@@ -1,6 +1,7 @@
 //! Lint findings produced by the FHIR lint layer.
 
 use std::fmt;
+use std::ops::Range;
 
 /// Severity of a [`Finding`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,14 @@ pub struct Finding {
     pub severity: Severity,
     /// Where it was found (a column name, FHIRPath selector, or SQL fragment).
     pub location: Option<String>,
+    /// The JSON pointer of the value it is about, such as
+    /// `/select/0/column/2/path`.
+    pub pointer: Option<String>,
+    /// The bytes of that value, a string, that it is about; all of it when
+    /// not known.
+    pub span: Option<Range<usize>>,
+    /// What was probably meant in place of what `span` covers.
+    pub replacement: Option<String>,
     /// Link to the rule's reference page, when one exists.
     pub help_url: Option<String>,
 }
@@ -43,6 +52,9 @@ impl Finding {
             message: message.into(),
             severity,
             location: None,
+            pointer: None,
+            span: None,
+            replacement: None,
             help_url: Some(format!(
                 "https://octofhir.github.io/sof/rules/{}",
                 code.to_lowercase()
@@ -53,6 +65,12 @@ impl Finding {
     /// Set the location (column name or selector).
     pub fn at(mut self, location: impl Into<String>) -> Self {
         self.location = Some(location.into());
+        self
+    }
+
+    /// Set the JSON pointer of the value it is about.
+    pub fn pointing(mut self, pointer: impl Into<String>) -> Self {
+        self.pointer = Some(pointer.into());
         self
     }
 }

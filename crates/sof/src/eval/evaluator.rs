@@ -13,12 +13,14 @@ use octofhir_fhirpath::{
 use serde_json::Value;
 
 use crate::boundary_type::BoundaryType;
-use crate::sql_generator::substitute_constants_keeping;
-use crate::view_definition::SelectColumn;
+use crate::fhir_model::TableModelProvider;
+use crate::sql_generator::{build_constants, substitute_constants_keeping};
+use crate::view_definition::{SelectColumn, ViewDefinition};
 use crate::{Error, Result};
 
 use super::boundary::boundary_path;
 use super::cartesian;
+use super::functions::registry;
 use super::rewrite::{
     defined_variables, focus_owner, is_environment_variable, rename_context, rewrite_of_type,
 };
@@ -117,6 +119,30 @@ struct CompiledColumn {
 }
 
 impl Evaluator {
+    /// The engine for `view`'s paths, with its constants. `position` is the
+    /// name of the position variable, if the view has one.
+    pub(super) async fn new(view: &ViewDefinition, position: Option<String>) -> Result<Self> {
+        let constants = build_constants(view)?;
+
+        // Build the engine once with the SoF custom functions registered. The
+        // model is the FHIR type table built into the crate (R4 and R5; no
+        // network, no FHIR package). ofType() over a choice element is still
+        // rewritten to the element's JSON name, see `rewrite_of_type`.
+        let model: Arc<dyn ModelProvider + Send + Sync> = Arc::new(TableModelProvider);
+        let engine = FhirPathEngine::new(Arc::new(registry()), model.clone())
+            .await
+            .map_err(|e| Error::FhirPath(format!("building FHIRPath engine: {e}")))?;
+
+        Ok(Evaluator {
+            resource_type: view.resource.clone(),
+            constants,
+            engine,
+            model,
+            uses_context: AtomicBool::new(false),
+            position,
+        })
+    }
+
     /// Normalize a FHIRPath path string for the engine: substitute view
     /// constants (`%name`) into the string, then rewrite `ofType()` over FHIR
     /// choice elements (the engine cannot map `value.ofType(Quantity)` →
@@ -159,7 +185,7 @@ impl Evaluator {
     /// to each of its values. The temporal flavour (`date`/`dateTime`/`time`)
     /// is taken from a leading `ofType(T)` on the base in the path as written,
     /// before the `ofType` rewrite.
-    fn compile_path(&self, path: &str, root: Option<&str>) -> Result<PreparedPath> {
+    pub(super) fn compile_path(&self, path: &str, root: Option<&str>) -> Result<PreparedPath> {
         let plan = self.plan(&self.prepare(path, root)?)?;
         let written = octofhir_fhirpath::parse_ast(path).ok();
         Ok(boundary_path(plan.ast(), written.as_ref()).unwrap_or(PreparedPath::Plain(plan)))

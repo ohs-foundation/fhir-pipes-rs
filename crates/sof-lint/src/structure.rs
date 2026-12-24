@@ -7,9 +7,12 @@
 //! branch shapes. They need no FHIR package, so they back the offline `validate`
 //! command and also run as part of `lint`.
 
+use std::collections::HashMap;
+
 use fhir_pipes_sof::{Column, SelectColumn, ViewDefinition};
 
 use crate::finding::{Finding, Severity};
+use crate::walk::selects;
 
 /// Validate a ViewDefinition's structure. Returns spec-violation findings
 /// (errors); an empty vector means the view is structurally well-formed.
@@ -17,44 +20,50 @@ pub fn validate_structure(view: &ViewDefinition) -> Vec<Finding> {
     let mut out = Vec::new();
 
     if view.resource.trim().is_empty() {
-        out.push(err(
-            "FH10",
-            "ViewDefinition is missing the required `resource`",
-        ));
+        out.push(
+            err("FH10", "ViewDefinition is missing the required `resource`").pointing("/resource"),
+        );
     }
     // SQL-on-FHIR's sql-name rule is the requirement. FHIR's cnl-0 (a capital
     // first letter) is a warning in FHIR itself, and views such as
     // fhir-data-pipes' `patient_flat` are valid without it.
     if let Some(name) = &view.name {
         if !is_sql_name(name) {
-            out.push(err(
-                "FH06",
-                format!("view name `{name}` is not a valid SQL name"),
-            ));
+            out.push(
+                err(
+                    "FH06",
+                    format!("view name `{name}` is not a valid SQL name"),
+                )
+                .pointing("/name"),
+            );
         } else if !is_resource_name(name) {
-            out.push(Finding::fhir(
-                "FH06",
-                Severity::Warning,
-                format!(
-                    "view name `{name}` should match ^[A-Z][A-Za-z0-9_]{{1,254}}$ (FHIR cnl-0)"
-                ),
-            ));
+            let message = format!(
+                "view name `{name}` should match ^[A-Z][A-Za-z0-9_]{{1,254}}$ (FHIR cnl-0)"
+            );
+            out.push(Finding::fhir("FH06", Severity::Warning, message).pointing("/name"));
         }
     }
-    for c in &view.constant {
+    for (i, c) in view.constant.iter().enumerate() {
         if !is_sql_name(&c.name) {
             out.push(
                 err(
                     "FH06",
                     format!("constant name `{}` is not a valid SQL name", c.name),
                 )
-                .at(&c.name),
+                .at(&c.name)
+                .pointing(format!("/constant/{i}/name")),
             );
         }
     }
 
-    for select in view.selects() {
-        check_select(select, &mut out);
+    // Where each column name is defined, for the ones defined twice.
+    let mut defined: HashMap<&str, Vec<String>> = HashMap::new();
+    for (pointer, select) in selects(view) {
+        check_select(&pointer, select, &mut out);
+        for (i, col) in select.column.iter().flatten().enumerate() {
+            let pointer = format!("{pointer}/column/{i}/name");
+            defined.entry(&col.name).or_default().push(pointer);
+        }
     }
 
     // The ordered output column names, with `unionAll` branches contributing
@@ -72,7 +81,10 @@ pub fn validate_structure(view: &ViewDefinition) -> Vec<Finding> {
     let mut seen = std::collections::HashSet::new();
     for name in &names {
         if !seen.insert(name) {
-            out.push(err("FH08", format!("column `{name}` is defined more than once")).at(name));
+            let mut finding =
+                err("FH08", format!("column `{name}` is defined more than once")).at(name);
+            finding.pointer = defined.get(name.as_str()).and_then(|at| at.last().cloned());
+            out.push(finding);
         }
     }
     if names.is_empty() {
@@ -84,7 +96,7 @@ pub fn validate_structure(view: &ViewDefinition) -> Vec<Finding> {
 
 /// Per-select invariants: SQL-safe column names and the `sql-expressions`
 /// invariant (at most one of forEach / forEachOrNull / repeat).
-fn check_select(select: &SelectColumn, out: &mut Vec<Finding>) {
+fn check_select(pointer: &str, select: &SelectColumn, out: &mut Vec<Finding>) {
     let iterations = [
         select.for_each.is_some(),
         select.for_each_or_null.is_some(),
@@ -94,26 +106,30 @@ fn check_select(select: &SelectColumn, out: &mut Vec<Finding>) {
     .filter(|x| *x)
     .count();
     if iterations > 1 {
-        out.push(err(
-            "FH07",
-            "a select may use at most one of forEach, forEachOrNull or repeat",
-        ));
+        out.push(
+            err(
+                "FH07",
+                "a select may use at most one of forEach, forEachOrNull or repeat",
+            )
+            .pointing(pointer),
+        );
     }
     if let Some(columns) = &select.column {
-        for col in columns {
-            check_name(col, out);
+        for (i, col) in columns.iter().enumerate() {
+            check_name(&format!("{pointer}/column/{i}/name"), col, out);
         }
     }
 }
 
-fn check_name(col: &Column, out: &mut Vec<Finding>) {
+fn check_name(pointer: &str, col: &Column, out: &mut Vec<Finding>) {
     if !is_sql_name(&col.name) {
         out.push(
             err(
                 "FH06",
                 format!("column name `{}` is not a valid SQL name", col.name),
             )
-            .at(&col.name),
+            .at(&col.name)
+            .pointing(pointer),
         );
     }
 }

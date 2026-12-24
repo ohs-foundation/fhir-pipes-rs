@@ -32,7 +32,7 @@ arrow = { workspace = true }
 parquet = { workspace = true, features = ["geospatial"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 geojson = "1"
 # The defaults (earcut, spade, multithreading through rayon) are unused.

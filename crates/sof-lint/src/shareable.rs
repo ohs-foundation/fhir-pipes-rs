@@ -22,10 +22,11 @@
 //! custom functions can be exempted via the `allowed_custom` list so the strict
 //! pass does not hard-fail them.
 
-use fhir_pipes_sof::{SelectColumn, ViewDefinition};
+use fhir_pipes_sof::ViewDefinition;
 use octofhir_fhirpath::{BinaryOperator, ExpressionNode, LiteralValue, parse_ast};
 
 use crate::finding::{Finding, Severity};
+use crate::walk::selects;
 
 /// FHIRPath functions in the Shareable required subset.
 const REQUIRED_FUNCS: &[&str] = &["where", "exists", "empty", "extension", "ofType", "first"];
@@ -40,37 +41,32 @@ const EXPERIMENTAL_FUNCS: &[&str] = &["join", "lowBoundary", "highBoundary"];
 /// FHIRPath functions) that should not be flagged.
 pub fn lint_shareable(view: &ViewDefinition, allowed_custom: &[String]) -> Vec<Finding> {
     let mut out = Vec::new();
-    for select in view.selects() {
-        check_select(select, allowed_custom, &mut out);
-    }
-    for w in &view.where_ {
-        check_expr(&w.path, &w.path, allowed_custom, &mut out);
-    }
-    out
-}
-
-fn check_select(select: &SelectColumn, allowed: &[String], out: &mut Vec<Finding>) {
-    if let Some(p) = &select.for_each {
-        check_expr(p, p, allowed, out);
-    }
-    if let Some(p) = &select.for_each_or_null {
-        check_expr(p, p, allowed, out);
-    }
-    for p in &select.repeat {
-        check_expr(p, p, allowed, out);
-    }
-    if let Some(columns) = &select.column {
-        for col in columns {
-            check_expr(&col.path, &col.name, allowed, out);
+    let mut check = |path: &str, location: &str, pointer: String| {
+        // Paths that do not parse are FH12.
+        if let Ok(ast) = parse_ast(path) {
+            let mut found = Vec::new();
+            walk(&ast, location, allowed_custom, &mut found);
+            out.extend(found.into_iter().map(|f| f.pointing(&pointer)));
+        }
+    };
+    for (pointer, select) in selects(view) {
+        if let Some(p) = &select.for_each {
+            check(p, p, format!("{pointer}/forEach"));
+        }
+        if let Some(p) = &select.for_each_or_null {
+            check(p, p, format!("{pointer}/forEachOrNull"));
+        }
+        for (i, p) in select.repeat.iter().enumerate() {
+            check(p, p, format!("{pointer}/repeat/{i}"));
+        }
+        for (i, col) in select.column.iter().flatten().enumerate() {
+            check(&col.path, &col.name, format!("{pointer}/column/{i}/path"));
         }
     }
-}
-
-fn check_expr(path: &str, location: &str, allowed: &[String], out: &mut Vec<Finding>) {
-    // Parse errors are surfaced by other rules; skip here to avoid double-report.
-    if let Ok(ast) = parse_ast(path) {
-        walk(&ast, location, allowed, out);
+    for (i, w) in view.where_.iter().enumerate() {
+        check(&w.path, &w.path, format!("/where/{i}/path"));
     }
+    out
 }
 
 fn finding(severity: Severity, location: &str, msg: String) -> Finding {
