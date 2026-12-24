@@ -15,15 +15,17 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::cases::TestFile;
+use crate::checks::{Checks, count_badge};
 use crate::process;
 use crate::settings::make_private_dir;
-use crate::trial::{self, Data, Problem};
+use crate::tables::types_in;
+use crate::trial;
 use crate::ui::{
     Col, Message, Tone, badge, body, card, header, header_under, labelled, list_head, list_row,
     muted, page,
 };
 use crate::view_editor::{self, Origin, ViewEditor, short};
-use crate::views::{View, Workbench, file_name, files_in, own_folder, starters};
+use crate::views::{View, Workbench, file_name, files_in, own_folder, same_names, starters};
 
 /// The person wants the table of the view with this name, from this export.
 pub struct Build(pub String, pub Option<PathBuf>);
@@ -55,7 +57,43 @@ struct NewView {
     name: Entity<InputState>,
     resource: Entity<InputState>,
     folder: PathBuf,
+    /// All that `fhir-pipes` knows, once it has said.
+    types: Vec<String>,
+    /// Those in the export that views are tried on.
+    exported: Vec<String>,
     message: Message,
+    _listing: Task<()>,
+    _typed: Subscription,
+}
+
+/// How many types are offered at once.
+const OFFERED: usize = 12;
+
+/// The types to offer for what was typed: those the export has when nothing
+/// was, or else those with it in their name, the ones that begin so first.
+fn offered(typed: &str, types: &[String], exported: &[String]) -> Vec<String> {
+    let typed = typed.trim().to_lowercase();
+    if types.iter().any(|t| t.to_lowercase() == typed) {
+        // Its case may still be wrong.
+        let same = types.iter().find(|t| t.to_lowercase() == typed);
+        return same.into_iter().cloned().collect();
+    }
+    if typed.is_empty() {
+        return exported.iter().take(OFFERED).cloned().collect();
+    }
+    // `Patients` for Patient is a likely slip.
+    let singular = typed.strip_suffix('s').unwrap_or(&typed);
+    let mut found: Vec<&String> = types
+        .iter()
+        .filter(|t| t.to_lowercase().contains(singular))
+        .collect();
+    found.sort_by_key(|t| {
+        (
+            !t.to_lowercase().starts_with(singular),
+            !exported.contains(t),
+        )
+    });
+    found.into_iter().take(OFFERED).cloned().collect()
 }
 
 pub struct ViewsPage {
@@ -65,13 +103,12 @@ pub struct ViewsPage {
     entries: Vec<Entry>,
     shelf: Shelf,
     find: Option<Entity<InputState>>,
-    /// What is wrong with each text that was checked.
-    checks: HashMap<String, Vec<Problem>>,
+    checks: Option<Entity<Checks>>,
     /// How the tests of the view in each file went, with its text and the
     /// tests that were run.
     tested: HashMap<PathBuf, (String, Value, Tested)>,
-    /// Checks and tests the ones that were not yet.
-    checking: Option<Task<()>>,
+    /// Runs the tests that were not yet.
+    testing: Option<Task<()>>,
     new: Option<NewView>,
     editor: Option<(Entity<ViewEditor>, Subscription)>,
     problems: Vec<String>,
@@ -105,9 +142,9 @@ impl ViewsPage {
             entries: Vec::new(),
             shelf: Shelf::All,
             find: None,
-            checks: HashMap::new(),
+            checks: None,
             tested: HashMap::new(),
-            checking: None,
+            testing: None,
             new: None,
             editor: None,
             problems: Vec::new(),
@@ -150,6 +187,11 @@ impl ViewsPage {
                 Err(why) => self.problems.push(why),
             }
         }
+        let views = self.entries.iter().filter_map(|entry| match &entry.origin {
+            Origin::File(path) => Some((path.as_path(), entry.view.as_ref().ok()?.name.as_str())),
+            _ => None,
+        });
+        self.problems.extend(same_names(views));
         let replaced = |view: &View| {
             let same = |e: &Entry| e.name.eq_ignore_ascii_case(&view.name);
             self.entries.iter().any(same)
@@ -176,11 +218,15 @@ impl ViewsPage {
         cx.notify();
     }
 
-    /// Checks the views whose text was not checked yet, one after another.
+    /// Checks the views and runs their tests, those that were not yet.
     fn check(&mut self, cx: &mut Context<Self>) {
-        let mut texts: Vec<String> = self.entries.iter().map(|e| e.json.clone()).collect();
-        self.checks.retain(|text, _| texts.contains(text));
-        texts.retain(|text| !self.checks.contains_key(text));
+        let checks = self.checks.get_or_insert_with(|| {
+            let checks = Checks::shared(cx);
+            cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+            checks
+        });
+        let texts: Vec<String> = self.entries.iter().map(|e| e.json.clone()).collect();
+        checks.update(cx, |checks, cx| checks.check(texts, cx));
         let tests = |e: &Entry| match &e.origin {
             Origin::File(path) => Some((path.clone(), e.json.clone(), e.tests.clone()?.ok()?)),
             _ => None,
@@ -193,19 +239,8 @@ impl ViewsPage {
                 .any(|(f, t, d)| f == file && t == text && d == doc)
         });
         tests.retain(|(file, ..)| !self.tested.contains_key(file));
-        self.checking = (!texts.is_empty() || !tests.is_empty()).then(|| {
+        self.testing = (!tests.is_empty()).then(|| {
             cx.spawn(async move |this, cx| {
-                for text in texts {
-                    let trial = trial::run(process::program(), text.clone(), Data::None, None);
-                    let trial = cx.background_executor().spawn(trial).await;
-                    let checked = this.update(cx, |this, cx| {
-                        this.checks.insert(text, trial.problems);
-                        cx.notify();
-                    });
-                    if checked.is_err() {
-                        return;
-                    }
-                }
                 for (file, text, doc) in tests {
                     let test = trial::test(process::program(), text.clone(), doc.clone());
                     let test = cx.background_executor().spawn(test).await;
@@ -240,6 +275,13 @@ impl ViewsPage {
         cx.notify();
     }
 
+    /// Saves the one that is open.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.save(|_, _, _| {}, window, cx));
+        }
+    }
+
     /// Does `then` once no edit would be lost by it.
     pub fn leave(
         &mut self,
@@ -266,9 +308,30 @@ impl ViewsPage {
         let mut field = |placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        let (name, resource) = (field("BloodPressures"), field("Observation"));
+        let tried = Workbench::read(&self.settings).ok();
+        let exported = tried
+            .and_then(|workbench| types_in(&workbench.saved.data?).ok())
+            .unwrap_or_default();
+        let listing = cx.spawn(async move |this, cx| {
+            let types = trial::types(process::program());
+            let Ok(types) = cx.background_executor().spawn(types).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(new) = &mut this.new {
+                    new.types = types;
+                    cx.notify();
+                }
+            });
+        });
         self.new = Some(NewView {
-            name: field("BloodPressures"),
-            resource: field("Observation"),
+            name,
+            _typed: cx.observe(&resource, |_, _, cx| cx.notify()),
+            resource,
+            types: Vec::new(),
+            exported: exported.into_iter().collect(),
+            _listing: listing,
             folder: match &self.shelf {
                 Shelf::Folder(folder) => folder.clone(),
                 Shelf::All | Shelf::Included => own_folder(&self.settings),
@@ -294,6 +357,8 @@ impl ViewsPage {
             Some("Enter the type of resource it reads.".to_string())
         } else if !resource.starts_with(|c: char| c.is_ascii_uppercase()) {
             Some("FHIR's types begin with a capital, such as Patient or Observation.".into())
+        } else if !new.types.is_empty() && !new.types.contains(&resource) {
+            Some(format!("{resource} is not a type of FHIR resource."))
         } else if let Err(why) = View::parse(text.clone(), true) {
             Some(why)
         } else if file.exists() {
@@ -438,18 +503,13 @@ impl ViewsPage {
 
     /// The badge that says what a check found.
     fn checked(&self, entry: &Entry, cx: &Context<Self>) -> Div {
-        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-        match self.checks.get(&entry.json) {
+        let checks = self.checks.as_ref().map(|checks| checks.read(cx));
+        match checks.and_then(|checks| checks.found(&entry.json)) {
             None => muted("Checking…", cx),
-            Some(problems) => {
-                let errors = problems.iter().filter(|p| p.error).count();
-                match (errors, problems.len() - errors) {
-                    (0, 0) if entry.view.is_ok() => badge("OK", Tone::Good, cx),
-                    (0, 0) => badge("Can't be used", Tone::Problem, cx),
-                    (0, warnings) => badge(count(warnings, "warning"), Tone::Warning, cx),
-                    (errors, _) => badge(count(errors, "error"), Tone::Problem, cx),
-                }
-            }
+            Some(problems) => count_badge(problems, cx).unwrap_or_else(|| match entry.view {
+                Ok(_) => badge("OK", Tone::Good, cx),
+                Err(_) => badge("Can't be used", Tone::Problem, cx),
+            }),
         }
     }
 
@@ -638,6 +698,27 @@ impl ViewsPage {
             })
     }
 
+    fn types_offered(&self, new: &NewView, cx: &Context<Self>) -> Option<Div> {
+        let typed = new.resource.read(cx).value();
+        let offered = offered(&typed, &new.types, &new.exported);
+        if offered.is_empty() || offered == [typed.trim()] {
+            return None;
+        }
+        let types = offered.into_iter().map(|name| {
+            let chosen = name.clone();
+            Button::new(SharedString::from(format!("type-{name}")))
+                .small()
+                .label(name)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(new) = &this.new {
+                        new.resource
+                            .update(cx, |field, cx| field.set_value(chosen.clone(), window, cx));
+                    }
+                }))
+        });
+        Some(div().h_flex().flex_wrap().gap(px(6.)).children(types))
+    }
+
     fn new_page(&self, new: &NewView, cx: &Context<Self>) -> Div {
         let close = cx.listener(|this, _, _, cx| {
             this.new = None;
@@ -670,6 +751,7 @@ impl ViewsPage {
                         "A FHIR resource type, such as Patient or Observation.",
                         cx,
                     ))
+                    .children(self.types_offered(new, cx))
                     .when(self.folders.len() > 1, |this| {
                         this.child(labelled(
                             "Folder",
@@ -725,6 +807,20 @@ impl Render for ViewsPage {
 mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
+
+    #[test]
+    fn types_are_offered_for_what_was_typed() {
+        let list = |types: &[&str]| types.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let types = list(&["Encounter", "InpatientStay", "Patient", "PatientLink"]);
+        let exported = list(&["Patient"]);
+        assert_eq!(offered("", &types, &exported), ["Patient"]);
+        assert_eq!(
+            offered("patients", &types, &exported),
+            ["Patient", "PatientLink", "InpatientStay"]
+        );
+        assert_eq!(offered("patient", &types, &exported), ["Patient"]);
+        assert!(offered("x", &types, &exported).is_empty());
+    }
 
     #[gpui_kit::test]
     fn views_are_listed_by_folder_and_new_ones_are_checked(cx: &mut TestAppContext) {

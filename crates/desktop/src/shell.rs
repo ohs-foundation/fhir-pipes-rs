@@ -164,6 +164,11 @@ impl Shell {
         };
         menus::close_when(may_close, window, cx);
         let shell = cx.weak_entity();
+        let save = move |window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |this, cx| this.save(window, cx));
+        };
+        menus::save_with(save, cx);
+        let shell = cx.weak_entity();
         App::on_action(cx, move |_: &OpenSettings, cx| {
             let _ = shell.update(cx, |this, cx| {
                 this.place = Place::Settings;
@@ -192,6 +197,17 @@ impl Shell {
             settings: cx.new(|cx| SettingsPage::new(settings, window, cx)),
             sources,
             back_to_exports: false,
+        }
+    }
+
+    /// Saves the view or the query that is open on the page.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.place {
+            Place::Views => self.views.update(cx, |views, cx| views.save(window, cx)),
+            Place::Queries => self
+                .queries
+                .update(cx, |queries, cx| queries.save(window, cx)),
+            _ => {}
         }
     }
 

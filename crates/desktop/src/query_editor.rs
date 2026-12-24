@@ -34,6 +34,7 @@ use crate::queries::{self, Answer, Wrong, check_name, name_of, own_folder, quote
 use crate::query_tables::{Kind, QueryTables, Use, tick};
 use crate::ui::{GUTTER, Message, Tone, badge, header_marked, muted, page, section};
 use crate::view_editor::{counted, first, is_narrow, strip};
+use crate::views::View;
 
 /// The most rows that are shown.
 const SHOWN: usize = 1_000;
@@ -324,6 +325,8 @@ impl QueryEditor {
         let wrong = self.wrong.clone();
         self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
+            // The box of one that the pointer is on would stay without it.
+            editor.clear_diagnostic_popover(cx);
             if let Some(diagnostics) = editor.diagnostics_mut() {
                 diagnostics.reset(&text);
                 if let Some(Wrong {
@@ -373,6 +376,9 @@ impl QueryEditor {
     /// do if another program changed it.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.path.clone() else {
+            if self.naming.is_some() {
+                return self.save_named(cx);
+            }
             let naming = cx.new(|cx| InputState::new(window, cx).placeholder("VisitsByGender"));
             naming.update(cx, |naming, cx| naming.focus(window, cx));
             cx.subscribe_in(&naming, window, |this, _, event, _, cx| {
@@ -435,25 +441,48 @@ impl QueryEditor {
     fn write(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let text = self.text(cx);
         let views = self.tables.read(cx).views();
-        self.message = match queries::save(&path, &text, &views) {
+        self.message = match queries::save(&path, &text, &views, None) {
             Ok(no_url) => {
                 self.saved = text;
                 self.path = Some(path);
                 self.naming = None;
-                match no_url.as_slice() {
-                    [] => Message::Good("Saved".into()),
-                    views => Message::Info(
-                        format!(
-                            "Saved. fhir-pipes refresh can run it once these views have a url: {}.",
-                            views.join(", ")
-                        )
-                        .into(),
-                    ),
-                }
+                self.name_views(views, cx);
+                saved(&no_url)
             }
             Err(why) => Message::Problem(why.into()),
         };
         cx.notify();
+    }
+
+    /// Writes again which views the saved query reads, once DuckDB has said
+    /// so. It is not waited for: until then the names in the SQL do.
+    fn name_views(&self, views: Vec<View>, cx: &mut Context<Self>) {
+        let tables = self.tables.read(cx);
+        let (Some(folder), Some(path)) = (tables.folder(), self.path.clone()) else {
+            return;
+        };
+        let (folder, sql) = (folder.to_path_buf(), self.saved.clone());
+        cx.spawn(async move |this, cx| {
+            let Some(read) = queries::tables_read(&process::program(), &folder, &sql).await else {
+                return;
+            };
+            // It may have been saved again, or deleted.
+            if std::fs::read_to_string(&path).ok().as_ref() != Some(&sql) {
+                return;
+            }
+            let written = queries::save(&path, &sql, &views, Some(&read));
+            let _ = this.update(cx, |this, cx| {
+                let now = this.path.as_ref() == Some(&path) && this.saved == sql;
+                if now && !matches!(this.message, Message::None) {
+                    this.message = match written {
+                        Ok(no_url) => saved(&no_url),
+                        Err(why) => Message::Problem(why.into()),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Does `then` once no edit would be lost by it.
@@ -690,6 +719,20 @@ impl QueryEditor {
                     )
                 },
             )
+    }
+}
+
+/// Says that a query was saved, and which views it reads have no `url`.
+fn saved(no_url: &[String]) -> Message {
+    match no_url {
+        [] => Message::Good("Saved".into()),
+        views => Message::Info(
+            format!(
+                "Saved. fhir-pipes refresh can run it once these views have a url: {}.",
+                views.join(", ")
+            )
+            .into(),
+        ),
     }
 }
 

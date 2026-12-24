@@ -244,13 +244,14 @@ pub const STOPPING: &str = "Stopping… Press Stop again to stop at once.";
 /// Enter in one of these fields does what the form's main button does.
 pub fn on_enter<T: 'static>(
     fields: &[&Entity<InputState>],
+    window: &Window,
     cx: &mut Context<T>,
-    then: fn(&mut T, &mut Context<T>),
+    then: fn(&mut T, &mut Window, &mut Context<T>),
 ) -> Vec<Subscription> {
     let listen = |field: &&Entity<InputState>| {
-        cx.subscribe(*field, move |this, _, event, cx| {
+        cx.subscribe_in(*field, window, move |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                then(this, cx)
+                then(this, window, cx)
             }
         })
     };

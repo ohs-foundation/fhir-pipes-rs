@@ -79,7 +79,12 @@ impl SourceForm {
             let row = position(&SignIn::ALL, source.sign_in);
             SelectState::new(titles, Some(IndexPath::default().row(row)), window, cx)
         });
-        let mut subscriptions = on_enter(&[&name, &url, &instance, &user, &secret], cx, Self::save);
+        let mut subscriptions = on_enter(
+            &[&name, &url, &instance, &user, &secret],
+            window,
+            cx,
+            |this, _, cx| this.save(cx),
+        );
         subscriptions.push(
             cx.subscribe(&sign_in, |_, _, _: &SelectEvent<Vec<&'static str>>, cx| {
                 cx.notify()

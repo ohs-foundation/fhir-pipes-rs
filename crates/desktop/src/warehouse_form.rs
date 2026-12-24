@@ -14,6 +14,7 @@ use gpui_kit::{
     Context, Entity, EventEmitter, PathPromptOptions, SharedString, Subscription, Window, div, px,
 };
 
+use crate::checks::{self, Checks, count_badge};
 use crate::servers::{Server, is_postgres_url, new_id};
 use crate::settings::typed_folder;
 use crate::ui::{Message, body, choose_path, header, labelled, muted, on_enter, page};
@@ -29,6 +30,7 @@ pub enum Done {
 }
 
 pub struct WarehouseForm {
+    checks: Entity<Checks>,
     warehouses: Warehouses,
     /// The warehouse as it was saved; `None` for a new one.
     saved: Option<Warehouse>,
@@ -106,13 +108,23 @@ impl WarehouseForm {
             Some(w) => w.views.iter().cloned().collect(),
             None => FIRST_VIEWS.map(String::from).into(),
         };
-        let mut subscriptions = on_enter(&[&name, &folder, &schema, &connection], cx, Self::save);
+        let mut subscriptions = on_enter(
+            &[&name, &folder, &schema, &connection],
+            window,
+            cx,
+            Self::save_checked,
+        );
         subscriptions.push(
             cx.subscribe(&source, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
                 cx.notify()
             }),
         );
+        let checks = Checks::shared(cx);
+        cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+        let texts: Vec<String> = views.iter().map(|view| view.json.clone()).collect();
+        checks.update(cx, |checks, cx| checks.check(texts, cx));
         WarehouseForm {
+            checks,
             warehouses,
             id: w.map_or_else(new_id, |w| w.id.clone()),
             servers,
@@ -179,10 +191,29 @@ impl WarehouseForm {
         Ok((warehouse, Some(connection)))
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// Saves it, after asking when one of its views has a mistake.
+    fn save_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
+        self.busy = true;
+        cx.notify();
+        let chosen = self.views.iter().filter(|v| self.chosen.contains(&v.name));
+        let views: Vec<View> = chosen.cloned().collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let agreed = checks::agreed(&views, "Save", cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                cx.notify();
+                if agreed {
+                    this.save(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
         let (warehouse, connection) = match self.entered(cx) {
             Ok(entered) => entered,
             Err(why) => return self.problem(why, cx),
@@ -287,7 +318,9 @@ impl WarehouseForm {
     fn tables_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let views = self.views.iter().map(|view| {
             let name = view.name.clone();
-            self.check(
+            let problems = self.checks.read(cx).found(&view.json);
+            let problems = problems.and_then(|problems| count_badge(problems, cx));
+            let check = self.check(
                 format!("table-{name}"),
                 view.title.clone(),
                 self.chosen.contains(&name),
@@ -299,7 +332,8 @@ impl WarehouseForm {
                         this.chosen.remove(&name);
                     }
                 },
-            )
+            );
+            div().h_flex().gap_2().child(check).children(problems)
         });
         labelled(
             "Tables",
@@ -379,7 +413,7 @@ impl Render for WarehouseForm {
                     .primary()
                     .label("Save")
                     .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save_checked(window, cx))),
             );
         page().child(header).child(
             body()

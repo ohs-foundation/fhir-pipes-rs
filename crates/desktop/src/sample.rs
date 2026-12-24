@@ -1,6 +1,7 @@
 // ABOUTME: Sample data to try the app with: invented patients of a clinic, and a saved query about them.
 // ABOUTME: It is made here from a fixed list of numbers, so it is the same each time and nothing is downloaded.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -299,7 +300,8 @@ pub fn add(settings: &Path) -> Result<(), String> {
     }
     if query(settings).is_none() {
         let views = Library::of(settings).views;
-        queries::save(&query_file(settings), QUERY, &views)?;
+        let read = BTreeSet::from(["conditions".to_string(), "observations".to_string()]);
+        queries::save(&query_file(settings), QUERY, &views, Some(&read))?;
     }
     Ok(())
 }
@@ -325,7 +327,6 @@ pub fn remove(settings: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::tables::types_in;
-    use std::collections::BTreeSet;
 
     #[test]
     fn it_is_the_same_each_time_and_every_reference_is_there() {

@@ -102,6 +102,13 @@ impl QueriesPage {
             .is_some_and(|(editor, _)| editor.update(cx, |editor, cx| editor.changed(cx)))
     }
 
+    /// Saves the one that is open.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.save(window, cx));
+        }
+    }
+
     /// Does `then` once no edit would be lost by it.
     pub fn leave(
         &mut self,

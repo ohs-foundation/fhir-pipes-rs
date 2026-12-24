@@ -101,7 +101,7 @@ impl ServerForm {
         let texts = [
             &name, &url, &account, &secret, &token_url, &scope, &key_file, &key_id,
         ];
-        let mut subscriptions = on_enter(&texts, cx, Self::save);
+        let mut subscriptions = on_enter(&texts, window, cx, |this, _, cx| this.save(cx));
         subscriptions.extend([
             cx.subscribe_in(
                 &kind,

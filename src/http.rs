@@ -83,6 +83,29 @@ impl std::fmt::Display for FetchError {
     }
 }
 
+impl FetchError {
+    /// A request that got no answer, and why. reqwest's own text is only
+    /// "error sending request"; the reason, such as a refused connection or
+    /// an unknown host, is the last of its sources. Without the URL, which
+    /// can carry a key.
+    fn no_answer(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            return FetchError::Transport("no answer in time".into());
+        }
+        let e = e.without_url();
+        let what = if e.is_connect() {
+            "could not connect".to_string()
+        } else {
+            e.to_string()
+        };
+        let reasons = std::iter::successors(std::error::Error::source(&e), |e| e.source());
+        FetchError::Transport(match reasons.last() {
+            Some(why) => format!("{what}: {}", crate::redact::urls(&why.to_string())),
+            None => what,
+        })
+    }
+}
+
 pub struct Fetched {
     pub body: Vec<u8>,
     /// The response's HTTP `Date` header: the server's clock when it answered.
