@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
@@ -382,7 +383,8 @@ impl Work {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        last_error(self.partial.path())
+        // Nothing else has refreshed this folder.
+        last_error(self.partial.path(), Timestamp::UNIX_EPOCH)
     }
 
     /// Moves the tables into the output folder, replacing earlier ones, for

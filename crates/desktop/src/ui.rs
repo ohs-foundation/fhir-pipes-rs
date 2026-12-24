@@ -11,6 +11,7 @@ use gpui_kit::{
     SharedString, Stateful, Subscription, Window, div, px, relative,
 };
 
+use crate::jobs::thousands;
 use crate::process::Event;
 
 /// The space at the sides of a page.
@@ -301,20 +302,49 @@ impl Message {
     }
 }
 
-/// Lines of output that can be selected and copied.
-pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+/// The most lines of output that are drawn. Every one is laid out again each
+/// time the page is, and a run can write a line for each resource.
+const LINES: usize = 1_000;
+
+/// A line of output that can be selected and copied.
+fn output_line(id: &'static str, i: usize, line: &SharedString) -> AnyElement {
+    Label::new(line.clone())
+        .id((id, i))
+        .selectable(true)
+        .into_any_element()
+}
+
+/// The last lines of a run's output, under how many are left out.
+pub fn last_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Vec<AnyElement> {
+    let left_out = lines.len().saturating_sub(LINES);
+    let note = (left_out > 0).then(|| {
+        let count = thousands(left_out as u64);
+        muted(format!("{count} earlier lines are not shown"), cx).into_any_element()
+    });
+    let shown = lines.iter().enumerate().skip(left_out);
+    note.into_iter()
+        .chain(shown.map(|(i, line)| output_line(id, i, line)))
+        .collect()
+}
+
+fn output_box(cx: &App) -> Div {
     div()
         .p_3()
         .rounded(cx.theme().radius_lg)
         .bg(cx.theme().muted)
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(12.))
-        .children(
-            lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| Label::new(line.clone()).id((id, i)).selectable(true)),
-        )
+}
+
+/// A box with the last lines of a run's output.
+pub fn output_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+    output_box(cx).children(last_lines(id, lines, cx))
+}
+
+/// A box with every line of a text.
+pub fn all_lines(id: &'static str, lines: &[SharedString], cx: &App) -> Div {
+    let lines = lines.iter().enumerate();
+    output_box(cx).children(lines.map(|(i, line)| output_line(id, i, line)))
 }
 
 /// Asks for a file or folder and puts its path in `field`.
@@ -356,4 +386,21 @@ pub fn follow<T: 'static>(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_long_output_is_cut_and_says_so(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let drawn = |n| last_lines("line", &vec!["a".into(); n], cx).len();
+            assert_eq!([drawn(0), drawn(LINES)], [0, LINES]);
+            // The note is one more.
+            assert_eq!(drawn(LINES * 3), LINES + 1);
+        });
+    }
 }

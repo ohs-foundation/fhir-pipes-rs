@@ -17,7 +17,7 @@ use crate::draft::{self, Draft, Step, Subject, Wish};
 use crate::jobs::{precise_duration, thousands};
 use crate::process;
 use crate::settings_page::{ChoicesSaved, OpenSettings, saved_key};
-use crate::ui::{Message, muted, output_lines, section};
+use crate::ui::{Message, all_lines, muted, section};
 
 /// How wide the panel is.
 pub const WIDTH: Pixels = px(340.);
@@ -208,14 +208,26 @@ impl AiPanel {
     }
 
     fn show_sent(&mut self, cx: &mut Context<Self>) {
-        self.sent = match self.sent {
-            Some(_) => None,
-            None => {
-                let text = draft::sent(&self.wish(cx));
-                Some(text.lines().map(|l| l.to_string().into()).collect())
-            }
-        };
-        cx.notify();
+        if self.sent.take().is_some() {
+            return cx.notify();
+        }
+        // It looks through the export for the names of its fields.
+        let wish = self.wish(cx);
+        let looking = wish.clone();
+        let text = cx
+            .background_executor()
+            .spawn(async move { draft::sent(&looking) });
+        cx.spawn(async move |this, cx| {
+            let text = text.await;
+            let _ = this.update(cx, |this, cx| {
+                // What was typed since is not in it.
+                if this.wish(cx) == wish {
+                    this.sent = Some(text.lines().map(|l| l.to_string().into()).collect());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -275,8 +287,8 @@ impl Render for AiPanel {
         let empty = self.request.read(cx).value().trim().is_empty();
         let progress = self.drafting.as_ref().map(|(_, step, since)| {
             let doing = match step {
-                Step::Writing => "Writing the view…",
-                Step::Correcting => "Correcting what the check found…",
+                Step::Writing => format!("Writing the {}…", self.subject.word()),
+                Step::Correcting => "Correcting what the check found…".to_string(),
             };
             let so_far = Duration::from_secs(since.elapsed().as_secs());
             muted(format!("{doing} {}", precise_duration(so_far)), cx)
@@ -333,7 +345,7 @@ impl Render for AiPanel {
             .children(
                 self.sent
                     .as_ref()
-                    .map(|lines| output_lines("sent-line", lines, cx).flex_none()),
+                    .map(|lines| all_lines("sent-line", lines, cx).flex_none()),
             )
     }
 }
@@ -385,6 +397,11 @@ mod tests {
         window
             .update(cx, |panel, _, cx| {
                 panel.show_sent(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |panel, _, cx| {
                 let sent = panel.sent.as_ref().unwrap().join("\n");
                 assert!(
                     sent.contains("the names") && sent.contains("Mine"),

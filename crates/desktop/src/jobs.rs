@@ -63,23 +63,26 @@ impl Jobs {
     /// Adds `job`, or puts it in place of the one with its id. When the file
     /// cannot be written nothing changes.
     pub fn save(&mut self, job: Job) -> Result<(), String> {
-        let mut jobs = self.jobs.clone();
-        match jobs.iter_mut().find(|j| j.id == job.id) {
-            Some(saved) => *saved = job,
-            None => jobs.push(job),
-        }
-        self.replace(jobs)
+        self.change(|jobs| {
+            let id = job.id.clone();
+            settings::put(jobs, job, |saved| saved.id == id);
+            Ok(())
+        })
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        let mut jobs = self.jobs.clone();
-        jobs.retain(|j| j.id != id);
-        self.replace(jobs)
+        self.change(|jobs| {
+            jobs.retain(|saved| saved.id != id);
+            Ok(())
+        })
     }
 
-    fn replace(&mut self, jobs: Vec<Job>) -> Result<(), String> {
-        let file = JobsFile { jobs };
-        settings::write(&self.path, &file)?;
+    /// Changes the list as the file has it now, which others may have changed.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Job>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let file = settings::update(&self.path, |file: &mut JobsFile| change(&mut file.jobs))?;
         self.jobs = file.jobs;
         Ok(())
     }
@@ -152,11 +155,11 @@ impl History {
     }
 
     pub fn add(&mut self, run: Record) -> Result<(), String> {
-        let mut runs = self.runs.clone();
-        runs.insert(0, run);
-        runs.truncate(RUNS_KEPT);
-        let file = HistoryFile { runs };
-        settings::write(&self.path, &file)?;
+        let file = settings::update(&self.path, |file: &mut HistoryFile| {
+            file.runs.insert(0, run);
+            file.runs.truncate(RUNS_KEPT);
+            Ok(())
+        })?;
         self.runs = file.runs;
         Ok(())
     }
@@ -277,8 +280,8 @@ mod tests {
     fn a_job_that_could_not_be_written_is_not_listed() {
         let dir = tempfile::tempdir().unwrap();
         let mut jobs = Jobs::read(dir.path()).unwrap();
-        // A folder where the partial file would go.
-        std::fs::create_dir(dir.path().join("jobs.json.tmp")).unwrap();
+        // A folder where the file would go.
+        std::fs::create_dir(dir.path().join("jobs.json")).unwrap();
         assert!(jobs.save(job("1", "Nightly")).is_err());
         assert!(jobs.jobs.is_empty());
     }

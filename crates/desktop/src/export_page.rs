@@ -8,7 +8,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, StyledExt as _};
 use gpui_kit::prelude::*;
@@ -26,7 +25,7 @@ use crate::progress::Progress;
 use crate::server_form::saved_secret;
 use crate::servers::{Server, new_id};
 use crate::type_picker::{Picked, TypePicker};
-use crate::ui::{self, body, choose_path, follow, header, labelled, muted, page};
+use crate::ui::{self, body, choose_path, follow, header, labelled, last_lines, muted, page};
 
 /// What the page asks the window for.
 pub enum Ask {
@@ -737,12 +736,7 @@ impl Render for ExportPage {
             .bg(cx.theme().muted)
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size)
-            .children(
-                self.lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, line)| Label::new(line.clone()).id(("line", i)).selectable(true)),
-            );
+            .children(last_lines("line", &self.lines, cx));
         page().child(header).child(
             body()
                 .child(fields)

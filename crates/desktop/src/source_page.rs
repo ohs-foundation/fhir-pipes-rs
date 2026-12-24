@@ -8,7 +8,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,7 +24,8 @@ use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
 use crate::sources::{Import, LastImport, Source};
 use crate::ui::{
-    self, Message, Tone, badge, body, choose_path, follow, header_under, labelled, muted, page,
+    self, Message, Tone, badge, body, choose_path, follow, header_under, labelled, last_lines,
+    muted, page,
 };
 
 /// What the page asks for.
@@ -458,12 +458,7 @@ impl Render for SourcePage {
             .bg(cx.theme().muted)
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size)
-            .children(
-                self.lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, line)| Label::new(line.clone()).id(("line", i)).selectable(true)),
-            );
+            .children(last_lines("line", &self.lines, cx));
         page().child(header).child(
             body()
                 .child(self.fields(cx))

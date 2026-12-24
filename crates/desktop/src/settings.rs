@@ -1,6 +1,7 @@
 // ABOUTME: The folder the app keeps its own files in, and how those JSON files are read and written.
 // ABOUTME: They are private to their owner and replaced whole, so a crash leaves the earlier one.
 
+use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -63,19 +64,58 @@ pub fn write(path: &Path, settings: &impl Serialize) -> Result<(), String> {
 /// As `write`, for a file that is text.
 pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("Could not save {}: {e}", path.display());
-    make_private_dir(path.parent().unwrap_or(Path::new("."))).map_err(failed)?;
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".tmp");
-    let mut file = std::fs::OpenOptions::new()
+    let folder = path.parent().unwrap_or(Path::new("."));
+    make_private_dir(folder).map_err(failed)?;
+    // Two copies of the app each have their own.
+    let mut partial = tempfile::Builder::new()
+        .prefix(".fhir-pipes-")
+        .tempfile_in(folder)
+        .map_err(failed)?;
+    partial.write_all(text.as_bytes()).map_err(failed)?;
+    partial.as_file().sync_all().map_err(failed)?;
+    partial.persist(path).map_err(|e| failed(e.error))?;
+    Ok(())
+}
+
+/// Changes the settings in the file at `path` and gives them as they are then.
+/// They are read again first: another page, or another copy of the app, may
+/// have saved something since the caller read them. Nothing changes when
+/// `change` fails.
+pub fn update<T: Serialize + DeserializeOwned + Default>(
+    path: &Path,
+    change: impl FnOnce(&mut T) -> Result<(), String>,
+) -> Result<T, String> {
+    let _lock = lock(path.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    let mut settings = read(path)?;
+    change(&mut settings)?;
+    write(path, &settings)?;
+    Ok(settings)
+}
+
+/// Waits until no other copy of the app is changing the settings in `dir`.
+/// They can change again when what it gives is dropped.
+fn lock(dir: &Path) -> std::io::Result<File> {
+    make_private_dir(dir)?;
+    let file = OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(false)
         .mode(0o600)
-        .open(&partial)
-        .map_err(failed)?;
-    file.write_all(text.as_bytes()).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    std::fs::rename(&partial, path).map_err(failed)
+        .open(dir.join(".lock"))?;
+    match file.lock() {
+        // Some network disks have no locks.
+        Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
+        _ => Ok(file),
+    }
+}
+
+/// Puts `entry` in place of the one that is the `same`, or after the others.
+pub fn put<T>(entries: &mut Vec<T>, entry: T, same: impl Fn(&T) -> bool) {
+    match entries.iter_mut().find(|e| same(e)) {
+        Some(saved) => *saved = entry,
+        None => entries.push(entry),
+    }
 }
 
 /// Makes `dir`, and the folders above it, for its owner only.
@@ -89,6 +129,35 @@ pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("list.json");
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let file = &file;
+                scope.spawn(move || {
+                    for j in 0..5 {
+                        update(file, |list: &mut Vec<u32>| {
+                            list.push(i * 10 + j);
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(read::<Vec<u32>>(&file).unwrap().len(), 40);
+        let refused = update(&file, |list: &mut Vec<u32>| {
+            list.clear();
+            Err("no".into())
+        });
+        assert_eq!(refused.unwrap_err(), "no");
+        assert_eq!(read::<Vec<u32>>(&file).unwrap().len(), 40);
+        // The list and the lock, and no partial file.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn a_typed_folder_is_found_from_home() {
