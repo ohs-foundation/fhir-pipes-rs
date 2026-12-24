@@ -13,6 +13,7 @@
 //! On Windows `install` does nothing, so Ctrl-C ends the process as before.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -173,13 +174,18 @@ fn lock_tools() -> std::sync::MutexGuard<'static, BTreeMap<u32, Owner>> {
 
 fn on_signal() {
     if SIGNALS.fetch_add(1, Ordering::SeqCst) == 0 {
-        eprintln!("fhir-pipes: stopping (a second signal stops at once)");
         request();
+        // Not eprintln, which panics when the reader of stderr has gone
+        // (a window that was closed) and would end this thread.
+        let _ = writeln!(
+            std::io::stderr(),
+            "fhir-pipes: stopping (a second signal stops at once)"
+        );
     } else {
         for pid in lock_tools().keys() {
             signal(*pid, Sig::Kill);
         }
-        eprintln!("fhir-pipes: stopped at once");
+        let _ = writeln!(std::io::stderr(), "fhir-pipes: stopped at once");
         std::process::exit(1);
     }
 }

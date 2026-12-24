@@ -75,6 +75,8 @@ pub enum Command {
     Extract(ExtractArgs),
     /// Download every resource of one or more types from a FHIR server as NDJSON, one file per type
     Export(ExportArgs),
+    /// Check that a FHIR server answers and that the credentials may read from it; downloads nothing
+    Check(CheckArgs),
     /// Extract then transform
     Run(RunArgs),
     /// Compare an edited GeoJSON or GeoParquet file to the snapshot; write changed Locations as FHIR NDJSON (offline)
@@ -316,6 +318,11 @@ impl AuthArgs {
         }
     }
 
+    /// Whether no way to authenticate is set.
+    pub fn is_none(&self) -> bool {
+        self.kinds().is_empty()
+    }
+
     /// The ways to authenticate that are set, in `AuthKind` order.
     fn kinds(&self) -> Vec<AuthKind> {
         [
@@ -505,6 +512,27 @@ pub struct ExtractArgs {
     pub cache_dir: Option<PathBuf>,
     /// Total timeout per HTTP request, in seconds
     #[arg(long, default_value_t = DEFAULT_TIMEOUT_SECS)]
+    pub timeout: u64,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct CheckArgs {
+    /// Base URL of the FHIR server, or a Cloud Healthcare API FHIR store path (projects/P/locations/L/datasets/D/fhirStores/S)
+    #[arg(long, value_parser = parse_server)]
+    pub server: String,
+    #[command(flatten)]
+    pub auth: AuthArgs,
+    /// The kind of FHIR server, as for export
+    #[arg(long, value_enum, default_value_t = ServerKind::Generic)]
+    pub server_kind: ServerKind,
+    /// Resource type to ask for one resource of; repeat for several
+    #[arg(long = "type", value_name = "TYPE", default_value = "Patient")]
+    pub types: Vec<String>,
+    /// Attempts per request
+    #[arg(long, default_value_t = 1)]
+    pub retries: usize,
+    /// Total timeout per HTTP request, in seconds
+    #[arg(long, default_value_t = 30)]
     pub timeout: u64,
 }
 

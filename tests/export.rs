@@ -1120,3 +1120,80 @@ fn a_large_type_on_a_server_that_cannot_sort_is_paged_as_one_stream() {
         .collect();
     assert_eq!(ids, ["a", "b", "c"]);
 }
+
+/// SIGTERM while a page is awaited: the pages already written are removed
+/// (they can be patient data), and the files of an earlier run stay.
+#[test]
+#[cfg(unix)]
+fn a_stopped_export_leaves_no_partial_file() {
+    let server = Server::run();
+    let base = server.url_str("/fhir");
+    server.expect(
+        Expectation::matching(all_of![
+            request::method_path("GET", "/fhir/MeasureReport"),
+            request::query(url_decoded(not(contains(key("page"))))),
+            request::query(url_decoded(not(contains(key("_summary"))))),
+        ])
+        .respond_with(status_code(200).body(bundle(
+            vec![report("a")],
+            Some(format!("{base}/MeasureReport?_count=1000&page=2")),
+        ))),
+    );
+    server.expect(
+        Expectation::matching(request::query(url_decoded(contains(("page", "2")))))
+            .times(0..)
+            .respond_with(delay_and_then(
+                std::time::Duration::from_secs(3),
+                status_code(200).body(bundle(
+                    vec![report("b")],
+                    Some(format!("{base}/MeasureReport?_count=1000&page=3")),
+                )),
+            )),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("raw");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("MeasureReport.ndjson"), "{\"id\":\"earlier\"}\n").unwrap();
+    // --concurrency 1: no count request between the pages.
+    let mut child = fhir_pipes()
+        .args(["export", "--concurrency", "1", "--server", &base])
+        .args(["--type", "MeasureReport", "--out"])
+        .arg(&out)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let partial = out.join(".MeasureReport.ndjson.tmp");
+    let started = std::time::Instant::now();
+    while !partial.exists() {
+        assert!(started.elapsed().as_secs() < 20, "no page was written");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // SAFETY: kill(2) on a child this test started and has not reaped.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    let output = loop {
+        if child.try_wait().unwrap().is_some() {
+            break child.wait_with_output().unwrap();
+        }
+        if started.elapsed().as_secs() >= 40 {
+            let _ = child.kill();
+            panic!("the export is still running");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("stopped by signal"), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["MeasureReport.ndjson"]);
+    assert_eq!(
+        std::fs::read_to_string(out.join("MeasureReport.ndjson")).unwrap(),
+        "{\"id\":\"earlier\"}\n"
+    );
+}

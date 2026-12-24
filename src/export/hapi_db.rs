@@ -42,6 +42,7 @@ use super::{ExportState, TypeState, incoming_path, ndjson_path, tmp_path, type_s
 use crate::cli::ExportArgs;
 use crate::error::{PipesError, Result};
 use crate::extract::page::PageNote;
+use crate::progress::Progress;
 use crate::report::Report;
 use crate::snapshot::instant::WATERMARK_MARGIN_SECS;
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge_file};
@@ -677,7 +678,9 @@ async fn read_rows(
     }
     declare.execute(&mut *conn).await.map_err(db_error(&what))?;
     let fetch = format!("FETCH {FETCH_ROWS} FROM fhir_pipes_rows");
+    let progress = Progress::new(resource_type, None);
     loop {
+        crate::stop::check()?;
         let rows = sqlx_core::query::query(AssertSqlSafe(fetch.clone()))
             .fetch_all(&mut *conn)
             .await
@@ -697,6 +700,7 @@ async fn read_rows(
         for r in &rows {
             each(HapiRow::from_pg(r).map_err(db_error(&what))?)?;
         }
+        progress.add(rows.len());
     }
     sqlx_core::query::query("CLOSE fhir_pipes_rows")
         .execute(&mut *conn)

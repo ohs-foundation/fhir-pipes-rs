@@ -54,6 +54,7 @@ use crate::extract::page::{
 };
 use crate::fhir::valid_type;
 use crate::http::FhirClient;
+use crate::progress::Progress;
 use crate::report::{Report, write_report};
 use crate::snapshot::instant::{capped_watermark, format_utc, later};
 use crate::snapshot::merge::{MergeFiles, MergeOptions, merge_file};
@@ -137,6 +138,9 @@ pub fn run_export(args: &ExportArgs) -> anyhow::Result<()> {
     }
     std::fs::create_dir_all(&args.out)
         .map_err(|e| PipesError::Usage(format!("--out {}: {e}", args.out.display())))?;
+    // Stopped by a signal, the run ends as a failed one does, and the
+    // partial files, which can be patient data, are removed.
+    crate::stop::install();
     if args.hapi_db {
         let mut report = Report::default();
         export_hapi_db(args, &types, &mut report)?;
@@ -290,9 +294,13 @@ fn export_changes(
     report: &mut Report,
 ) -> Result<Option<TypeState>> {
     let incoming = incoming_path(&args.out, resource_type);
+    let progress = Progress::new(resource_type, None);
     let paged = match page_resources(
         client,
-        &Search::new(&args.server, args.server_kind, resource_type),
+        &Search {
+            progress: Some(&progress),
+            ..Search::new(&args.server, args.server_kind, resource_type)
+        },
         Some(since),
         &incoming,
         report,
@@ -480,26 +488,25 @@ fn download_all(
     let side_by_side = args.concurrency >= 2;
     let mut large = None;
     let mut issues = Report::default();
-    let stream = page_search(
-        client,
-        &Search::new(&args.server, kind, resource_type),
-        tmp,
-        &mut issues,
-        &mut |first| {
-            if !(side_by_side || kind.max_window().is_some()) || next_link(first).is_none() {
-                return true;
-            }
-            large = first
-                .get("total")
-                .and_then(Value::as_u64)
-                .or_else(|| count_resources(client, &args.server, resource_type))
-                .filter(|&n| {
-                    (side_by_side && n >= window::MIN_RESOURCES)
-                        || kind.max_window().is_some_and(|most| n > most)
-                });
-            large.is_none()
-        },
-    )?;
+    let progress = Progress::new(resource_type, None);
+    let search = Search {
+        progress: Some(&progress),
+        ..Search::new(&args.server, kind, resource_type)
+    };
+    let stream = page_search(client, &search, tmp, &mut issues, &mut |first| {
+        if !(side_by_side || kind.max_window().is_some()) || next_link(first).is_none() {
+            return true;
+        }
+        large = first
+            .get("total")
+            .and_then(Value::as_u64)
+            .or_else(|| count_resources(client, &args.server, resource_type))
+            .filter(|&n| {
+                (side_by_side && n >= window::MIN_RESOURCES)
+                    || kind.max_window().is_some_and(|most| n > most)
+            });
+        large.is_none()
+    })?;
     if let Some(paged) = stream {
         report.append(issues);
         return Ok((paged, None));
@@ -517,13 +524,7 @@ fn download_all(
         window::Windowed::Done { paged, windows } => Ok((paged, Some(windows))),
         window::Windowed::Unsuitable(why) => {
             println!("{resource_type}: {why}; paging it as one stream");
-            let paged = page_resources(
-                client,
-                &Search::new(&args.server, kind, resource_type),
-                None,
-                tmp,
-                report,
-            )?;
+            let paged = page_resources(client, &search, None, tmp, report)?;
             Ok((paged, None))
         }
     }

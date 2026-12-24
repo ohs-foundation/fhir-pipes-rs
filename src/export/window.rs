@@ -42,6 +42,7 @@ use crate::extract::page::{
 };
 use crate::fhir::ndjson::NdjsonReader;
 use crate::http::FhirClient;
+use crate::progress::Progress;
 use crate::report::Report;
 use crate::snapshot::instant::{format_utc, parse_instant};
 
@@ -140,6 +141,11 @@ pub fn download(
     out: &Path,
     report: &mut Report,
 ) -> Result<Windowed> {
+    // The counts below can take a while on a slow server.
+    println!(
+        "{}: {} resources; counting them by _lastUpdated to split the download",
+        o.resource_type, o.total
+    );
     let (lo, hi, started) = match probe(client, o.server, o.kind, o.resource_type) {
         Ok(range) => range,
         Err(why) => return Ok(Windowed::Unsuitable(why)),
@@ -271,11 +277,12 @@ pub fn download(
     let mut order: Vec<usize> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(jobs[i].1));
     let failed = AtomicBool::new(false);
+    let progress = Progress::new(o.resource_type, Some(o.total));
     let results = crate::work::parallel(&order, workers, |&i| {
         if failed.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let paged = page_window(client, o, jobs[i], &files.0[i]);
+        let paged = page_window(client, o, jobs[i], &files.0[i], &progress);
         if paged.is_err() {
             failed.store(true, Ordering::Relaxed);
         }
@@ -381,6 +388,7 @@ fn page_window(
     o: &Options,
     (window, count): (Window, u64),
     file: &Path,
+    progress: &Progress,
 ) -> Result<Paged> {
     let t = o.resource_type;
     let mut expected = count;
@@ -391,6 +399,7 @@ fn page_window(
             client,
             &Search {
                 params: &window.params(),
+                progress: Some(progress),
                 ..Search::new(o.server, o.kind, t)
             },
             file,
@@ -412,6 +421,7 @@ fn page_window(
                     window.describe()
                 );
                 attempt += 1;
+                progress.take_back(paged.notes.len());
                 expected =
                     count_matching(client, o.server, t, &window.params()).unwrap_or(expected);
                 continue;
