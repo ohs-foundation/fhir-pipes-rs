@@ -102,6 +102,13 @@ impl ConversionsPage {
         self.leave(then, window, cx);
     }
 
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.back(window, cx));
+        }
+    }
+
     /// Whether a conversion has edits that are not saved.
     pub fn changed(&self, cx: &App) -> bool {
         let editor = self.editor.as_ref();

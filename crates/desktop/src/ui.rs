@@ -7,10 +7,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::Receiver;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, Div, Entity, FocusHandle, FontWeight, Hsla, MouseButton,
@@ -44,7 +45,15 @@ pub fn header(title: impl Into<SharedString>, note: impl Into<SharedString>, cx:
     )
 }
 
-/// The header of a page inside another, which `back` returns to.
+/// The button that leaves a page inside another, for the one called `to`.
+pub fn back(id: &'static str, to: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::ChevronLeft)
+        .label(to)
+        .accessibility_label(format!("Back to {to}"))
+}
+
+/// The header of a page inside another, which [`back`] returns to.
 pub fn header_under(
     back: impl IntoElement,
     title: impl Into<SharedString>,
@@ -64,7 +73,6 @@ pub fn header_marked(
 ) -> Div {
     bar(cx)
         .child(back)
-        .child(muted("/", cx))
         .child(heading(title))
         .children(badges)
         .child(

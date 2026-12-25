@@ -22,8 +22,8 @@ use crate::conversions::{self, Ask, Found, Problem, Which};
 use crate::jobs::{counted, precise_duration};
 use crate::process;
 use crate::ui::{
-    GUTTER, Message, Tone, badge, first, header_marked, muted, named, output_lines, page, section,
-    short, strip, tick,
+    GUTTER, Message, Tone, back, badge, first, header_marked, muted, named, output_lines, page,
+    section, short, strip, tick,
 };
 
 /// The person wants to go back to the list.
@@ -498,6 +498,11 @@ impl ConversionEditor {
         );
     }
 
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(|_, _, cx| cx.emit(Close), window, cx);
+    }
+
     fn header(&self, cx: &Context<Self>) -> Div {
         let fixed = self.which.is_fixed();
         let mut badges = Vec::new();
@@ -507,14 +512,8 @@ impl ConversionEditor {
         if self.changed(cx) {
             badges.push(badge("Not saved", Tone::Warning, cx));
         }
-        let back =
-            Button::new("close-conversion")
-                .link()
-                .label("Conversions")
-                .accessibility_label("Back to conversions")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.leave(|_, _, cx| cx.emit(Close), window, cx)
-                }));
+        let back = back("close-conversion", "Conversions")
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
         let folder = match &self.which {
             Which::Included(_) | Which::Guide(_) => None,
             Which::Folder(folder) => Some(folder.clone()),

@@ -102,6 +102,12 @@ Its views are listed under the guide's name and can be used like the others: ope
 
 A guide's author publishes a view as a ViewDefinition, or as a Binary resource that has one, which is what SUSHI and the IG Publisher write.
 
+## Tables
+
+The Tables page saves the tables of an export as files. Choose the export's folder, an output folder and CSV or Parquet, and click **Create tables**. When it has finished, the page says which folder they are in, and **Show in Finder** opens it.
+
+To save one table, click **Save as…** beside it, choose CSV or Parquet, and choose a name and folder. **Preview** shows the table's first rows. **Save as…** in a preview saves the whole table, not only those rows.
+
 ## Queries
 
 A query is SQL over the tables of your views. At "Tables from", choose an export or a warehouse. **Save** keeps the query, and **Export rows…** writes its rows as CSV.

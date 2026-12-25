@@ -33,8 +33,8 @@ use crate::process;
 use crate::queries::{self, Answer, Wrong, check_name, name_of, own_folder, quoted};
 use crate::query_tables::{Kind, QueryTables, Use};
 use crate::ui::{
-    GUTTER, Message, Tone, badge, first, header_marked, is_narrow, muted, page, section, strip,
-    tick,
+    GUTTER, Message, Tone, back, badge, first, header_marked, is_narrow, muted, page, section,
+    strip, tick,
 };
 use crate::views::{View, text_on_disk};
 use crate::warehouses;
@@ -551,20 +551,19 @@ impl QueryEditor {
         .detach();
     }
 
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(|_, _, cx| cx.emit(Close), window, cx);
+    }
+
     fn header(&self, cx: &Context<Self>) -> Div {
         let name = self.path.as_deref().map(name_of);
         let mut badges = vec![badge("Query", Tone::Plain, cx)];
         if self.changed(cx) {
             badges.push(badge("Not saved", Tone::Warning, cx));
         }
-        let back =
-            Button::new("close-query")
-                .link()
-                .label("Queries")
-                .accessibility_label("Back to queries")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.leave(|_, _, cx| cx.emit(Close), window, cx)
-                }));
+        let back = back("close-query", "Queries")
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
         let ready = self.running.is_none();
         header_marked(back, name.unwrap_or("New query".into()), badges, "", cx)
             .child(

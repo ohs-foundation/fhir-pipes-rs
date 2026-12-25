@@ -16,7 +16,7 @@ use crate::jobs::thousands;
 use crate::process::{self, Event, Outcome, Run};
 use crate::server_form::saved_secret;
 use crate::servers::Server;
-use crate::ui::{Message, body, card, follow, header_under, output_lines, page};
+use crate::ui::{Message, back, body, card, follow, header_under, output_lines, page};
 
 /// The page is finished.
 pub enum Picked {
@@ -250,10 +250,7 @@ impl Render for TypePicker {
             1 => "Use 1 type".into(),
             n => format!("Use {n} types"),
         };
-        let back = Button::new("cancel-types")
-            .ghost()
-            .label("Exports")
-            .accessibility_label("Back to the export")
+        let back = back("cancel-types", "Exports")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Cancelled)));
         let header = header_under(back, "Resource types", self.server_name.clone(), cx).child(
             Button::new("use-types")

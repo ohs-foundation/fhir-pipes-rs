@@ -14,7 +14,7 @@ use gpui_kit::{TestSupportExt as _, Window, div, px};
 use crate::codes::{self, Added, Codes};
 use crate::jobs::counted;
 use crate::process;
-use crate::ui::{Col, Message, body, card, header, list_head, list_row, muted, page};
+use crate::ui::{Col, Message, back, body, card, header_under, list_head, list_row, muted, page};
 
 const COLS: [Col; 4] = [
     Col::new("Name", 0.44),
@@ -49,6 +49,13 @@ pub struct CodesPage {
 impl EventEmitter<Finished> for CodesPage {}
 
 impl CodesPage {
+    /// Closes the page, unless a table is being made.
+    pub fn leave(&self, cx: &mut Context<Self>) {
+        if self.making.is_none() {
+            cx.emit(Finished);
+        }
+    }
+
     pub fn new(settings: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find by name"));
         let changed = cx.observe(&filter, |_, _, cx| cx.notify());
@@ -234,16 +241,16 @@ impl Render for CodesPage {
                 .child(list_head(&COLS, cx))
                 .children(rows),
         };
-        let done = cx.listener(|_, _, _, cx| cx.emit(Finished));
+        let back = back("codes-done", "Queries")
+            .disabled(self.making.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.leave(cx)));
         page()
-            .child(
-                header("Codes", "Value sets and concept maps as tables", cx).child(
-                    Button::new("codes-done")
-                        .label("Done")
-                        .disabled(self.making.is_some())
-                        .on_click(done),
-                ),
-            )
+            .child(header_under(
+                back,
+                "Codes",
+                "Value sets and concept maps as tables",
+                cx,
+            ))
             .child(
                 body()
                     .id("codes")

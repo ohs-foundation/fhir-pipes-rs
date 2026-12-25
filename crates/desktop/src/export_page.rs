@@ -215,6 +215,12 @@ impl ExportPage {
         cx.notify();
     }
 
+    /// Returns from the resource types to the export.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        cx.notify();
+    }
+
     /// Fills the fields from `job` and starts it.
     pub fn run_job(&mut self, job: &Job, window: &mut Window, cx: &mut Context<Self>) {
         self.open_job(job, window, cx);

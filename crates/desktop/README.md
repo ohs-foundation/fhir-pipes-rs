@@ -266,7 +266,11 @@ icr-dhis2, icr-digit and digit-visits of [examples/import](../../examples/import
 The Tables page makes one CSV or Parquet file per table from the NDJSON files of an
 export, with `fhir-pipes views run`. Parquet files have date and timestamp columns.
 Tables are moved into the output folder when all are complete, so stopping leaves
-the earlier ones. "Preview" runs one table on the first 100 resources.
+the earlier ones. "Preview" runs one table on the first 100 resources. "Save as…", in the
+list and in a preview, runs one table on the whole file and saves it as the file that is
+chosen. A preview is left with its Back button, Escape, or a click on Tables in the sidebar.
+Every page inside another has the same button (`ui::back`), and a click on the open place in
+the sidebar returns from it too; a form is left only with its own buttons.
 
 "Open files…" makes a folder like an export's from NDJSON files, Bundles and JSON
 resources on this Mac, or folders of them, with `fhir-pipes split`. The files are

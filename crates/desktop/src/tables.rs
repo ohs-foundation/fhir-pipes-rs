@@ -35,6 +35,26 @@ impl Format {
             Format::Parquet => "Parquet",
         }
     }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Csv => "csv",
+            Format::Parquet => "parquet",
+        }
+    }
+
+    /// `path` as the name of a file of this kind: what was typed can lack
+    /// the ending.
+    pub fn named(self, path: &Path) -> PathBuf {
+        let ending = path.extension().and_then(|e| e.to_str());
+        if ending.is_some_and(|e| e.eq_ignore_ascii_case(self.extension())) {
+            return path.to_path_buf();
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(".");
+        name.push(self.extension());
+        name.into()
+    }
 }
 
 /// The resource types `dir` has an NDJSON file of.
@@ -129,11 +149,21 @@ impl Work {
     pub fn finish(self) -> std::io::Result<()> {
         for entry in std::fs::read_dir(self.partial.path())? {
             let entry = entry?;
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600))?;
-            std::fs::rename(entry.path(), self.out.join(entry.file_name()))?;
+            put(&entry.path(), &self.out.join(entry.file_name()))?;
         }
         Ok(())
     }
+
+    /// Moves the table of `view` to `file`, which is in the output folder.
+    pub fn finish_as(self, view: &str, file: &Path) -> std::io::Result<()> {
+        let made = format!("{view}.{}", self.format.extension());
+        put(&self.partial.path().join(made), file)
+    }
+}
+
+fn put(made: &Path, file: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(made, file)
 }
 
 /// The table and its number of rows in a line `Patients → out/Patients.csv (2 rows)`.
@@ -267,6 +297,19 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+
+        let file = out.join("My patients.csv");
+        run(Format::Csv).0.finish_as("Patients", &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "id\n");
+        assert_eq!(names(&out).len(), 2);
+    }
+
+    #[test]
+    fn a_file_name_gets_the_ending_of_its_format() {
+        let named = |format: Format, name: &str| format.named(Path::new(name));
+        assert_eq!(named(Format::Csv, "/a/b.CSV"), Path::new("/a/b.CSV"));
+        assert_eq!(named(Format::Parquet, "/a/b"), Path::new("/a/b.parquet"));
+        assert_eq!(named(Format::Csv, "/a/v1.2"), Path::new("/a/v1.2.csv"));
     }
 
     #[test]

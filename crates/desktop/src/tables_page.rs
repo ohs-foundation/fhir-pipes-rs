@@ -1,4 +1,4 @@
-// ABOUTME: The page that makes CSV or Parquet tables from an export's folder, and previews one.
+// ABOUTME: The page that makes CSV or Parquet tables from an export's folder, and previews or saves one.
 // ABOUTME: Its tables come from the ViewDefinitions in views.rs; tables.rs runs them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,13 +8,17 @@ use std::time::Instant;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, Entity, SharedString, Subscription, Task, Window, div, px};
+use gpui_kit::{
+    Context, Div, Entity, FocusHandle, KeyDownEvent, SharedString, Subscription, Task, Window, div,
+    px,
+};
 
 use crate::checks::{self, Checks, count_badge};
 use crate::files_form::{self, FilesForm};
@@ -25,20 +29,32 @@ use crate::progress::Progress;
 use crate::settings::typed_folder;
 use crate::tables::{Format, PreviewWork, Work, table_made, types_in};
 use crate::ui::{
-    self, Col, Message, Tone, badge, body, card, choose_path, follow, header, header_under,
-    labelled, list_head, list_row, muted, output_lines, page, section,
+    self, Col, Message, Tone, back, badge, body, card, choose_path, follow, header, header_under,
+    labelled, list_head, list_row, muted, output_lines, page, section, short,
 };
 use crate::views::{Library, View};
 
 struct Preview {
-    title: String,
+    view: View,
     started: Instant,
-    /// The view's JSON.
-    view: String,
+    /// Has the keyboard, so that Escape closes it.
+    focus: FocusHandle,
     table: Entity<TableState<Grid>>,
     /// While it is being made.
     running: Option<(Run, PreviewWork)>,
     message: Message,
+}
+
+/// One whole table being written to a file that was chosen for it.
+struct Saving {
+    run: Run,
+    work: Work,
+    /// The name of its view.
+    view: String,
+    file: PathBuf,
+    started: Instant,
+    progress: Progress,
+    rows: Option<u64>,
 }
 
 pub struct TablesPage {
@@ -68,17 +84,24 @@ pub struct TablesPage {
     made: BTreeMap<String, u64>,
     message: Message,
     lines: Vec<SharedString>,
+    /// The folder the last run made its tables in.
+    made_in: PathBuf,
     preview: Option<Preview>,
+    /// Asks where to save a table.
+    choosing: Option<Task<()>>,
+    saving: Option<Saving>,
+    /// What became of the last table that was saved, and its file.
+    saved: (Message, Option<PathBuf>),
     /// Shown in place of the tables while files are opened.
     files: Option<Entity<FilesForm>>,
     _input_changed: Subscription,
 }
 
 const COLS: [Col; 4] = [
-    Col::new("Table", 0.4),
-    Col::new("Made from", 0.32),
-    Col::number("Rows", 0.14),
-    Col::new("", 0.14),
+    Col::new("Table", 0.36),
+    Col::new("Made from", 0.28),
+    Col::number("Rows", 0.12),
+    Col::new("", 0.24),
 ];
 
 impl TablesPage {
@@ -115,13 +138,28 @@ impl TablesPage {
             made: BTreeMap::new(),
             message: Message::None,
             lines: Vec::new(),
+            made_in: PathBuf::new(),
             preview: None,
+            choosing: None,
+            saving: None,
+            saved: (Message::None, None),
             files: None,
         }
     }
 
     pub fn busy(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || self.saving.is_some()
+    }
+
+    /// Returns to the list of tables from what was opened in its place.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if let Some(files) = &self.files {
+            files.update(cx, |files, cx| files.leave(cx));
+        }
+        if self.preview.take().is_some() {
+            self.lines.clear();
+        }
+        cx.notify();
     }
 
     /// Opens the form that makes an export's folder of files on this Mac.
@@ -148,9 +186,7 @@ impl TablesPage {
         if self.running.is_some() {
             return;
         }
-        if self.preview.as_ref().is_some_and(|p| p.running.is_none()) {
-            self.preview = None;
-        }
+        self.preview = None;
         let dir = dir.display().to_string();
         self.input
             .update(cx, |input, cx| input.set_value(dir, window, cx));
@@ -205,6 +241,7 @@ impl TablesPage {
             self.made.clear();
             self.lines.clear();
             self.message = Message::None;
+            self.saved = (Message::None, None);
             self.types = Ok(BTreeSet::new());
         }
         self.looking = (!dir.is_empty()).then(|| {
@@ -294,6 +331,7 @@ impl TablesPage {
             match started {
                 Ok((run, work, events)) => {
                     self.running = Some((run, work));
+                    self.made_in = typed_folder(&out);
                     self.started = Instant::now();
                     follow(events, cx, |this, event, _| this.on_event(event));
                     Message::Info("Making the tables…".into())
@@ -321,10 +359,12 @@ impl TablesPage {
                     Outcome::Succeeded => match work.finish() {
                         Ok(()) => {
                             let took = precise_duration(self.started.elapsed());
-                            Message::Good(match self.made.len() {
-                                1 => format!("Made 1 table in {took}").into(),
-                                n => format!("Made {n} tables in {took}").into(),
-                            })
+                            let tables = match self.made.len() {
+                                1 => "1 table".to_string(),
+                                n => format!("{n} tables"),
+                            };
+                            let folder = short(&self.made_in);
+                            Message::Good(format!("Made {tables} in {took}, in {folder}").into())
                         }
                         Err(e) => {
                             Message::Problem(format!("Could not save the tables: {e}").into())
@@ -353,16 +393,27 @@ impl TablesPage {
             });
         let (running, message) = match started {
             Ok((run, work, events)) => {
-                follow(events, cx, |this, event, cx| {
-                    this.on_preview_event(event, cx)
+                // One that was closed is stopped, and its last events are not
+                // for the next.
+                let id = table.entity_id();
+                follow(events, cx, move |this, event, cx| {
+                    if this
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.table.entity_id() == id)
+                    {
+                        this.on_preview_event(event, cx)
+                    }
                 });
                 (Some((run, work)), Message::Info("Making a preview…".into()))
             }
             Err(why) => (None, Message::Problem(why.into())),
         };
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         self.preview = Some(Preview {
-            title: view.title.clone(),
-            view: view.json.clone(),
+            view: view.clone(),
+            focus,
             started: Instant::now(),
             table,
             running,
@@ -372,8 +423,6 @@ impl TablesPage {
     }
 
     fn on_preview_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        // It was closed; another may have been opened since, but Close waits
-        // for the first to end.
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -404,7 +453,7 @@ impl TablesPage {
                             "{first}{shown} rows, from the first {resources} resources in the file, in {took}"
                         );
                         preview.table.update(cx, |table, cx| {
-                            *table.delegate_mut() = Grid::new(rows, &preview.view);
+                            *table.delegate_mut() = Grid::new(rows, &preview.view.json);
                             table.refresh(cx);
                         });
                         Message::Info(text.into())
@@ -415,21 +464,200 @@ impl TablesPage {
         }
     }
 
-    fn preview_page(&self, preview: &Preview, cx: &Context<Self>) -> Div {
-        let back = Button::new("close-preview")
-            .ghost()
-            .label("Tables")
-            .accessibility_label("Back to tables")
-            .disabled(preview.running.is_some())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.preview = None;
-                this.lines.clear();
-                cx.notify();
+    /// Asks for a file for the whole table of `view`, then writes it.
+    fn save_as(
+        &mut self,
+        view: &View,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (view, input) = (view.clone(), self.input_dir());
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let folder = home.unwrap_or_else(|| self.settings.clone());
+        let folder = Some(folder.join("Downloads"))
+            .filter(|downloads| downloads.is_dir())
+            .unwrap_or(folder);
+        self.choosing = Some(cx.spawn_in(window, async move |this, cx| {
+            if !checks::agreed(std::slice::from_ref(&view), "Save the table", cx).await {
+                return;
+            }
+            let name = format!("{}.{}", view.name, format.extension());
+            let Ok(chosen) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else {
+                return;
+            };
+            if let Ok(Ok(Some(path))) = chosen.await {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.busy() {
+                        this.save_to(&input, &view, format, &path, cx);
+                    }
+                });
+            }
+        }));
+    }
+
+    fn save_to(
+        &mut self,
+        input: &Path,
+        view: &View,
+        format: Format,
+        chosen: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let file = format.named(chosen);
+        self.lines.clear();
+        let started = if file != chosen && file.exists() {
+            Err(format!("There is already a file {}.", short(&file)))
+        } else {
+            Work::new(input, file.parent().unwrap_or(&file), &[view], format)
+                .map_err(|e| format!("Could not prepare the table: {e}"))
+                .and_then(|work| {
+                    let (run, events) = process::start(&work.call())?;
+                    Ok((run, work, events))
+                })
+        };
+        let message = match started {
+            Ok((run, work, events)) => {
+                let text = format!("Saving {}…", short(&file));
+                self.saving = Some(Saving {
+                    run,
+                    work,
+                    view: view.name.clone(),
+                    file,
+                    started: Instant::now(),
+                    progress: Progress::default(),
+                    rows: None,
+                });
+                follow(events, cx, |this, event, _| this.on_saving_event(event));
+                Message::Info(text.into())
+            }
+            Err(why) => Message::Problem(why.into()),
+        };
+        self.saved = (message, None);
+        cx.notify();
+    }
+
+    fn on_saving_event(&mut self, event: Event) {
+        let Some(saving) = &mut self.saving else {
+            return;
+        };
+        match event {
+            Event::Err(line) if saving.progress.take(&line) => {}
+            Event::Out(line) | Event::Err(line) => match table_made(&line) {
+                Some((_, rows)) => saving.rows = Some(rows),
+                None => self.lines.push(line.into()),
+            },
+            Event::Ended(outcome) => {
+                let Some(saving) = self.saving.take() else {
+                    return;
+                };
+                let file = saving.file;
+                self.saved = match outcome {
+                    Outcome::Succeeded => match saving.work.finish_as(&saving.view, &file) {
+                        Ok(()) => {
+                            let took = precise_duration(saving.started.elapsed());
+                            let rows = match saving.rows {
+                                Some(1) => "1 row".to_string(),
+                                Some(n) => format!("{} rows", thousands(n)),
+                                None => "the table".into(),
+                            };
+                            let text = format!("Saved {rows} to {} in {took}", short(&file));
+                            (Message::Good(text.into()), Some(file))
+                        }
+                        Err(e) => {
+                            let why = format!("Could not save the table: {e}");
+                            (Message::Problem(why.into()), None)
+                        }
+                    },
+                    Outcome::Stopped => {
+                        (Message::Stopped("Stopped; nothing was saved".into()), None)
+                    }
+                    Outcome::Failed(why) => {
+                        let why = format!("Failed ({why}); nothing was saved");
+                        (Message::Problem(why.into()), None)
+                    }
+                };
+            }
+        }
+    }
+
+    /// Saves the whole table of `view` as one of the formats.
+    fn save_button(&self, view: &View, size: Size, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (this, view) = (cx.entity(), view.clone());
+        Button::new(SharedString::from(format!("save-{}", view.name)))
+            .with_size(size)
+            .label("Save as…")
+            .accessibility_label(format!("Save {} as…", view.title))
+            .tooltip("Saves the whole table, not only the rows of a preview")
+            .dropdown_caret(true)
+            .disabled(self.busy())
+            .dropdown_menu(move |menu, _, _| {
+                Format::ALL.into_iter().fold(menu, |menu, format| {
+                    let (this, view) = (this.clone(), view.clone());
+                    menu.item(
+                        PopupMenuItem::new(format.title()).on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.save_as(&view, format, window, cx))
+                        }),
+                    )
+                })
+            })
+    }
+
+    /// How saving a table goes, or where it was saved.
+    fn saved_line(&self, cx: &Context<Self>) -> Option<Div> {
+        let (message, file) = &self.saved;
+        let line = message.line(cx)?;
+        let bars = self
+            .saving
+            .as_ref()
+            .and_then(|saving| saving.progress.bars("saving-progress", cx));
+        let row = div()
+            .h_flex()
+            .gap_2()
+            .child(line)
+            .children(self.saving.is_some().then(|| {
+                Button::new("stop-saving")
+                    .small()
+                    .label("Stop")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(saving) = &mut this.saving {
+                            saving.run.stop();
+                            saving.progress.stop();
+                            this.saved.0 = Message::Info(ui::STOPPING.into());
+                            cx.notify();
+                        }
+                    }))
+            }))
+            .children(file.clone().map(|file| {
+                Button::new("show-saved")
+                    .small()
+                    .label("Show in Finder")
+                    .on_click(move |_, _, cx| cx.reveal_path(&file))
             }));
+        Some(div().v_flex().flex_none().gap_2().child(row).children(bars))
+    }
+
+    fn preview_page(&self, preview: &Preview, cx: &Context<Self>) -> Div {
+        let back =
+            back("close-preview", "Tables").on_click(cx.listener(|this, _, _, cx| this.back(cx)));
+        let title = preview.view.title.clone();
         page()
-            .child(header_under(back, preview.title.clone(), "", cx))
+            .track_focus(&preview.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.back(cx);
+                }
+            }))
+            .child(
+                header_under(back, title.clone(), "Preview", cx).child(self.save_button(
+                    &preview.view,
+                    Size::Medium,
+                    cx,
+                )),
+            )
             .child(
                 body()
+                    .children(self.saved_line(cx))
                     .children(preview.message.line(cx))
                     .when(!self.lines.is_empty(), |this| {
                         this.child(output_lines("preview-line", &self.lines, cx).flex_none())
@@ -439,7 +667,7 @@ impl TablesPage {
                             .flex_1()
                             .min_h(px(0.))
                             .when(matches!(preview.message, Message::Info(_)), |this| {
-                                this.child(grid_table(&preview.table, preview.title.clone()))
+                                this.child(grid_table(&preview.table, title))
                             }),
                     ),
             )
@@ -447,7 +675,7 @@ impl TablesPage {
 
     fn view_row(&self, view: &View, cx: &Context<Self>) -> impl IntoElement + use<> {
         let name = view.name.clone();
-        let busy = self.running.is_some();
+        let busy = self.busy();
         let made = self.made.get(&name).map(|rows| thousands(*rows));
         let checks = self.checks.as_ref().map(|checks| checks.read(cx));
         let problems = checks.and_then(|checks| checks.found(&view.json));
@@ -494,7 +722,9 @@ impl TablesPage {
                 div()
                     .h_flex()
                     .justify_end()
+                    .gap_2()
                     .child(preview)
+                    .child(self.save_button(view, Size::Small, cx))
                     .into_any_element(),
             ],
             cx,
@@ -577,18 +807,12 @@ impl TablesPage {
             Button::new("create-tables")
                 .primary()
                 .label("Create tables")
+                .disabled(self.saving.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))
         };
         let made = matches!(self.message, Message::Good(_));
-        let out = typed_folder(&self.out.read(cx).value());
+        let made_in = self.made_in.clone();
         let header = header("Tables", "CSV or Parquet files made from an export", cx)
-            .when(made, |this| {
-                this.child(
-                    Button::new("show-tables")
-                        .label("Show in Finder")
-                        .on_click(move |_, _, cx| cx.open_with_system(&out)),
-                )
-            })
             .child(
                 Button::new("open-files-form")
                     .label("Open files…")
@@ -625,6 +849,14 @@ impl TablesPage {
             .gap_2()
             .child(section("Tables to make"))
             .children(self.message.line(cx))
+            .when(made, |this| {
+                this.child(
+                    Button::new("show-tables")
+                        .small()
+                        .label("Show in Finder")
+                        .on_click(move |_, _, cx| cx.open_with_system(&made_in)),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new("look-again")
@@ -637,6 +869,7 @@ impl TablesPage {
             body()
                 .child(folders)
                 .child(title)
+                .children(self.saved_line(cx))
                 .children(
                     busy.then(|| self.progress.bars("tables-progress", cx))
                         .flatten(),
@@ -677,7 +910,11 @@ impl Render for TablesPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use crate::process::tests::{collect, script};
+    use crate::shell::Shell;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{AnyWindowHandle, MouseButton, TestAppContext};
 
     #[gpui_kit::test]
     fn the_folder_decides_which_tables_can_be_made(cx: &mut TestAppContext) {
@@ -776,5 +1013,116 @@ mod tests {
                 assert_eq!(page.chosen().len(), 1);
             })
             .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_preview_is_left_by_its_button_escape_and_the_sidebar(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Patient.ndjson"), "{}\n").unwrap();
+        cx.update(gpui_kit::init);
+        let mut made = None;
+        let window = cx.add_window(|window, cx| {
+            let shell = cx.new(|cx| Shell::new(dir.path(), window, cx));
+            made = Some(shell.clone());
+            Root::new(shell, window, cx)
+        });
+        let window = AnyWindowHandle::from(window);
+        let click = |label: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let button = window.find_by_label(label).bounds().center();
+                window.pointer_down(button, MouseButton::Left, cx);
+                window.pointer_up(button, MouseButton::Left, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click("Tables", cx);
+        let page = made.unwrap().read_with(cx, |shell, _| shell.tables());
+        for way in ["button", "escape", "sidebar"] {
+            cx.update_window(window, |_, window, cx| {
+                page.update(cx, |page, cx| {
+                    page.use_export(dir.path(), window, cx);
+                    let view = page.library.views[0].clone();
+                    page.open_preview(&view, window, cx);
+                });
+                window.render_frame(cx);
+            })
+            .unwrap();
+            match way {
+                "button" => click("Back to Tables", cx),
+                "escape" => cx.simulate_keystrokes(window, "escape"),
+                _ => click("Tables", cx),
+            }
+            assert!(
+                page.read_with(cx, |page, _| page.preview.is_none()),
+                "{way}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_table_is_not_saved_over_a_file_that_was_not_named(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mine.csv"), "kept").unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| TablesPage::new(Path::new("/nonexistent"), window, cx));
+        window
+            .update(cx, |page, _, cx| {
+                let view = page.library.views[0].clone();
+                page.save_to(dir.path(), &view, Format::Csv, &dir.path().join("mine"), cx);
+                assert!(page.saved.0.problem().contains("already a file"));
+                assert!(page.saving.is_none());
+            })
+            .unwrap();
+        let file = std::fs::read_to_string(dir.path().join("mine.csv")).unwrap();
+        assert_eq!(file, "kept");
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_table_is_where_it_was_asked_for(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Patient.ndjson"), "{}\n").unwrap();
+        let line = "Patients → out/Patients.csv (700 rows)";
+        let program = script(
+            dir.path(),
+            &format!(r#"echo id > "$7/Patients.csv"; echo "{line}""#),
+        );
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| TablesPage::new(Path::new("/nonexistent"), window, cx));
+        for (ending, saved) in [
+            (Outcome::Failed("it broke".into()), false),
+            (Outcome::Succeeded, true),
+        ] {
+            let file = dir.path().join("mine.csv");
+            window
+                .update(cx, |page, _, _| {
+                    let view = page.library.views[0].clone();
+                    let work = Work::new(dir.path(), dir.path(), &[&view], Format::Csv).unwrap();
+                    let (run, events) = work.call().start(&program).unwrap();
+                    let (lines, _) = collect(&events);
+                    page.saving = Some(Saving {
+                        run,
+                        work,
+                        view: view.name,
+                        file: file.clone(),
+                        started: Instant::now(),
+                        progress: Progress::default(),
+                        rows: None,
+                    });
+                    for line in lines {
+                        page.on_saving_event(Event::Out(line));
+                    }
+                    page.on_saving_event(Event::Ended(ending));
+                    assert!(!page.busy());
+                    let good = matches!(&page.saved.0, Message::Good(t) if t.contains("700 rows"));
+                    assert_eq!(good, saved);
+                    assert_eq!(page.saved.1.is_some(), saved);
+                })
+                .unwrap();
+            assert_eq!(file.is_file(), saved);
+        }
     }
 }
