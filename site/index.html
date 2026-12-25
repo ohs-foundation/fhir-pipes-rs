@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FHIR Pipes</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="FHIR Pipes is one command-line program that builds SQL-on-FHIR Parquet tables from a FHIR server, turns Locations into GeoParquet, and loads data back. An experimental OHS Labs project.">
+<meta property="og:title" content="FHIR Pipes">
+<meta property="og:description" content="One program that moves data into and out of FHIR servers. An experimental OHS Labs project.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#4b3a8c">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Colours, type and shapes follow ohs.foundation. Light and dark follow the visitor's system. */
+:root{color-scheme:light dark;
+  --bg:light-dark(oklch(.985 .004 165),oklch(.245 .018 210));
+  --bg-2:light-dark(oklch(.965 .006 175),oklch(.275 .018 210));
+  --surface:light-dark(#fff,oklch(.295 .018 210));
+  --ink:light-dark(oklch(.245 .018 210),oklch(.965 .005 200));
+  --body:light-dark(oklch(.34 .018 210),oklch(.89 .01 200));
+  --soft:light-dark(oklch(.46 .018 210),oklch(.83 .012 200));
+  --line:light-dark(oklch(.905 .008 200),oklch(.385 .016 210));
+  --band:light-dark(oklch(.245 .018 210),oklch(.195 .014 210));
+  --accent:light-dark(oklch(.42 .11 292),oklch(.76 .11 288));
+  --btn:light-dark(oklch(.42 .11 292),oklch(.55 .13 290));
+  --core:light-dark(oklch(.5 .105 222),oklch(.76 .09 222));
+  --core-wash:light-dark(oklch(.955 .022 222),oklch(.32 .04 222));
+  --kit:light-dark(oklch(.49 .094 200),oklch(.77 .09 200));
+  --kit-wash:light-dark(oklch(.955 .018 195),oklch(.32 .035 195));
+  --ai:light-dark(oklch(.5 .125 292),oklch(.78 .1 292));
+  --ai-wash:light-dark(oklch(.957 .022 292),oklch(.32 .045 292));
+  --shadow:0 4px 14px oklch(.4 .02 210/.07),0 12px 34px oklch(.4 .02 210/.08);
+  --logo-1:light-dark(#7262b7,#8f82e2);
+  --sans:'Hanken Grotesk',system-ui,sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:var(--bg);color:var(--body);font:17px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip}
+h1,h2,h3{margin:0;color:var(--ink);line-height:1.08;letter-spacing:-.025em;font-weight:700;text-wrap:balance}
+h2{font-size:clamp(1.9rem,3.6vw,3rem);letter-spacing:-.03em}
+h3{font-size:1.4rem}
+p{margin:0}
+a{color:var(--accent);text-underline-offset:3px}
+code,pre{font-family:var(--mono)}
+code{font-size:.86em;overflow-wrap:anywhere}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:6px}
+.wrap{max-width:1200px;margin:0 auto;padding-inline:clamp(20px,5vw,64px)}
+.pad{padding-block:clamp(56px,8vw,112px)}
+.alt{background:var(--bg-2)}
+.lead{font-size:clamp(1.1rem,1.6vw,1.35rem);line-height:1.5;color:var(--soft);text-wrap:pretty}
+.head{max-width:760px;display:grid;gap:18px;margin-bottom:clamp(32px,4vw,52px)}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:12px;z-index:200;background:var(--surface);padding:10px 16px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 1.4em;border-radius:999px;border:1px solid var(--line);color:var(--ink);font-weight:600;text-decoration:none;white-space:nowrap;transition:transform .25s,box-shadow .25s}
+.btn:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.btn.main{background:var(--btn);border-color:transparent;color:#fff}
+
+header{position:sticky;top:0;z-index:100;background:color-mix(in oklch,var(--bg) 88%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:28px;height:72px;max-width:1360px}
+.brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-weight:700;font-size:1.2rem;letter-spacing:-.02em;text-decoration:none;white-space:nowrap}
+.brand svg{width:30px;height:30px}
+nav{display:flex;gap:4px;margin-left:auto}
+nav a{color:var(--soft);font-weight:500;font-size:1rem;text-decoration:none;padding:10px 12px;border-radius:10px;white-space:nowrap}
+nav a:hover{color:var(--ink);background:var(--bg-2)}
+header .btn{min-height:44px}
+@media(max-width:860px){nav{display:none}header .btn{margin-left:auto}header .wrap{height:64px}}
+
+.hero{padding-block:clamp(36px,5vw,72px) clamp(44px,6vw,80px)}
+.hero .wrap{display:grid;grid-template-columns:1.02fr .98fr;gap:clamp(28px,5vw,72px);align-items:center;max-width:1360px}
+.hero h1{font-size:clamp(2.7rem,5.4vw,4.5rem);font-weight:800;letter-spacing:-.038em;line-height:1}
+.hero h1 em{font-style:normal;color:var(--accent)}
+.hero .lead{margin:22px 0 28px;max-width:34em}
+.row{display:flex;flex-wrap:wrap;gap:12px}
+.pill{display:inline-flex;align-items:center;gap:9px;margin-bottom:22px;padding:6px 14px 6px 7px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--soft);font-size:.92rem;text-decoration:none}
+.pill b{background:var(--ai-wash);color:var(--ai);font-weight:600;padding:2px 10px;border-radius:999px}
+.fig{background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:clamp(12px,2vw,24px);box-shadow:var(--shadow)}
+.fig svg{display:block;width:100%;height:auto}
+.fig text{font-family:var(--sans);font-weight:600;font-size:17px;fill:var(--ink);text-anchor:middle}
+.fig .cap{font-size:15px;font-weight:500;fill:var(--soft)}
+.pipe{fill:none;stroke-width:20;stroke-linecap:butt}
+.flow{fill:none;stroke:#fff;stroke-width:7;stroke-linecap:round;stroke-dasharray:.1 22;opacity:.85;animation:flow 1.6s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-22.1}}
+@media(max-width:920px){.hero .wrap{grid-template-columns:minmax(0,1fr)}.fig{max-width:560px;width:100%}}
+
+.note{background:var(--ai-wash)}
+.note .wrap{padding-block:18px;color:var(--ink);font-size:1rem}
+
+.pillars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:clamp(22px,2.4vw,30px)}
+.pillars .card{display:flex;flex-direction:column;gap:14px}
+.tag{align-self:flex-start;font-size:.9rem;font-weight:600;padding:4px 12px;border-radius:8px;background:var(--w);color:var(--c)}
+.core{--c:var(--core);--w:var(--core-wash)}.kit{--c:var(--kit);--w:var(--kit-wash)}.ai{--c:var(--ai);--w:var(--ai-wash)}
+.pillars ul{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:12px}
+.pillars li{padding-left:28px;position:relative;font-size:1rem;line-height:1.5}
+.pillars li::before{content:"";position:absolute;left:2px;top:.42em;width:12px;height:12px;border-radius:29%;background:var(--c)}
+.more{margin-top:auto;display:flex;flex-wrap:wrap;gap:4px 18px;font-weight:600;font-size:1rem}
+.more a{padding-block:6px}
+@media(max-width:1000px){.pillars{grid-template-columns:minmax(0,1fr)}}
+
+.way{border:1px solid var(--line);border-radius:22px;background:var(--surface);padding:clamp(20px,2.6vw,34px);margin-top:22px}
+.way>header{all:unset;display:grid;gap:8px;max-width:760px;margin-bottom:22px}
+.way .cmd{justify-self:start;font-family:var(--mono);font-size:.92rem;padding:4px 12px;border-radius:8px;background:var(--w);color:var(--c)}
+.flow-row{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:auto auto;column-gap:34px}
+.flow-row li{display:grid;grid-row:span 2;grid-template-rows:subgrid;row-gap:30px;position:relative}
+.box,.cfg{position:relative;border-radius:14px;padding:13px 14px;font-size:.95rem;line-height:1.42}
+.box{grid-row:2;border:2px solid var(--c);background:var(--surface)}
+.box b,.cfg b{display:block;color:var(--ink);font-weight:600;font-size:1.02rem;line-height:1.25;margin-bottom:4px}
+.box.do-it{background:var(--w)}
+.cfg{grid-row:1;align-self:end;border:1.5px dashed var(--soft);background:var(--bg)}
+.cfg b{font-family:var(--mono);font-weight:500;font-size:.82rem;overflow-wrap:anywhere}
+.cfg::after{content:"";position:absolute;left:50%;top:calc(100% + 2px);height:24px;border-left:2px dashed var(--soft)}
+.flow-row li:not(:last-child,.end) .box::after{content:"";position:absolute;z-index:1;left:calc(100% + 7px);top:50%;width:20px;height:14px;transform:translateY(-50%);background:var(--c);clip-path:polygon(0 36%,55% 36%,55% 0,100% 50%,55% 100%,55% 64%,0 64%)}
+.way .foot{margin-top:18px;font-size:1rem}
+.key{display:flex;flex-wrap:wrap;gap:10px 24px;font-size:1rem}
+.key span{display:inline-flex;align-items:center;gap:9px}
+.key i{width:26px;height:18px;border-radius:6px;border:2px solid var(--core)}
+.key .k1{border:1.5px dashed var(--soft)}.key .k2{background:var(--core-wash)}
+.files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:clamp(32px,4vw,52px)}
+.files>div{display:grid;gap:12px;align-content:start}
+@media(max-width:1000px){
+  .files{grid-template-columns:minmax(0,1fr)}
+  .flow-row{grid-template-columns:minmax(0,1fr);grid-template-rows:none;row-gap:34px}
+  .flow-row li{grid-row:auto;grid-template-rows:none;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:24px;row-gap:0;align-items:center}
+  .box{grid-row:1;grid-column:1}.cfg{grid-row:1;grid-column:2;align-self:center}
+  .cfg::after{left:auto;right:calc(100% + 2px);top:50%;height:0;width:20px;border-left:0;border-top:2px dashed var(--soft)}
+  .flow-row li:not(:last-child,.end) .box::after{left:50%;top:calc(100% + 9px);transform:translateX(-50%) rotate(90deg)}}
+@media(max-width:560px){.flow-row li{column-gap:20px}.box,.cfg{padding:11px 11px;font-size:.92rem}.cfg::after{width:16px}.way{margin-inline:-8px;padding-inline:14px}}
+
+.band{background:var(--band);color:oklch(.86 .01 200)}
+.band .wrap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px;padding-block:clamp(44px,5vw,68px)}
+.band b{display:block;color:#fff;font-size:1.28rem;line-height:1.2;letter-spacing:-.02em;margin-bottom:8px}
+.band p{font-size:1rem;line-height:1.5}
+.band code{color:#fff}
+@media(max-width:900px){.band .wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.band .wrap{grid-template-columns:minmax(0,1fr);gap:24px}}
+
+.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+.steps>li{counter-increment:s;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,56px);padding-block:clamp(28px,4vw,48px);border-top:1px solid var(--line)}
+.steps>li:last-child{padding-bottom:0}
+.say{display:grid;gap:12px;align-content:start}
+.say h3::before{content:counter(s);display:inline-grid;place-items:center;width:36px;height:36px;margin-right:12px;border-radius:29%;background:var(--btn);color:#fff;font-size:1.05rem;letter-spacing:0;vertical-align:.12em}
+.do{display:grid;gap:14px;align-content:start}
+@media(max-width:860px){.steps>li{grid-template-columns:minmax(0,1fr)}}
+
+.code{border-radius:14px;overflow:hidden;background:oklch(.225 .018 210);color:oklch(.93 .008 200);border:1px solid light-dark(transparent,oklch(.385 .016 210))}
+.code>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 6px 4px 18px;background:oklch(.28 .018 210);font-size:.92rem;font-weight:500}
+.code button{font:600 .92rem var(--sans);color:#fff;background:none;border:0;border-radius:10px;min-height:44px;padding:0 14px;cursor:pointer}
+.code button:hover{background:oklch(.36 .02 210)}
+.code button:focus-visible{outline-color:#fff;outline-offset:-3px}
+.code pre{margin:0;padding:16px 18px;overflow-x:auto;font-size:.86rem;line-height:1.65}
+.out{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.out p{padding:10px 18px 0;font-size:.95rem;color:var(--soft)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:10px 18px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+th{color:var(--ink);font-weight:600}
+.out td{font-family:var(--mono);font-size:.9rem}
+
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs button{font:600 1rem var(--sans);min-height:44px;padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--soft);cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+
+.tasks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.tasks .card{display:grid;gap:14px;grid-template-rows:auto auto 1fr auto}
+.tasks .code{align-self:stretch;display:flex;flex-direction:column}
+.tasks .code pre{flex:1}
+@media(max-width:900px){.tasks{grid-template-columns:minmax(0,1fr)}}
+
+.duo{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(32px,5vw,72px)}
+.duo h3{margin-bottom:14px}
+.duo td,.duo th{padding-inline:0 18px;font-size:1rem}
+@media(max-width:900px){.duo{grid-template-columns:minmax(0,1fr)}}
+.docs{list-style:none;margin:0;padding:0;columns:3;column-gap:40px}
+.docs li{break-inside:avoid;padding:11px 0;border-bottom:1px solid var(--line);line-height:1.4}
+.docs a{font-weight:600;display:inline-block}
+.docs span{display:block;font-size:.97rem;color:var(--soft)}
+@media(max-width:900px){.docs{columns:2}}@media(max-width:560px){.docs{columns:1}}
+
+.join{background:light-dark(oklch(.42 .11 292),oklch(.33 .09 292));color:oklch(.93 .02 292)}
+.join .wrap{display:grid;gap:18px;justify-items:start}
+.join h2{color:#fff}.join .lead{color:inherit;max-width:40em}
+.join .btn{border-color:oklch(.7 .08 292);color:#fff}.join .btn.main{background:#fff;color:oklch(.35 .11 292)}
+.join :focus-visible,footer :focus-visible{outline-color:#fff}
+
+footer{background:var(--band);color:oklch(.86 .01 200);font-size:1rem}
+footer .wrap{padding-block:48px 36px;display:grid;gap:28px}
+footer .top{display:flex;flex-wrap:wrap;gap:20px 40px;justify-content:space-between;align-items:center}
+footer .brand{color:#fff}
+footer a{color:inherit}
+footer .links{display:flex;flex-wrap:wrap;gap:4px 24px}
+footer .links a{padding-block:8px;text-decoration:none}footer .links a:hover{text-decoration:underline}
+footer small{font-size:.92rem;line-height:1.6;color:oklch(.78 .01 200)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 32 32"><rect style="fill:var(--logo-1)" x="1" y="1" width="13.75" height="13.75" rx="3.99"/><rect fill="#0c87a7" x="17.25" y="1" width="13.75" height="13.75" rx="3.99"/><rect fill="#7666b2" x="1" y="17.25" width="13.75" height="13.75" rx="3.99"/><rect fill="#4f3f83" x="17.25" y="17.25" width="13.75" height="13.75" rx="3.99"/></symbol></svg>
+<a class="skip" href="#main">Skip to content</a>
+
+<header><div class="wrap">
+  <a class="brand" href="#main"><svg aria-hidden="true"><use href="#mark"/></svg>FHIR Pipes</a>
+  <nav aria-label="Primary"><a href="#features">Features</a><a href="#ways">How it works</a><a href="#start">Get started</a><a href="#tasks">Common tasks</a><a href="#docs">Docs</a><a href="https://labs.ohs.foundation/#/fhir-pipes-rs">OHS Labs</a></nav>
+  <a class="btn" href="https://github.com/ohs-foundation/fhir-pipes-rs">GitHub</a>
+</div></header>
+
+<main id="main">
+<section class="hero"><div class="wrap">
+  <div>
+    <a class="pill" href="https://github.com/ohs-foundation/fhir-pipes-rs/releases"><b>Experimental</b> Current release: v0.8.0</a>
+    <h1>Move data into and out of <em>FHIR servers.</em></h1>
+    <p class="lead">FHIR Pipes is one program you run from the command line. It turns a FHIR server into tables you can query with SQL and maps you can open in QGIS, and it loads data back in.</p>
+    <div class="row"><a class="btn main" href="#start">Get started</a><a class="btn" href="https://github.com/ohs-foundation/fhir-pipes-rs/releases/latest">Download</a></div>
+  </div>
+  <div class="fig"><svg viewBox="0 0 500 440" role="img" aria-label="Data flows from a FHIR server, FHIR files, DHIS2 and CSV files, through fhir-pipes, to Parquet, GeoParquet, PostgreSQL and a FHIR server.">
+    <g id="pipes"></g>
+    <rect x="190" y="120" width="120" height="200" rx="22" fill="light-dark(oklch(.42 .11 292),oklch(.42 .11 292))"/>
+    <g transform="translate(226 152)"><rect width="21" height="21" rx="6" fill="#a99df0"/><rect x="26" width="21" height="21" rx="6" fill="#5cc0da"/><rect y="26" width="21" height="21" rx="6" fill="#8f82e2"/><rect x="26" y="26" width="21" height="21" rx="6" fill="#fff"/></g>
+    <text x="250" y="240" style="fill:#fff;font-size:19px;font-weight:700">fhir-pipes</text>
+    <text x="250" y="264" class="cap" style="fill:#fff">Rust binary</text>
+    <g id="nodes"></g>
+  </svg></div>
+</div></section>
+
+<aside class="note" aria-label="Project status"><div class="wrap"><strong>This is an OHS Labs experiment and is not currently supported.</strong> For the supported version, use <a href="https://github.com/ohs-foundation/fhir-data-pipes">FHIR Data Pipes</a>.</div></aside>
+
+<section class="pad" id="features"><div class="wrap">
+  <div class="head"><h2>What it does</h2><p class="lead">Three jobs that usually need separate pipelines, run with the same program and the same settings.</p></div>
+  <div class="pillars">
+    <article class="card core"><span class="tag">Out of FHIR</span><h3>Tables you can query</h3>
+      <p>Describe the columns you want in a SQL-on-FHIR ViewDefinition and get a Parquet table for each one.</p>
+      <ul><li>Read by paged search, Bulk Data <code>$export</code>, a HAPI database, or files on disk</li><li>Query with DuckDB or Spark, or load the tables into PostgreSQL</li><li>Check and test ViewDefinitions before you run them</li><li>Download any resource type as NDJSON</li></ul>
+      <div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/refresh.md">Warehouse guide</a><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/views.md">ViewDefinitions</a></div></article>
+    <article class="card kit"><span class="tag">Places</span><h3>Maps from Locations</h3>
+      <p>Turn the Location resources in a FHIR server into a GeoParquet dataset for QGIS, DuckDB and GeoPandas.</p>
+      <ul><li>Administrative hierarchy, facilities and boundaries, using a profile for your implementation guide</li><li>Edit places in QGIS, then send only the changes back</li><li>Map tiles in PMTiles format for the web, with DuckDB and tippecanoe installed</li><li>Population totals from a raster such as WorldPop</li></ul>
+      <div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/locations.md">Locations guide</a><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/qgis.md">Editing in QGIS</a></div></article>
+    <article class="card ai"><span class="tag">Into FHIR</span><h3>Data from other systems</h3>
+      <p>Map records to FHIR resources with a package of models and maps that an implementation guide can publish.</p>
+      <ul><li>FHIR Mapping Language maps, with SQL where records must be joined</li><li>A DHIS2 connector for org units, indicators and values</li><li>Write your own connector in any language</li><li>Copy one FHIR server to another and send only what changed</li></ul>
+      <div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/import.md">Import guide</a><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/dhis2.md">DHIS2</a></div></article>
+  </div>
+</div></section>
+
+<section class="pad alt" id="ways"><div class="wrap">
+  <div class="head"><h2>Three ways to use it</h2><p class="lead">The same program builds tables, converts data and runs as a service. You control each one with plain text files.</p>
+  <p class="key core"><span><i class="k1"></i>Files you write</span><span><i class="k2"></i>What FHIR Pipes does</span><span><i></i>Data in and out</span></p></div>
+<article class="way core"><header><span class="cmd">fhir-pipes refresh</span><h3>Build tables from FHIR</h3><p>Run it by hand or on a schedule. It works out which resources your views need and downloads only those.</p></header>
+<ol class="flow-row"><li><div class="cfg"><b>fhir-pipes.toml</b><code>[server]</code> or <code>[source]</code> says where to read</div><div class="box"><b>FHIR server</b>Or FHIR files on disk</div></li>
+<li><div class="box do-it"><b>Download</b>Only what changed since the last run</div></li>
+<li><div class="cfg"><b>views/</b>ViewDefinitions name the columns you want</div><div class="box do-it"><b>Run the views</b>Each view becomes a table</div></li>
+<li><div class="cfg"><b>libraries/</b>Optional SQL that reads the view tables</div><div class="box do-it"><b>Run the queries</b>Joins and totals, saved as more tables</div></li>
+<li><div class="cfg"><b>fhir-pipes.toml</b><code>[database]</code> and <code>[catalog]</code> add outputs</div><div class="box"><b>Tables</b>Parquet files, and PostgreSQL if you want it</div></li>
+</ol><p class="foot">SQL queries need DuckDB installed. See the <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/refresh.md">warehouse guide</a> and <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/libraries.md">SQL Libraries</a>.</p></article>
+<article class="way ai"><header><span class="cmd">fhir-pipes import run</span><h3>Convert other data to FHIR</h3><p>All the mapping lives in one folder, called an import package. The program holds no code for any source system, so you change the mapping by editing files.</p></header>
+<ol class="flow-row"><li><div class="box"><b>Source system</b>DHIS2, or any system you can export from</div></li>
+<li><div class="cfg"><b>dhis2.toml</b>For DHIS2: its address, levels and periods</div><div class="box do-it"><b>Connector</b>Saves the source’s own records as NDJSON</div></li>
+<li><div class="cfg"><b>models/</b>Logical models list the fields of each record</div><div class="box do-it"><b>Check</b>Finds records that don’t fit the model</div></li>
+<li><div class="cfg"><b>maps/</b>FHIR Mapping Language. Add <code>views/</code> and <code>libraries/</code> to join records first</div><div class="box do-it"><b>Map</b>Turns records into FHIR resources</div></li>
+<li><div class="box"><b>FHIR resources</b>NDJSON files that <code>fhir-pipes load</code> sends to a server</div></li>
+</ol><p class="foot">Any program that writes NDJSON can be the connector. See the <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/import.md">import guide</a> and <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/connectors.md">connectors</a>.</p></article>
+<article class="way kit"><header><span class="cmd">fhir-pipes serve</span><h3>Run it as a service with an API</h3><p>It keeps running, refreshes the tables when asked or on a timer, and answers queries over HTTP. It reads the same settings file as <code>refresh</code>.</p></header>
+<ol class="flow-row"><li><div class="cfg"><b>serve.schedule</b>When to refresh, as cron times in UTC</div><div class="box"><b>A trigger</b>A set time, or <code>POST /run</code> from another system</div></li>
+<li><div class="cfg"><b>serve</b>How often to retry and how many runs to keep</div><div class="box do-it"><b>Refresh</b>Builds the tables as above, and retries early failures</div></li>
+<li class="end"><div class="cfg"><b>serve.notify</b>Where to send the result of each run</div><div class="box do-it"><b>Notify</b>Posts the result to your webhooks</div></li>
+<li><div class="cfg"><b>serve.query</b>Which SQL Libraries callers may run</div><div class="box do-it"><b>Answer queries</b><code>GET /fhir/$sql-run</code> runs a query you approved</div></li>
+<li><div class="box"><b>Rows</b>NDJSON, JSON or CSV for an app or dashboard</div></li>
+</ol><p class="foot">The service covers refreshes and queries, not imports. Run imports as a command. Scheduled runs do every step, including map tiles, so install DuckDB and tippecanoe. The service works on Linux and macOS, needs a token for access from other machines, and should sit behind a proxy that adds HTTPS. See the <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/serve.md">service guide</a>.</p></article>
+  <div class="files"><div><h3>One settings file for tables and the service</h3><p>Tokens and passwords stay in environment variables.</p><div data-code="full"></div></div>
+  <div><h3>One folder for each conversion</h3><p>An implementation guide can publish this folder for others to use.</p><div data-code="tree"></div></div></div>
+</div></section>
+
+<section class="band" aria-label="How it runs"><div class="wrap">
+  <div><b>One file to install</b><p>No Java, Spark or database to set up first. It runs on Linux, macOS and Windows.</p></div>
+  <div><b>Fetches only changes</b><p>After the first run, a refresh downloads what is new or updated since the last one.</p></div>
+  <div><b>Safe to fail</b><p>If a refresh fails while it is building new tables, the tables from the last good run stay in place.</p></div>
+  <div><b>Tested against the standard</b><p>Passes all 144 cases in the official SQL-on-FHIR v2.1 test suite.</p></div>
+</div></section>
+
+<section class="pad" id="start"><div class="wrap">
+  <div class="head"><h2>Get started</h2><p class="lead">Build your first table from three sample patients on your own computer. You don't need a FHIR server until step 4.</p></div>
+  <ol class="steps">
+    <li><div class="say"><h3>Install</h3><p>Choose your system. The commands download the current release, check it against its published checksum and put it on your path.</p><p id="winnote" hidden>Compare the two values that PowerShell prints. They should match, ignoring upper and lower case. Then keep <code>fhir-pipes.exe</code> in the folder you work in and run it as <code>.\fhir-pipes</code>. The later steps are written for a macOS or Linux terminal. In PowerShell, set the token in step 4 with <code>$env:FHIR_PIPES_TOKEN = "your token"</code>.</p><p>You can also <a href="https://github.com/ohs-foundation/fhir-pipes-rs/releases">pick a file from the releases page</a>, or build it with Rust.</p></div>
+      <div class="do"><div class="tabs" role="tablist" aria-label="Operating system" id="os"></div><div id="install" role="tabpanel"></div></div></li>
+    <li><div class="say"><h3>Create three files</h3><p>Make an empty folder with a folder named <code>views</code> inside it. Save these files under the names shown.</p><p><code>patients.ndjson</code> holds made-up patients. <code>views/PatientFlat.json</code> is the ViewDefinition: it names each column and says where in the resource its value comes from. <code>fhir-pipes.toml</code> holds the settings.</p></div><div class="do" data-code="data view conf"></div></li>
+    <li><div class="say"><h3>Build and query the table</h3><p>Run this in the same folder. The table appears in a new <code>warehouse</code> folder as Parquet.</p><p>Any tool that reads Parquet can query it. This example uses the <a href="https://duckdb.org/">DuckDB</a> command line, which you install separately.</p></div><div class="do"><div data-code="build"></div><div class="out"><p>Result</p><table><thead><tr><th>gender</th><th>patients</th></tr></thead><tbody><tr><td>female</td><td>2</td></tr><tr><td>male</td><td>1</td></tr></tbody></table></div></div></li>
+    <li><div class="say"><h3>Point it at your FHIR server</h3><p>Replace the settings file with this one and use your server's address. Set <code>kind</code> to <code>hapi</code>, <code>medplum</code> or <code>aidbox</code>, or leave it as <code>generic</code>.</p><p>If the server needs a sign-in, put the token in the environment, not in the file. <code>--check</code> shows the settings it will use before anything is downloaded.</p></div><div class="do" data-code="server run"></div></li>
+    <li><div class="say"><h3>Keep it up to date</h3><p>Run the same command on a schedule. Each run fetches only what changed. If your server needs a sign-in, make sure the scheduled job can read the token too.</p><p>For retries, a run history, an HTTP API and alerts, <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/serve.md">run it as a service</a> with <code>fhir-pipes serve</code> on Linux or macOS.</p></div><div class="do" data-code="cron"></div></li>
+  </ol>
+</div></section>
+
+<section class="pad alt" id="tasks"><div class="wrap">
+  <div class="head"><h2>Common tasks</h2><p class="lead">Replace the example addresses with your own. Add <code>--help</code> to any command to see all its options.</p></div>
+  <div class="tasks">
+    <article class="card"><h3>Download resources</h3><p>Save each resource type to its own NDJSON file. Add <code>--bulk</code> to use Bulk Data export.</p><div data-code="export"></div><div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/export.md">Export guide</a></div></article>
+    <article class="card"><h3>Copy to a second server</h3><p>Send what you downloaded to another FHIR server. List parents first, so references resolve.</p><div data-code="sync"></div><div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/sync.md">Sync guide</a></div></article>
+    <article class="card"><h3>Edit places in QGIS</h3><p>Build the map data, export a GeoJSON copy from QGIS and edit it, then load only what you changed.</p><div data-code="places"></div><div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/qgis.md">QGIS guide</a></div></article>
+    <article class="card"><h3>Import from another system</h3><p>Try the DHIS2 example package on its sample records. It writes FHIR Locations, Organizations, Measures and MeasureReports.</p><div data-code="import"></div><div class="more"><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/import.md">Import guide</a></div></article>
+  </div>
+</div></section>
+
+<section class="pad" id="docs"><div class="wrap">
+  <div class="duo">
+    <div><h3>FHIR servers</h3><table><thead><tr><th>Server</th><th>How it is read</th></tr></thead><tbody>
+      <tr><td>HAPI FHIR</td><td>Search, bulk export or its PostgreSQL database</td></tr>
+      <tr><td>Medplum</td><td>Search or bulk export</td></tr>
+      <tr><td>Google Cloud Healthcare API</td><td>Search or bulk export, with Google credentials</td></tr>
+      <tr><td>Aidbox</td><td>Search or bulk export. Not yet checked against a live server</td></tr>
+      <tr><td>Other FHIR R4 servers</td><td>Search, or bulk export where the server offers it</td></tr>
+    </tbody></table></div>
+    <div><h3>Signing in</h3><p>Use a bearer token, an OAuth client with a secret or a private key, a username and password, or Google credentials.</p><p style="margin-top:14px">Keep secrets in environment variables. The <a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/docs/servers.md">servers guide</a> lists the variables and the setup for each server.</p></div>
+  </div>
+  <div class="head" style="margin:clamp(48px,6vw,80px) 0 24px"><h2>Documentation</h2></div>
+  <ul class="docs" id="doclist"></ul>
+</div></section>
+
+<section class="join pad"><div class="wrap">
+  <h2>Try it and tell us what breaks</h2>
+  <p class="lead">FHIR Pipes is open source and developed in the open as part of OHS Labs. Reports from real servers and real data help most.</p>
+  <div class="row"><a class="btn main" href="https://github.com/ohs-foundation/fhir-pipes-rs/issues">Open an issue</a><a class="btn" href="https://discord.gg/sfgUU7AHZT">Join the Discord</a></div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <div class="top"><a class="brand" href="https://ohs.foundation/"><svg aria-hidden="true"><use href="#mark"/></svg>Open Health Stack</a>
+    <div class="links"><a href="https://ohs.foundation/">OHS Foundation</a><a href="https://labs.ohs.foundation/">OHS Labs</a><a href="https://github.com/ohs-foundation/fhir-pipes-rs">GitHub</a><a href="https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/LICENSE">Apache 2.0 license</a></div></div>
+  <small>Open Health Stack Software Foundation is a project of the <a href="https://www.linuxfoundation.org/">Linux Foundation</a>. HL7 and FHIR are registered trademarks of Health Level Seven International.</small>
+</div></footer>
+
+<script>
+{
+const $=s=>document.querySelector(s), esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const REL='https://github.com/ohs-foundation/fhir-pipes-rs/releases/latest/download/';
+const unix=(file,sum)=>`curl -LO ${REL}${file}
+curl -LO ${REL}SHA256SUMS
+${sum} -c SHA256SUMS --ignore-missing
+chmod +x ${file}
+sudo mkdir -p /usr/local/bin
+sudo mv ${file} /usr/local/bin/fhir-pipes
+fhir-pipes --version`;
+const OS={
+ 'macOS, Apple silicon':unix('fhir-pipes-aarch64-apple-darwin','shasum -a 256'),
+ 'macOS, Intel':unix('fhir-pipes-x86_64-apple-darwin','shasum -a 256'),
+ 'Linux, x86-64':unix('fhir-pipes-x86_64-unknown-linux-musl','sha256sum'),
+ 'Linux, ARM64':unix('fhir-pipes-aarch64-unknown-linux-musl','sha256sum'),
+ 'Windows':`$rel = "${REL.slice(0,-1)}"
+$file = "fhir-pipes-x86_64-pc-windows-msvc.exe"
+Invoke-WebRequest "$rel/$file" -OutFile fhir-pipes.exe
+Invoke-WebRequest "$rel/SHA256SUMS" -OutFile SHA256SUMS
+(Get-FileHash fhir-pipes.exe).Hash
+(Select-String -Path SHA256SUMS -Pattern " $file").Line
+.\\fhir-pipes --version`,
+ 'Rust':'cargo install --git https://github.com/ohs-foundation/fhir-pipes-rs --locked fhir-pipes'};
+const CODE={
+full:['fhir-pipes.toml',`data = "warehouse"          # where the tables go
+views = "views"             # ViewDefinitions
+libraries = ["libraries"]   # SQL queries, optional
+
+[server]                    # where to read
+base = "https://fhir.example.org/fhir"
+name = "prod"
+
+# The rest is only for fhir-pipes serve
+[[serve.schedule]]          # refresh every six hours
+cron = "0 */6 * * *"
+
+[[serve.notify]]            # tell another system
+name = "alerts"
+url = "https://alerts.example.org/hook"
+
+[serve.query]               # answer queries
+approve = "active"`],
+tree:['An import package',`my-import/
+  import.toml    steps and parameters (optional)
+  models/        the fields of each record type
+  maps/          how records become FHIR
+  views/         flatten records to join (optional)
+  libraries/     SQL that joins them (optional)
+  tests/         sample records and the
+                 FHIR you expect (optional)
+
+fhir-pipes import check --package my-import --in records
+fhir-pipes import test  --package my-import
+fhir-pipes import run   --package my-import --in records \\
+  --out fhir`],
+data:['patients.ndjson',`{"resourceType":"Patient","id":"p1","gender":"female","birthDate":"1994-03-12","name":[{"family":"Kamau"}]}
+{"resourceType":"Patient","id":"p2","gender":"male","birthDate":"1988-11-02","name":[{"family":"Okoro"}]}
+{"resourceType":"Patient","id":"p3","gender":"female","birthDate":"2021-06-30","name":[{"family":"Sesay"}]}`],
+view:['views/PatientFlat.json',`{
+  "resourceType": "ViewDefinition",
+  "name": "PatientFlat",
+  "status": "active",
+  "resource": "Patient",
+  "select": [{
+    "column": [
+      { "name": "id", "path": "getResourceKey()", "type": "id" },
+      { "name": "family", "path": "name.first().family", "type": "string" },
+      { "name": "gender", "path": "gender", "type": "code" },
+      { "name": "birth_date", "path": "birthDate", "type": "date" }
+    ]
+  }]
+}`],
+conf:['fhir-pipes.toml',`data = "warehouse"
+views = "views"
+
+[source]
+files = ["patients.ndjson"]`],
+build:['Terminal',`fhir-pipes refresh --only views
+
+duckdb -c "SELECT gender, count(*) AS patients
+  FROM 'warehouse/parquet/patient_flat/*/*.parquet'
+  GROUP BY gender ORDER BY patients DESC"`],
+server:['fhir-pipes.toml',`data = "warehouse"
+views = "views"
+
+[server]
+base = "https://fhir.example.org/fhir"
+name = "prod"
+kind = "generic"`],
+run:['Terminal',`export FHIR_PIPES_TOKEN="your token"
+fhir-pipes refresh --check
+fhir-pipes refresh --only views`],
+cron:['crontab, every six hours',`0 */6 * * * cd /path/to/folder && /usr/local/bin/fhir-pipes refresh --only views`],
+export:['Terminal',`fhir-pipes export \\
+  --server https://fhir.example.org/fhir \\
+  --type Patient --type Observation \\
+  --incremental --out raw/`],
+sync:['Terminal',`fhir-pipes sync \\
+  --server https://second.example.org/fhir \\
+  --type Patient --type Observation \\
+  --from raw/ --dry-run
+# Remove --dry-run to send`],
+places:['Terminal',`fhir-pipes run --server https://fhir.example.org/fhir \\
+  --snapshot snapshot/ --out out/
+# Open out/locations in QGIS and save edits.geojson
+fhir-pipes diff --snapshot snapshot/ \\
+  --in edits.geojson --out changes.ndjson
+fhir-pipes load --server https://fhir.example.org/fhir \\
+  --in changes.ndjson --dry-run
+# Remove --dry-run to send`],
+import:['Terminal',`git clone https://github.com/ohs-foundation/fhir-pipes-rs
+cd fhir-pipes-rs/examples/import/icr-dhis2
+fhir-pipes import check --package . --in tests/sample/in
+fhir-pipes import run --package . --in tests/sample/in \\
+  --out fhir`]};
+const block=(t,c)=>`<div class="code"><div><span>${t}</span><button type="button" aria-label="Copy ${t}">Copy</button></div><pre tabindex="0">${esc(c)}</pre></div>`;
+document.querySelectorAll('[data-code]').forEach(e=>e.innerHTML=e.dataset.code.split(' ').map(k=>block(...CODE[k])).join(''));
+
+const names=Object.keys(OS), ua=navigator.userAgent;
+const pick=n=>{
+  $('#os').innerHTML=names.map((x,i)=>`<button type="button" role="tab" id="os${i}" aria-controls="install" aria-selected="${x===n}" tabindex="${x===n?0:-1}">${x}</button>`).join('');
+  $('#install').innerHTML=block(n==='Windows'?'PowerShell':'Terminal',OS[n]);
+  $('#install').setAttribute('aria-labelledby','os'+names.indexOf(n));
+  $('#winnote').hidden=n!=='Windows';
+};
+pick(/Windows/.test(ua)?'Windows':/Linux/.test(ua)&&!/Android/.test(ua)?'Linux, x86-64':names[0]);
+$('#os').onclick=e=>{const b=e.target.closest('button');if(b){pick(b.textContent);$('#os [aria-selected=true]').focus()}};
+$('#os').onkeydown=e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(!d)return;e.preventDefault();
+  const i=names.indexOf($('#os [aria-selected=true]').textContent);pick(names[(i+d+names.length)%names.length]);$('#os [aria-selected=true]').focus()};
+document.addEventListener('click',async e=>{const b=e.target.closest('.code button');if(!b)return;
+  const pre=b.closest('.code').querySelector('pre');
+  try{await navigator.clipboard.writeText(pre.textContent);b.textContent='Copied'}
+  catch{getSelection().selectAllChildren(pre);b.textContent='Selected'}
+  setTimeout(()=>b.textContent='Copy',1800)});
+
+const D='https://github.com/ohs-foundation/fhir-pipes-rs/blob/main/';
+$('#doclist').innerHTML=[['docs/refresh.md','Warehouse','Settings, steps and output of refresh'],['docs/views.md','ViewDefinitions','Run, check and test views'],['docs/libraries.md','SQL Libraries','Publish and run shared SQL queries'],['docs/export.md','Export','Search, bulk and HAPI database downloads'],['docs/sync.md','Sync','Copy to a second FHIR server'],['docs/serve.md','Service','HTTP API, schedules and alerts'],['docs/locations.md','Locations','GeoParquet, hierarchy and population'],['docs/qgis.md','QGIS','Edit places and send the changes back'],['docs/profiles.md','Profiles','Columns and codes from your guide'],['docs/import.md','Imports','Write and run an import package'],['docs/maps.md','Maps','FHIR Mapping Language maps'],['docs/connectors.md','Connectors','Read from a new source system'],['docs/dhis2.md','DHIS2','Org units, indicators and values'],['docs/servers.md','Servers','Sign-in and setup for each server'],['docs/terminology.md','Terminology','Value sets and concept maps as tables'],['skills/fhir-pipes/SKILL.md','AI agents','A skill that teaches an agent to run it']].map(([p,t,s])=>`<li><a href="${D+p}">${t}</a><span>${s}</span></li>`).join('');
+
+/* Hero diagram: four pipes in, four pipes out. */
+const L=['FHIR server','FHIR files','DHIS2','CSV files'],R=['Parquet','GeoParquet','PostgreSQL','FHIR server'];
+const y=[46,162,278,394],m=[150,197,243,290],c=['#0c87a7','#2a9d9a','#7262b7','#4f3f83'];
+const path=(i,right)=>{const X=x=>right?500-x:x,o=i%3?152:172,s=Math.sign(m[i]-y[i]),r=12;
+  return `M${X(128)} ${y[i]}H${X(o-r)}Q${X(o)} ${y[i]} ${X(o)} ${y[i]+s*r}V${m[i]-s*r}Q${X(o)} ${m[i]} ${X(o+r)} ${m[i]}H${X(192)}`};
+$('#pipes').innerHTML=[0,1].map(d=>y.map((_,i)=>{const p=path(i,d);return `<path class="pipe" stroke="${c[i]}" d="${p}"/><path class="flow" ${d?'style="animation-direction:reverse"':''} d="${p}"/>`}).join('')).join('');
+$('#nodes').innerHTML=[L,R].map((a,d)=>a.map((t,i)=>`<rect x="${d?368:4}" y="${y[i]-32}" width="128" height="64" rx="16" fill="var(--bg-2)" stroke="${c[i]}" stroke-width="2.5"/><text x="${d?432:68}" y="${y[i]+6}">${t}</text>`).join('')).join('');
+}
+</script>
+</body>
+</html>
