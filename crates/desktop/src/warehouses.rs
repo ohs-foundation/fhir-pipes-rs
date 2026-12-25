@@ -754,7 +754,7 @@ impl Warehouses {
             if let Some(other) = others().find(|w| w.folder == warehouse.folder) {
                 return Err(format!("{} already uses that folder.", other.name));
             }
-            // Each would delete what the other uploaded.
+            // Each would replace the other's manifest and tables.
             let to =
                 |w: &Warehouse, u: &Upload| w.upload.as_ref().is_some_and(|w| w.same_folder(u));
             if let Some(upload) = &warehouse.upload
@@ -798,6 +798,7 @@ mod tests {
     use super::*;
     use crate::process::Outcome;
     use crate::process::tests::{collect, script};
+    use crate::upload::Preview;
     use crate::views::Library;
 
     fn warehouse(folder: &Path) -> Warehouse {
@@ -1210,7 +1211,7 @@ mod tests {
         let resources = r#"{"resourceType":"Patient","id":"p1"}
             {"resourceType":"Location","id":"l1","name":"Clinic","position":{"longitude":32.5,"latitude":0.3}}"#;
         std::fs::write(&input, resources).unwrap();
-        // Files of others, which stay, and one of an earlier table.
+        // Files of others, which stay.
         let bucket = dir.path().join("s3/maps");
         let kept = [
             "index.html",
@@ -1220,12 +1221,15 @@ mod tests {
             "clinic/parquet/locations/country=UGA/item.json",
             "clinic/parquet/locations/items.parquet",
             "clinic/parquet/locations/styles/default.json",
+            "clinic/parquet/grid3_nga/part-0.parquet",
+            "clinic/parquet/patients/country=UGA/part-0.parquet",
         ];
-        let old = "clinic/parquet/old/part-0.parquet";
-        for file in kept.iter().chain([&old]) {
-            let path = bucket.join(file);
+        let put = |path: PathBuf| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "x").unwrap();
+        };
+        for file in kept {
+            put(bucket.join(file));
         }
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = free.local_addr().unwrap().to_string();
@@ -1238,7 +1242,7 @@ mod tests {
             }
         }
         let _server = Server(
-            std::process::Command::new(rclone)
+            std::process::Command::new(&rclone)
                 .args([
                     "serve",
                     "s3",
@@ -1298,10 +1302,13 @@ mod tests {
         assert_eq!(run(&w, Work::Refresh, "s3cret").1, Outcome::Succeeded);
         let (lines, outcome) = run(&w, Work::PreviewUpload, "s3cret");
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
-        let preview = crate::upload::Preview::of(lines.iter().map(|line| line.as_str()));
-        assert_eq!(preview.deleted, ["old/part-0.parquet"]);
+        let changes = |lines: &[String]| Preview::of(lines.iter().map(|line| line.as_str()));
+        let preview = changes(&lines);
+        assert!(preview.deleted.is_empty(), "{lines:#?}");
+        assert_eq!(preview.left, ["parquet/grid3_nga"]);
+        assert_eq!(preview.mixed, ["parquet/patients"]);
         assert!(preview.copied > 3, "{lines:#?}");
-        assert!(has(old) && !has(patients));
+        assert!(!has(patients));
 
         // Only the Location files, for a bucket that others can read.
         let mut maps = w.clone();
@@ -1322,8 +1329,32 @@ mod tests {
         let (lines, outcome) = run(&started, Work::Refresh, "s3cret");
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
         assert!(has(patients) && has("clinic/manifest.json") && has("clinic/catalog.sql"));
-        assert!(!has(old));
-        for file in kept {
+
+        // A table that the warehouse had is deleted there, and one that
+        // another program added since is not.
+        let old = "parquet/old/part-0.parquet";
+        let added = "clinic/parquet/added/part-0.parquet";
+        put(w.folder.join(old));
+        assert_eq!(run(&started, Work::Upload, "s3cret").1, Outcome::Succeeded);
+        assert!(has("clinic/parquet/old/part-0.parquet"));
+        std::fs::remove_file(w.folder.join(old)).unwrap();
+        // Through the server, which would not see it at once in its folder.
+        let env = w.upload.as_ref().unwrap().env("s3cret").unwrap();
+        let copied = std::process::Command::new(&rclone)
+            .arg("copyto")
+            .arg(w.folder.join("manifest.json"))
+            .arg(format!("fhirpipes:maps/{added}"))
+            .envs(env)
+            .status();
+        assert!(copied.unwrap().success());
+        let (lines, _) = run(&started, Work::PreviewUpload, "s3cret");
+        assert_eq!(changes(&lines).deleted, ["old/part-0.parquet"]);
+        assert!(has("clinic/parquet/old/part-0.parquet"));
+        let (lines, outcome) = run(&started, Work::Refresh, "s3cret");
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        assert!(!has("clinic/parquet/old/part-0.parquet"));
+        assert_eq!(changes(&lines).left, ["parquet/added", "parquet/grid3_nga"]);
+        for file in kept.iter().chain([&added]) {
             assert!(has(file), "{file} is gone");
         }
 

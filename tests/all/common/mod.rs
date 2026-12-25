@@ -254,8 +254,11 @@ if [ "$1" = lsd ]; then echo "          -1 2026-01-01 00:00:00        -1 bkt"; e
 for a; do src=$dst; dst=$a; done
 rest=${dst#*:}
 rest=${rest#*/}
+case "$dst" in *:*) at=$MIRROR/$rest ;; *) at=$dst ;; esac
 case "$1" in
-  sync) mkdir -p "$MIRROR/$rest" && cp -R "$src/." "$MIRROR/$rest/" ;;
+  lsf) [ ! -d "$at" ] || (cd "$at" && find . -type f | sed 's,^\./,,') ;;
+  delete) while read -r name; do rm "${at:?}/${name:?}"; done < "$src" ;;
+  copy | sync) mkdir -p "$MIRROR/$rest" && cp -R "$src/." "$MIRROR/$rest/" ;;
   copyto) mkdir -p "$(dirname "$MIRROR/$rest")" && cp "$src" "$MIRROR/$rest" ;;
 esac
 "#,

@@ -167,8 +167,8 @@ impl UploadFields {
             .child(muted(
                 "The key needs to read, write and delete in this bucket only. After saving, \
                  preview the first upload in the list of warehouses. Once that upload is made, \
-                 each refresh ends with one. An upload replaces the warehouse's own folders in \
-                 the bucket (parquet, tiles and views) and leaves the rest alone.",
+                 each refresh ends with one. An upload replaces files \
+                 of the same name, and deletes only files that this warehouse uploaded.",
                 cx,
             ))
     }
