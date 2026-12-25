@@ -328,7 +328,8 @@ The upload is the `push` step of `fhir-pipes refresh`, which runs `rclone`.
 - `exclude` keeps rclone from deleting Portolan's files in `parquet/locations/`.
 - `uploaded_list` is a file in the warehouse, `uploaded-….json`, one for each folder of a bucket.
   Only what is on it is deleted in the bucket. The app names the tables it finds there that are
-  not on it, and warns when the warehouse has a table of the same name.
+  not on it. When one is a table that the warehouse makes too, the push fails before it uploads
+  anything, and the app says what to do.
 - Two warehouses cannot use the same folder of a bucket: each would replace the other's
   `manifest.json` and tables of the same name.
 

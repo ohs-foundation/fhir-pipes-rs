@@ -280,6 +280,7 @@ pub struct Preview {
     /// The tables in the bucket that this warehouse did not upload.
     pub left: Vec<String>,
     /// The tables of this warehouse with files there that it did not upload.
+    /// With any, nothing is uploaded.
     pub mixed: Vec<String>,
 }
 
@@ -312,29 +313,36 @@ impl Preview {
         preview
     }
 
-    /// What is left in the bucket, in sentences that follow another. Empty
+    /// What is left in the bucket, in a sentence that follows another. Empty
     /// when it has only what this warehouse uploaded.
     pub fn about_left(&self) -> String {
-        let some = |names: &[String]| match names {
-            [first, second, _, _, ..] => {
-                format!("{first}, {second} and {} more", names.len() - 2)
-            }
-            names => names.join(", "),
-        };
-        let mut about = String::new();
-        if !self.left.is_empty() {
-            let names = some(&self.left);
-            about += &format!(" Left alone, as this warehouse did not upload it: {names}.");
+        if self.left.is_empty() {
+            return String::new();
         }
-        if !self.mixed.is_empty() {
-            let names = some(&self.mixed);
-            about += &format!(
-                " The bucket also has files that this warehouse did not upload in {names}, \
-                 which it uploads too. Whoever reads that table there gets both. If they are \
-                 from an earlier warehouse, delete them in the bucket."
-            );
+        let names = some(&self.left);
+        format!(" Left alone, as this warehouse did not upload it: {names}.")
+    }
+
+    /// Why nothing was uploaded to `target` and what to do, when the bucket
+    /// has files of others in tables of this warehouse.
+    pub fn refused(&self, target: &str) -> Option<String> {
+        if self.mixed.is_empty() {
+            return None;
         }
-        about
+        // All of them: each has to be dealt with.
+        let names = self.mixed.join(", ");
+        Some(format!(
+            "Nothing was uploaded to {target}. It has files that this warehouse did not upload \
+             in {names}. This warehouse makes the same, so its rows and theirs would be read as \
+             one table. Choose another folder in the bucket, or delete those files there."
+        ))
+    }
+}
+
+fn some(names: &[String]) -> String {
+    match names {
+        [first, second, _, _, ..] => format!("{first}, {second} and {} more", names.len() - 2),
+        names => names.join(", "),
     }
 }
 
@@ -455,12 +463,11 @@ mod tests {
             about.contains("did not upload it: parquet/grid."),
             "{about}"
         );
-        assert!(
-            about.contains("did not upload in parquet/patients,"),
-            "{about}"
-        );
+        let refused = preview.refused("maps/clinic").unwrap();
+        assert!(refused.contains("in parquet/patients."), "{refused}");
         preview.left = ["a", "b", "c", "d"].map(String::from).into();
         assert!(preview.about_left().contains(": a, b and 2 more."));
         assert_eq!(Preview::default().about_left(), "");
+        assert_eq!(Preview::default().refused("maps"), None);
     }
 }

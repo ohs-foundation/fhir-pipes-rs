@@ -34,19 +34,18 @@ pub fn push(s: &Settings, published: &mut bool) -> Result<()> {
         p.target("").trim_end_matches('/'),
         if s.dry_run { " (dry run)" } else { "" }
     );
-    let list = p.uploaded_list.as_ref();
-    let list = list.map(|name| Uploaded::read(s.data.join(name)));
-    let mut list = list.transpose()?;
-    for dir in &p.dirs {
-        let src = s.data.join(dir);
-        if !src.is_dir() {
-            continue;
+    if let Some(name) = &p.uploaded_list {
+        let mut list = Uploaded::read(s.data.join(name))?;
+        // All of them are compared before anything is uploaded.
+        for listing in compare(s, p, &list)? {
+            copy_and_delete_own(s, p, &listing, &mut list)?;
+            println!("   {}/", listing.dir);
         }
-        match &mut list {
-            Some(list) => copy_and_delete_own(s, p, dir, list)?,
-            None => tools::run(&mut transfer(s, p, "sync", dir))?,
+    } else {
+        for dir in p.dirs.iter().filter(|dir| s.data.join(dir).is_dir()) {
+            tools::run(&mut transfer(s, p, "sync", dir))?;
+            println!("   {dir}/");
         }
-        println!("   {dir}/");
     }
     // The catalog's files are uploaded below, after it is built, even when
     // `files` lists them. catalog.duckdb is only fhir-pipes' when it builds it;
@@ -166,10 +165,19 @@ impl Uploaded {
     }
 }
 
-/// Uploads `dir` and deletes in the bucket what `list` has and the warehouse
-/// does not. Files there that are in neither are left, and named.
-fn copy_and_delete_own(s: &Settings, p: &PushFile, dir: &str, list: &mut Uploaded) -> Result<()> {
-    let files = |at: &str| -> Result<BTreeSet<String>> {
+/// The files of one of the `dirs`, as paths in the warehouse.
+struct Listing<'a> {
+    dir: &'a str,
+    here: BTreeSet<String>,
+    there: BTreeSet<String>,
+}
+
+/// Lists the `dirs` of the warehouse, here and in the bucket. Names what the
+/// bucket has that is not on `list`, which the push leaves there. It is an
+/// error when that is in a table of this warehouse: the files of both would be
+/// read as one table.
+fn compare<'a>(s: &Settings, p: &'a PushFile, list: &Uploaded) -> Result<Vec<Listing<'a>>> {
+    let files = |dir: &str, at: &str| -> Result<BTreeSet<String>> {
         let mut cmd = tools::command(&s.rclone);
         cmd.args(["lsf", "--recursive", "--files-only", "--fast-list"]);
         for pattern in &p.exclude {
@@ -178,14 +186,64 @@ fn copy_and_delete_own(s: &Settings, p: &PushFile, dir: &str, list: &mut Uploade
         let found = tools::output(cmd.arg(at))?;
         Ok(found.lines().map(|file| format!("{dir}/{file}")).collect())
     };
-    let here = files(&s.data.join(dir).display().to_string())?;
-    let there = files(&p.target(dir))?;
+    let mut listings = Vec::new();
+    for dir in p.dirs.iter().filter(|dir| s.data.join(dir).is_dir()) {
+        listings.push(Listing {
+            dir,
+            here: files(dir, &s.data.join(dir).display().to_string())?,
+            there: files(dir, &p.target(dir))?,
+        });
+    }
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut tables = BTreeSet::new();
+    for listing in &listings {
+        tables.extend(listing.here.iter().map(|file| table(file)));
+        for file in listing.there.difference(&listing.here) {
+            if !list.files.contains(file) {
+                *left.entry(table(file)).or_default() += 1;
+            }
+        }
+    }
+    let mut mixed = Vec::new();
+    for (name, count) in left {
+        let also = if tables.contains(name) {
+            mixed.push(name);
+            ", which has files of this warehouse too"
+        } else {
+            ""
+        };
+        println!("   left {name} in the bucket: {count} not uploaded from this warehouse{also}");
+    }
+    anyhow::ensure!(
+        mixed.is_empty(),
+        "nothing was uploaded: {} has files that this warehouse did not upload in {}, which it \
+         makes too, and both would be read as one table. Delete them there, or set another \
+         path in [push]",
+        p.target("").trim_end_matches('/'),
+        mixed.join(", ")
+    );
+    Ok(listings)
+}
+
+/// Uploads a directory and deletes in the bucket what `list` has and the
+/// warehouse does not.
+fn copy_and_delete_own(
+    s: &Settings,
+    p: &PushFile,
+    listing: &Listing<'_>,
+    list: &mut Uploaded,
+) -> Result<()> {
+    let Listing { dir, here, there } = listing;
+    let gone = there.difference(here);
+    let own: Vec<&String> = gone.filter(|file| list.files.contains(*file)).collect();
+    // New files are listed first, so that those of an upload that stops
+    // halfway are known as this warehouse's. A file that is there already may
+    // be another program's until it is replaced.
+    list.files.extend(here.difference(there).cloned());
+    if !s.dry_run {
+        list.write()?;
+    }
     tools::run(&mut transfer(s, p, "copy", dir))?;
-    let (own, others): (Vec<&String>, Vec<&String>) = there
-        .difference(&here)
-        .partition(|file| list.files.contains(*file));
-    // Only once they are uploaded: a file of another program with one of
-    // these names would else count as uploaded after a failed copy.
     list.files.extend(here.iter().cloned());
     if !s.dry_run {
         list.write()?;
@@ -198,18 +256,6 @@ fn copy_and_delete_own(s: &Settings, p: &PushFile, dir: &str, list: &mut Uploade
         if !s.dry_run {
             list.write()?;
         }
-    }
-    let tables: BTreeSet<&str> = here.iter().map(|file| table(file)).collect();
-    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
-    for file in others {
-        *left.entry(table(file)).or_default() += 1;
-    }
-    for (name, count) in left {
-        let also = match tables.contains(name) {
-            true => ", which has files of this warehouse too",
-            false => "",
-        };
-        println!("   left {name} in the bucket: {count} not uploaded from this warehouse{also}");
     }
     Ok(())
 }

@@ -198,6 +198,7 @@ pub struct PushFile {
     pub catalog: bool,
     /// A file in the warehouse that lists what was uploaded. With it only
     /// those files are deleted from the bucket, and others are left there.
+    /// Nothing is uploaded while others are in a table of this warehouse.
     pub uploaded_list: Option<PathBuf>,
 }
 
