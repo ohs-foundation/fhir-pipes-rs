@@ -17,7 +17,7 @@ use crate::jobs::{local_time, precise_duration, thousands};
 use crate::process::Busy;
 use crate::settings::typed_folder;
 use crate::ui::{
-    Col, Message, Tone, badge, body, card, choose_file_or_folder, header_under, labelled,
+    Col, Message, Tone, back, badge, body, card, choose_file_or_folder, header_under, labelled,
     list_head, list_row, muted, page, section,
 };
 use crate::vocabulary::{self, COMMON, Failure, Loaded};
@@ -429,11 +429,8 @@ fn how_to_get_one(title: &'static str, cx: &App) -> Div {
 
 impl Render for VocabularyPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let back = Button::new("back-to-omop")
-            .link()
-            .label("OMOP")
-            .accessibility_label("Back to OMOP")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Back)));
+        let back =
+            back("back-to-omop", "OMOP").on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Back)));
         let note = "The standard concepts that codes are converted to";
         page()
             .child(header_under(back, "Vocabulary", note, cx))

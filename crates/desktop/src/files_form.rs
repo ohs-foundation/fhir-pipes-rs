@@ -15,7 +15,8 @@ use crate::jobs::precise_duration;
 use crate::process::{self, Call, Event, Outcome, Run};
 use crate::settings::typed_folder;
 use crate::ui::{
-    self, Message, body, choose_path, follow, header_under, labelled, muted, output_lines, page,
+    self, Message, back, body, choose_path, follow, header_under, labelled, muted, output_lines,
+    page,
 };
 
 pub enum Done {
@@ -88,6 +89,13 @@ impl FilesForm {
             opened: None,
             lines: Vec::new(),
             message: Message::None,
+        }
+    }
+
+    /// Closes the form, unless files are being read.
+    pub fn leave(&self, cx: &mut Context<Self>) {
+        if self.running.is_none() {
+            cx.emit(Done::Cancelled);
         }
     }
 
@@ -200,12 +208,9 @@ impl Render for FilesForm {
                 .label("Open")
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
-        let back = Button::new("cancel-files")
-            .ghost()
-            .label(self.back)
-            .accessibility_label(format!("Back to {}", self.back))
+        let back = back("cancel-files", self.back)
             .disabled(busy)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Done::Cancelled)));
+            .on_click(cx.listener(|this, _, _, cx| this.leave(cx)));
         let folder = div()
             .h_flex()
             .gap_2()

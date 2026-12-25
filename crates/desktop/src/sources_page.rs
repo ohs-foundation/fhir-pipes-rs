@@ -89,6 +89,12 @@ impl SourcesPage {
         }
     }
 
+    /// Returns to the list. An import goes on.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        cx.notify();
+    }
+
     /// Whether a source is being imported.
     pub fn busy(&self, cx: &App) -> bool {
         self.pages.values().any(|page| page.running(cx))

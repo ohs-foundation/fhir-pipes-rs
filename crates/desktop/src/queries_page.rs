@@ -118,6 +118,15 @@ impl QueriesPage {
         self.leave(then, window, cx);
     }
 
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((codes, _)) = &self.codes {
+            codes.update(cx, |codes, cx| codes.leave(cx));
+        } else if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.back(window, cx));
+        }
+    }
+
     /// Whether a query has edits that are not saved.
     pub fn changed(&self, cx: &mut Context<Self>) -> bool {
         self.editor

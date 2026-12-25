@@ -22,8 +22,8 @@ use crate::source_import::{Work, in_the_way};
 use crate::source_picker::{Choice, Picked, SourcePicker};
 use crate::sources::{DIGIT_PARTS, Import, Kind, LastImport, Source};
 use crate::ui::{
-    self, Message, Output, Tone, badge, body, choose_path, follow, header_under, labelled, muted,
-    page,
+    self, Message, Output, Tone, back, badge, body, choose_path, follow, header_under, labelled,
+    muted, page,
 };
 
 /// What the page asks for.
@@ -607,10 +607,7 @@ impl Render for SourcePage {
                 .disabled(self.running())
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
-        let back = Button::new("back-to-sources")
-            .link()
-            .label("External sources")
-            .accessibility_label("Back to external sources")
+        let back = back("back-to-sources", "External sources")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Back)));
         let header =
             header_under(back, self.source.name.clone(), self.source.url.clone(), cx).child(button);

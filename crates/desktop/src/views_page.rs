@@ -24,7 +24,7 @@ use crate::settings::make_private_dir;
 use crate::tables::types_in;
 use crate::trial;
 use crate::ui::{
-    Col, Message, Tone, badge, body, card, choose_folder, choose_path, header, header_under,
+    Col, Message, Tone, back, badge, body, card, choose_folder, choose_path, header, header_under,
     labelled, list_head, list_row, muted, on_enter, page, section, short,
 };
 use crate::view_editor::{self, Origin, ViewEditor};
@@ -347,6 +347,17 @@ impl ViewsPage {
             }),
             None => then(window, cx),
         }
+    }
+
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((editor, _)) = &self.editor {
+            return editor.update(cx, |editor, cx| editor.back(window, cx));
+        }
+        self.new = None;
+        self.new_guide = None;
+        self.fetching = None;
+        cx.notify();
     }
 
     /// Whether a view has edits that are not saved.
@@ -922,15 +933,11 @@ impl ViewsPage {
 
     fn guide_page(&self, new: &NewGuide, cx: &Context<Self>) -> Div {
         let fetching = self.fetching.is_some();
-        let back = Button::new("close-new-guide")
-            .link()
-            .label("Views")
-            .accessibility_label("Back to views")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.new_guide = None;
-                this.fetching = None;
-                cx.notify();
-            }));
+        let back = back("close-new-guide", "Views").on_click(cx.listener(|this, _, _, cx| {
+            this.new_guide = None;
+            this.fetching = None;
+            cx.notify();
+        }));
         let from = new.from.clone();
         page()
             .child(
@@ -1000,11 +1007,7 @@ impl ViewsPage {
             this.new = None;
             cx.notify();
         });
-        let back = Button::new("close-new-view")
-            .link()
-            .label("Views")
-            .accessibility_label("Back to views")
-            .on_click(close);
+        let back = back("close-new-view", "Views").on_click(close);
         page()
             .child(
                 header_under(back, "New view", "", cx).child(

@@ -434,6 +434,29 @@ impl Shell {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn tables(&self) -> Entity<TablesPage> {
+        self.tables.clone()
+    }
+
+    /// A click in the sidebar: on the place that is open, it returns from what
+    /// was opened there. A form is left only with its own buttons.
+    fn pick(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if place != self.place {
+            return self.go(place, window, cx);
+        }
+        match place {
+            Place::Exports => self.exports.update(cx, |p, cx| p.back(cx)),
+            Place::Views => self.views.update(cx, |p, cx| p.back(window, cx)),
+            Place::Queries => self.queries.update(cx, |p, cx| p.back(window, cx)),
+            Place::Tables => self.tables.update(cx, |p, cx| p.back(cx)),
+            Place::Omop => self.omop.update(cx, |p, cx| p.back(cx)),
+            Place::Sources => self.sources.update(cx, |p, cx| p.back(cx)),
+            Place::Conversions => self.conversions.update(cx, |p, cx| p.back(window, cx)),
+            _ => {}
+        }
+    }
+
     fn page(&self) -> AnyElement {
         match self.place {
             Place::Start => self.start.clone().into_any_element(),
@@ -534,7 +557,7 @@ impl Shell {
                     .bg(theme.success)
                     .test_support()
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.go(place, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(place, window, cx)))
             .test_support()
     }
 }

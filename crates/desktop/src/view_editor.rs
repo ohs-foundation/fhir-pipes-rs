@@ -36,8 +36,8 @@ use crate::sql_pane::SqlPane;
 use crate::tests_pane::{TestsPane, ask_to_leave};
 use crate::trial::{self, Data, Made, Problem, Sample, Trial};
 use crate::ui::{
-    GUTTER, Message, Tone, badge, choose_folder, first, header_marked, is_narrow, muted, named,
-    page, section, short, strip,
+    GUTTER, Message, Tone, back, badge, choose_folder, first, header_marked, is_narrow, muted,
+    named, page, section, short, strip,
 };
 use crate::views::{View, Workbench, file_name, own_folder, replace_file, text_on_disk};
 
@@ -687,14 +687,14 @@ impl ViewEditor {
         });
     }
 
+    /// Returns to the list, once no edit would be lost by it.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(|_, _, cx| cx.emit(Ask::Close), window, cx);
+    }
+
     fn header(&self, cx: &Context<Self>) -> Div {
-        let back = Button::new("close-view")
-            .link()
-            .label("Views")
-            .accessibility_label("Back to views")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.leave(|_, _, cx| cx.emit(Ask::Close), window, cx)
-            }));
+        let back = back("close-view", "Views")
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
         let changed = self.changed(cx);
         let status = field(&self.text(cx), "status").filter(|s| !s.is_empty());
         let status = status.map(|s| {

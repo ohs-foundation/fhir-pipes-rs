@@ -129,6 +129,15 @@ impl OmopPage {
         self.vocabulary.update(cx, |page, cx| page.look(cx));
     }
 
+    /// Returns from the vocabulary, or from opening files.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if let Some(files) = &self.files {
+            files.update(cx, |files, cx| files.leave(cx));
+        }
+        self.vocabulary_open = false;
+        cx.notify();
+    }
+
     /// Whether a conversion is running or a vocabulary is loading.
     pub fn busy(&self, cx: &App) -> bool {
         self.running.is_some() || self.vocabulary.read(cx).loading().is_some()
