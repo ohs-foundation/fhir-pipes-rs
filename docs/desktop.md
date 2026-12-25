@@ -168,7 +168,7 @@ The tables can hold patients' data, so use a private bucket for them. For a publ
 
 An upload sends the folders `parquet`, `tiles` and `views` and the list of tables, and replaces files with the same names. It deletes a file in the bucket only if this warehouse uploaded it earlier and no longer has it. Everything else in the bucket is left there, and the app names the tables it finds that it did not upload.
 
-If the bucket already has files of a table that this warehouse also makes, for example from an earlier warehouse, both are read together there. The app warns about it. Delete the old files in the bucket, or choose another folder. If you change the bucket, its folder or what to upload, the next upload needs a preview again.
+If the bucket has files of a table that this warehouse also makes, for example from an earlier warehouse or another tool, both would be read there as one table. The app then uploads nothing and names those tables. Choose another folder in the bucket, or delete those files there. The same check is made for the upload after each refresh; the refresh itself is still done. If you change the bucket, its folder or what to upload, the next upload needs a preview again.
 
 ## OMOP
 

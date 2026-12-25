@@ -1195,6 +1195,52 @@ mod tests {
         assert!(!loaded.contains("patients"), "{loaded}");
     }
 
+    /// rclone as an S3 server of a folder, with the key testkey and s3cret.
+    struct S3 {
+        server: std::process::Child,
+        address: String,
+    }
+
+    impl Drop for S3 {
+        fn drop(&mut self) {
+            let _ = self.server.kill();
+            let _ = self.server.wait();
+        }
+    }
+
+    impl S3 {
+        fn serve(rclone: &Path, folder: &Path) -> S3 {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = free.local_addr().unwrap().to_string();
+            drop(free);
+            let server = std::process::Command::new(rclone)
+                .args(["serve", "s3", "--config", ""])
+                .args(["--auth-key", "testkey,s3cret", "--addr", &address])
+                .arg(folder)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            for _ in 0..100 {
+                if std::net::TcpStream::connect(&address).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            S3 { server, address }
+        }
+
+        fn upload(&self, path: &str) -> Upload {
+            Upload {
+                service: crate::upload::Service::Other,
+                place: format!("http://{}", self.address),
+                bucket: "maps".into(),
+                path: path.into(),
+                key_id: "testkey".into(),
+                ..Upload::default()
+            }
+        }
+    }
+
     /// Runs the real program, when `$FHIR_PIPES_BIN` names one, and rclone,
     /// when it is installed, as the uploader and as an S3 server.
     #[test]
@@ -1222,47 +1268,16 @@ mod tests {
             "clinic/parquet/locations/items.parquet",
             "clinic/parquet/locations/styles/default.json",
             "clinic/parquet/grid3_nga/part-0.parquet",
-            "clinic/parquet/patients/country=UGA/part-0.parquet",
         ];
+        let mixed = "clinic/parquet/patients/country=UGA/part-0.parquet";
         let put = |path: PathBuf| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "x").unwrap();
         };
-        for file in kept {
+        for file in kept.iter().chain([&mixed]) {
             put(bucket.join(file));
         }
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = free.local_addr().unwrap().to_string();
-        drop(free);
-        struct Server(std::process::Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let _server = Server(
-            std::process::Command::new(&rclone)
-                .args([
-                    "serve",
-                    "s3",
-                    "--config",
-                    "",
-                    "--auth-key",
-                    "testkey,s3cret",
-                ])
-                .args(["--addr", &address])
-                .arg(dir.path().join("s3"))
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(&address).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let s3 = S3::serve(&rclone, &dir.path().join("s3"));
 
         let library = Library::of(&dir.path().join("none"));
         let views: Vec<&View> = library
@@ -1274,14 +1289,7 @@ mod tests {
             source: Source::Files(vec![input]),
             schema: None,
             locations: true,
-            upload: Some(Upload {
-                service: crate::upload::Service::Other,
-                place: format!("http://{address}"),
-                bucket: "maps".into(),
-                path: "clinic".into(),
-                key_id: "testkey".into(),
-                ..Upload::default()
-            }),
+            upload: Some(s3.upload("clinic")),
             ..warehouse(&dir.path().join("w"))
         };
         let run = |w: &Warehouse, work: Work, secret: &str| {
@@ -1300,13 +1308,40 @@ mod tests {
 
         // Nothing is uploaded before the first upload was asked for.
         assert_eq!(run(&w, Work::Refresh, "s3cret").1, Outcome::Succeeded);
+        let changes = |lines: &[String]| Preview::of(lines.iter().map(|line| line.as_str()));
+        let mut started = w.clone();
+        started.upload.as_mut().unwrap().started = true;
+
+        // Files of another program in one of its tables stop each upload, and
+        // the one after a refresh too, which has made the tables by then.
+        for (w, work) in [
+            (&w, Work::PreviewUpload),
+            (&w, Work::Upload),
+            (&started, Work::Refresh),
+        ] {
+            let before = w.contents().unwrap().refreshed_at;
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            let (lines, outcome) = run(w, work, "s3cret");
+            assert!(matches!(outcome, Outcome::Failed(_)), "{lines:#?}");
+            assert_eq!(changes(&lines).mixed, ["parquet/patients"]);
+            assert_eq!(changes(&lines).copied, 0);
+            assert!(!has(patients) && !has("clinic/manifest.json"));
+            let after = w.contents().unwrap().refreshed_at;
+            assert_eq!(after > before, work == Work::Refresh);
+        }
+        let env = w.upload.as_ref().unwrap().env("s3cret").unwrap();
+        let rclone = |args: &[&str]| {
+            let mut run = std::process::Command::new(&rclone);
+            let status = run.args(args).envs(env.iter().cloned()).status().unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        rclone(&["deletefile", &format!("fhirpipes:maps/{mixed}")]);
+
         let (lines, outcome) = run(&w, Work::PreviewUpload, "s3cret");
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
-        let changes = |lines: &[String]| Preview::of(lines.iter().map(|line| line.as_str()));
         let preview = changes(&lines);
         assert!(preview.deleted.is_empty(), "{lines:#?}");
         assert_eq!(preview.left, ["parquet/grid3_nga"]);
-        assert_eq!(preview.mixed, ["parquet/patients"]);
         assert!(preview.copied > 3, "{lines:#?}");
         assert!(!has(patients));
 
@@ -1324,8 +1359,6 @@ mod tests {
         assert_eq!(tables, ["location_hierarchy", "locations"]);
 
         // Once started, a refresh ends with an upload.
-        let mut started = w.clone();
-        started.upload.as_mut().unwrap().started = true;
         let (lines, outcome) = run(&started, Work::Refresh, "s3cret");
         assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
         assert!(has(patients) && has("clinic/manifest.json") && has("clinic/catalog.sql"));
@@ -1339,14 +1372,8 @@ mod tests {
         assert!(has("clinic/parquet/old/part-0.parquet"));
         std::fs::remove_file(w.folder.join(old)).unwrap();
         // Through the server, which would not see it at once in its folder.
-        let env = w.upload.as_ref().unwrap().env("s3cret").unwrap();
-        let copied = std::process::Command::new(&rclone)
-            .arg("copyto")
-            .arg(w.folder.join("manifest.json"))
-            .arg(format!("fhirpipes:maps/{added}"))
-            .envs(env)
-            .status();
-        assert!(copied.unwrap().success());
+        let manifest = w.folder.join("manifest.json").display().to_string();
+        rclone(&["copyto", &manifest, &format!("fhirpipes:maps/{added}")]);
         let (lines, _) = run(&started, Work::PreviewUpload, "s3cret");
         assert_eq!(changes(&lines).deleted, ["old/part-0.parquet"]);
         assert!(has("clinic/parquet/old/part-0.parquet"));
@@ -1362,5 +1389,117 @@ mod tests {
         assert!(matches!(outcome, Outcome::Failed(_)), "{lines:#?}");
         let config = std::fs::read_to_string(w.folder.join(CONFIG)).unwrap();
         assert!(!config.contains("s3cret"), "{config}");
+    }
+
+    /// A warehouse with the settings file of one that the command line made
+    /// and that rclone uploaded, as ICR's DIGIT one is, replaces its files.
+    /// `$DIGIT_CONFIG` can name the settings file to try it with.
+    #[test]
+    fn an_upload_with_adopted_settings_replaces_the_files_of_the_command_line() {
+        let (Some(program), Some(rclone)) = (
+            std::env::var_os("FHIR_PIPES_BIN"),
+            crate::omop::find_program("rclone"),
+        ) else {
+            eprintln!("skipped: it needs FHIR_PIPES_BIN and rclone");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let patient = |id: &str| format!("{{\"resourceType\":\"Patient\",\"id\":\"{id}\"}}\n");
+        std::fs::write(at("one.ndjson"), patient("p1")).unwrap();
+        std::fs::write(at("two.ndjson"), patient("p1") + &patient("p2")).unwrap();
+        let view = View {
+            name: "IcrPatients".into(),
+            title: String::new(),
+            resource: "Patient".into(),
+            columns: 1,
+            json: r#"{"resourceType":"ViewDefinition","name":"IcrPatients","status":"active","resource":"Patient",
+                "select":[{"column":[{"name":"id","path":"getResourceKey()","type":"id"}]}]}"#
+                .into(),
+            own: true,
+            guide: None,
+        };
+        std::fs::create_dir_all(at("build/views")).unwrap();
+        std::fs::write(at("build/views/IcrPatients.json"), &view.json).unwrap();
+        let config = match std::env::var_os("DIGIT_CONFIG") {
+            Some(path) => std::fs::read_to_string(path).unwrap(),
+            None => "data = \"warehouse\"\nviews = \"build/views\"\n\
+                     [tables]\nstrip_prefix = [\"icr_\"]\n"
+                .to_string(),
+        };
+        // The server and the profile are not here.
+        let mut config: toml::Table = toml::from_str(&config).unwrap();
+        config.remove("server");
+        config.remove("profile");
+        let mut from_files = config.clone();
+        let source = toml::toml! { files = ["one.ndjson"] };
+        from_files.insert("source".into(), source.into());
+        std::fs::write(at("fhir-pipes.toml"), config.to_string()).unwrap();
+        std::fs::write(at("files.toml"), from_files.to_string()).unwrap();
+
+        std::fs::create_dir_all(at("s3/maps")).unwrap();
+        let s3 = S3::serve(&rclone, &at("s3"));
+        let upload = s3.upload("digit");
+        let command = |program: &std::ffi::OsStr, args: &[&str]| {
+            let mut run = std::process::Command::new(program);
+            let env = upload.env("s3cret").unwrap();
+            let run = run.args(args).envs(env).current_dir(dir.path());
+            let out = run.output().unwrap();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {errors}");
+        };
+        let refresh = ["refresh", "--config", "files.toml", "--only", "views"];
+        command(&program, &refresh);
+        std::fs::create_dir_all(at("warehouse/parquet/grid3_nga")).unwrap();
+        std::fs::write(at("warehouse/parquet/grid3_nga/part-0.parquet"), "x").unwrap();
+        let sync = ["sync", "warehouse/parquet", "fhirpipes:maps/digit/parquet"];
+        command(rclone.as_os_str(), &sync);
+
+        fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+            let mut found = BTreeMap::new();
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                match path.is_dir() {
+                    true => found.extend(files(&path)),
+                    false => {
+                        found.insert(path.clone(), std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+            found
+        }
+        let bucket = at("s3/maps/digit/parquet");
+        let before = files(&bucket);
+        let part = bucket.join("patients/country=__HIVE_DEFAULT_PARTITION__/part-0.parquet");
+        assert!(before.contains_key(&part), "{:?}", before.keys());
+
+        let w = Warehouse {
+            source: Source::Files(vec![at("two.ndjson")]),
+            views: vec!["IcrPatients".into()],
+            schema: None,
+            settings_file: Some(at("fhir-pipes.toml")),
+            upload: Some(Upload {
+                started: true,
+                ..upload.clone()
+            }),
+            ..warehouse(&at("w"))
+        };
+        w.prepare(None, &[&view], &[]).unwrap();
+        let env = upload.env("s3cret").unwrap();
+        let call = w.call(None, None, env, Work::Refresh);
+        let (_run, events) = call.start(Path::new(&program)).unwrap();
+        let (lines, outcome) = collect(&events);
+        assert_eq!(outcome, Outcome::Succeeded, "{lines:#?}");
+        let changes = Preview::of(lines.iter().map(|line| line.as_str()));
+        assert_eq!(changes.left, ["parquet/grid3_nga"]);
+        assert!(changes.mixed.is_empty());
+
+        // The same files, and the one of the table is now this warehouse's.
+        let after = files(&bucket);
+        assert!(after.keys().eq(before.keys()), "{:?}", after.keys());
+        assert_ne!(after[&part], before[&part]);
+        let own = "parquet/patients/country=__HIVE_DEFAULT_PARTITION__/part-0.parquet";
+        assert_eq!(after[&part], std::fs::read(w.folder.join(own)).unwrap());
+        assert_eq!(w.contents().unwrap().rows["patients"], 2);
     }
 }

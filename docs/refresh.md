@@ -372,6 +372,9 @@ would upload. A file in one of the `dirs` that the warehouse does not have is
 deleted from the bucket, unless `exclude` names it. The rest of the bucket is
 left alone. With `uploaded_list = "uploaded.json"`, a file in the warehouse, the
 push keeps a list of what it uploaded and deletes only files on that list. It
-leaves files that something else put there, and names their tables. `--only push` uploads what the last refresh made. `catalog = false`
+leaves files that something else put there, and names their tables. If some are
+in a table that this warehouse makes too, both would be read as one table, so
+the push uploads nothing and fails; the refreshed warehouse stays as it is.
+`--only push` uploads what the last refresh made. `catalog = false`
 leaves out `catalog.sql` and the other files of `[catalog]`, which name every
 table.

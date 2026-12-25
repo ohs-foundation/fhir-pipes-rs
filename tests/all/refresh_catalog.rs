@@ -335,18 +335,38 @@ fn a_push_with_a_list_deletes_only_what_it_uploaded() {
     put(&data, own);
     put(&mirror, other);
     put(&mirror, mixed);
+    // Both would be read as one table.
+    push()
+        .failure()
+        .stdout(has("left parquet/visits in the bucket: 1"))
+        .stdout(has("files of this warehouse too"))
+        .stderr(has("did not upload in parquet/visits, which"));
+    assert!(!mirror.join(own).exists() && !mirror.join("parquet/locations").exists());
+    assert!(!data.join("uploaded.json").exists());
+
+    fs::remove_file(mirror.join(mixed)).unwrap();
     push()
         .success()
-        .stdout(has("left parquet/grid in the bucket: 1 not uploaded"))
-        .stdout(has("left parquet/visits in the bucket: 1"))
-        .stdout(has("files of this warehouse too"));
+        .stdout(has("left parquet/grid in the bucket: 1 not uploaded"));
     assert!(mirror.join(own).is_file());
+
+    // What an upload that stopped halfway sent is this warehouse's own.
+    let half = "parquet/visits/part-1.parquet";
+    put(&data, half);
+    let works = fs::read_to_string(&rclone).unwrap();
+    fs::write(&rclone, format!("{works}[ \"$1\" != copy ] || exit 1\n")).unwrap();
+    push().failure();
+    assert!(mirror.join(half).is_file());
+    fs::write(&rclone, works).unwrap();
+    fs::remove_file(data.join(half)).unwrap();
+    push().success();
+    assert!(!mirror.join(half).exists());
 
     // Its own table goes with the warehouse's, and what others put there stays.
     fs::remove_file(data.join(own)).unwrap();
     push().success();
     assert!(!mirror.join(own).exists());
-    assert!(mirror.join(other).is_file() && mirror.join(mixed).is_file());
+    assert!(mirror.join(other).is_file());
     let list = fs::read_to_string(data.join("uploaded.json")).unwrap();
     assert!(
         list.contains("parquet/locations/") && !list.contains("visits"),

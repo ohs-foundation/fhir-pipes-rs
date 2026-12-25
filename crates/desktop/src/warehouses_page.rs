@@ -307,12 +307,17 @@ impl WarehousesPage {
                 let took = precise_duration(refresh.started.elapsed());
                 let changes = Preview::of(refresh.lines.iter().map(|line| line.as_ref()));
                 let left = changes.about_left();
-                // Tables with files of two sources are something to act on.
-                let done = |text: String| match changes.mixed.is_empty() {
-                    true => Message::Good(text.into()),
-                    false => Message::Problem(text.into()),
-                };
+                let refused = refresh.upload.as_ref();
+                let refused = refused.and_then(|upload| changes.refused(&upload.target()));
                 refresh.message = match outcome {
+                    Outcome::Failed(_) if let Some(why) = refused => {
+                        // The tables are made before the upload is.
+                        let refreshed = match refresh.work {
+                            Work::Refresh | Work::Full => format!("Refreshed in {took}. "),
+                            Work::PreviewUpload | Work::Upload => String::new(),
+                        };
+                        Message::Problem(format!("{refreshed}{why}").into())
+                    }
                     Outcome::Succeeded => match (refresh.work, &refresh.upload) {
                         (Work::PreviewUpload, Some(upload)) => {
                             let message = would_change(&changes, upload);
@@ -321,17 +326,22 @@ impl WarehousesPage {
                         }
                         (Work::Upload, Some(upload)) => {
                             match mark_started(&mut self.warehouses, &refresh.of, upload) {
-                                Ok(()) => done(format!(
-                                    "Uploaded in {took}. From now on each refresh ends with an \
-                                     upload.{left}"
-                                )),
+                                Ok(()) => Message::Good(
+                                    format!(
+                                        "Uploaded in {took}. From now on each refresh ends with \
+                                         an upload.{left}"
+                                    )
+                                    .into(),
+                                ),
                                 Err(why) => Message::Problem(why.into()),
                             }
                         }
                         (_, Some(_)) if left.is_empty() => {
                             Message::Good(format!("Refreshed and uploaded in {took}").into())
                         }
-                        (_, Some(_)) => done(format!("Refreshed and uploaded in {took}.{left}")),
+                        (_, Some(_)) => {
+                            Message::Good(format!("Refreshed and uploaded in {took}.{left}").into())
+                        }
                         (_, None) => Message::Good(format!("Refreshed in {took}").into()),
                     },
                     Outcome::Stopped => Message::Stopped(format!("Stopped after {took}").into()),
@@ -574,11 +584,7 @@ fn would_change(preview: &Preview, upload: &Upload) -> Message {
     );
     let left = preview.about_left();
     let Some(first) = preview.deleted.first() else {
-        let text = format!("{copied} and delete none there.{left}");
-        return match preview.mixed.is_empty() {
-            true => Message::Info(text.into()),
-            false => Message::Problem(text.into()),
-        };
+        return Message::Info(format!("{copied} and delete none there.{left}").into());
     };
     Message::Problem(
         format!(
