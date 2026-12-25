@@ -332,9 +332,9 @@ impl Preview {
         // All of them: each has to be dealt with.
         let names = self.mixed.join(", ");
         Some(format!(
-            "Nothing was uploaded to {target}. It has files that this warehouse did not upload \
-             in {names}. This warehouse makes the same, so its rows and theirs would be read as \
-             one table. Choose another folder in the bucket, or delete those files there."
+            "Nothing was uploaded to {target}. It already has files from elsewhere for {names}, \
+             which this warehouse makes too. Whoever reads the bucket would get both sets of \
+             rows. Choose another folder in the bucket, or delete those files there."
         ))
     }
 }
@@ -464,7 +464,7 @@ mod tests {
             "{about}"
         );
         let refused = preview.refused("maps/clinic").unwrap();
-        assert!(refused.contains("in parquet/patients."), "{refused}");
+        assert!(refused.contains("for parquet/patients,"), "{refused}");
         preview.left = ["a", "b", "c", "d"].map(String::from).into();
         assert!(preview.about_left().contains(": a, b and 2 more."));
         assert_eq!(Preview::default().about_left(), "");
