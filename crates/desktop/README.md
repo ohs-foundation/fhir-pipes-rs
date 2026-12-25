@@ -326,8 +326,11 @@ The upload is the `push` step of `fhir-pipes refresh`, which runs `rclone`.
 - The preview is `--only push --dry-run`. Until the first upload, a refresh runs without
   `--push`.
 - `exclude` keeps rclone from deleting Portolan's files in `parquet/locations/`.
-- Two warehouses cannot use the same folder of a bucket: each would delete what the other
-  uploaded.
+- `uploaded_list` is a file in the warehouse, `uploaded-….json`, one for each folder of a bucket.
+  Only what is on it is deleted in the bucket. The app names the tables it finds there that are
+  not on it, and warns when the warehouse has a table of the same name.
+- Two warehouses cannot use the same folder of a bucket: each would replace the other's
+  `manifest.json` and tables of the same name.
 
 ## OMOP
 

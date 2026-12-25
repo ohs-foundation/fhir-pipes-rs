@@ -304,6 +304,60 @@ fn a_push_goes_to_a_folder_of_the_bucket() {
         .stderr(has("not a folder in the bucket"));
 }
 
+/// With `uploaded_list` a push deletes only what an earlier one uploaded.
+#[test]
+#[cfg(unix)]
+fn a_push_with_a_list_deletes_only_what_it_uploaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mirror, log) = (dir.path().join("mirror"), dir.path().join("rclone.log"));
+    let rclone = fake_rclone(dir.path());
+    let (root, config) = setup(
+        NOWHERE,
+        &format!(
+            "\n[tools]\nrclone = '{}'\n\n[push]\nremote = \"r\"\nbucket = \"bkt\"\nuploaded_list = \"uploaded.json\"\n",
+            rclone.display()
+        ),
+    );
+    let data = root.path().join("data");
+    let put = |at: &Path, file: &str| {
+        let path = at.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    };
+    let push = || {
+        let mut run = cmd(&config);
+        run.args(["--only", "push", "--push"]);
+        run.env("MIRROR", &mirror).env("LOG", &log).assert()
+    };
+    let own = "parquet/visits/part-0.parquet";
+    let other = "parquet/grid/part-0.parquet";
+    let mixed = "parquet/visits/old.parquet";
+    put(&data, own);
+    put(&mirror, other);
+    put(&mirror, mixed);
+    push()
+        .success()
+        .stdout(has("left parquet/grid in the bucket: 1 not uploaded"))
+        .stdout(has("left parquet/visits in the bucket: 1"))
+        .stdout(has("files of this warehouse too"));
+    assert!(mirror.join(own).is_file());
+
+    // Its own table goes with the warehouse's, and what others put there stays.
+    fs::remove_file(data.join(own)).unwrap();
+    push().success();
+    assert!(!mirror.join(own).exists());
+    assert!(mirror.join(other).is_file() && mirror.join(mixed).is_file());
+    let list = fs::read_to_string(data.join("uploaded.json")).unwrap();
+    assert!(
+        list.contains("parquet/locations/") && !list.contains("visits"),
+        "{list}"
+    );
+
+    // A list that cannot be read is not taken as an empty one.
+    fs::write(data.join("uploaded.json"), "[").unwrap();
+    push().failure().stderr(has("not a list of uploaded files"));
+}
+
 /// A relative --data, and a table named after a SQL keyword.
 #[test]
 fn the_catalog_takes_a_relative_data_dir_and_keyword_table_names() {

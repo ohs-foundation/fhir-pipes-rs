@@ -95,6 +95,7 @@ pub struct PushSection<'a> {
     files: &'static [&'static str],
     exclude: Vec<&'a str>,
     catalog: bool,
+    uploaded_list: String,
 }
 
 impl Upload {
@@ -189,7 +190,19 @@ impl Upload {
             exclude,
             // They name every table.
             catalog: self.what != What::Locations,
+            uploaded_list: self.list(),
         }
+    }
+
+    /// The file in the warehouse that lists what was uploaded. Each folder of
+    /// a bucket has its own: what is in one says nothing about another.
+    fn list(&self) -> String {
+        let mut crc = flate2::Crc::new();
+        for part in [&self.place, &self.bucket, &self.path] {
+            crc.update(part.as_bytes());
+            crc.update(b"\n");
+        }
+        format!("uploaded-{:08x}.json", crc.sum())
     }
 
     /// The variables that define the rclone remote, with an empty secret
@@ -258,21 +271,34 @@ fn origin(address: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{host}"))
 }
 
-/// What a dry run said an upload would do.
+/// What an upload said it did, or a dry run that it would do.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Preview {
     pub copied: usize,
     /// The files in the bucket that would be deleted.
     pub deleted: Vec<String>,
+    /// The tables in the bucket that this warehouse did not upload.
+    pub left: Vec<String>,
+    /// The tables of this warehouse with files there that it did not upload.
+    pub mixed: Vec<String>,
 }
 
 impl Preview {
     /// Counts the lines that rclone writes with `--dry-run`, such as
     /// `2026/01/01 00:00:00 NOTICE: a/b.parquet: Skipped copy as --dry-run is
-    /// set (size 1Ki)`.
+    /// set (size 1Ki)`, and the lines of fhir-pipes about what it leaves.
     pub fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> Preview {
         let mut preview = Preview::default();
         for line in lines {
+            if let Some(line) = line.strip_prefix("   left ") {
+                if let Some((table, about)) = line.split_once(" in the bucket: ") {
+                    match about.ends_with("files of this warehouse too") {
+                        true => preview.mixed.push(table.to_string()),
+                        false => preview.left.push(table.to_string()),
+                    }
+                }
+                continue;
+            }
             let Some((_, line)) = line.split_once(" NOTICE: ") else {
                 continue;
             };
@@ -284,6 +310,31 @@ impl Preview {
             }
         }
         preview
+    }
+
+    /// What is left in the bucket, in sentences that follow another. Empty
+    /// when it has only what this warehouse uploaded.
+    pub fn about_left(&self) -> String {
+        let some = |names: &[String]| match names {
+            [first, second, _, _, ..] => {
+                format!("{first}, {second} and {} more", names.len() - 2)
+            }
+            names => names.join(", "),
+        };
+        let mut about = String::new();
+        if !self.left.is_empty() {
+            let names = some(&self.left);
+            about += &format!(" Left alone, as this warehouse did not upload it: {names}.");
+        }
+        if !self.mixed.is_empty() {
+            let names = some(&self.mixed);
+            about += &format!(
+                " The bucket also has files that this warehouse did not upload in {names}, \
+                 which it uploads too. Whoever reads that table there gets both. If they are \
+                 from an earlier warehouse, delete them in the bucket."
+            );
+        }
+        about
     }
 }
 
@@ -355,6 +406,23 @@ mod tests {
     }
 
     #[test]
+    fn each_folder_of_a_bucket_has_its_own_list() {
+        let one = upload().checked().unwrap();
+        let what = Upload {
+            what: What::Tables,
+            ..one.clone()
+        };
+        assert_eq!(one.list(), what.list());
+        let other = Upload {
+            path: String::new(),
+            ..one.clone()
+        };
+        assert_ne!(one.list(), other.list());
+        // The lists of earlier versions are found by it.
+        assert_eq!(one.list(), "uploaded-91cd1f0d.json");
+    }
+
+    #[test]
     fn what_a_settings_file_leaves_out_is_left_out_too() {
         let others = ["*.tmp".to_string(), ".DS_Store".to_string()];
         let upload = upload();
@@ -370,12 +438,29 @@ mod tests {
             "2026/12/24 17:26:42 NOTICE: p/part-0.parquet: Skipped copy as --dry-run is set (size 9Ki)",
             "2026/12/24 17:26:42 NOTICE: old/part-0.parquet: Skipped delete as --dry-run is set (size 3)",
             "2026/12/24 17:26:42 NOTICE:    20.306 KiB / 20.306 KiB, 100%, 0 B/s, ETA -",
+            "   left parquet/grid in the bucket: 3 not uploaded from this warehouse",
+            "   left parquet/patients in the bucket: 1 not uploaded from this warehouse, which has files of this warehouse too",
             "   parquet/",
         ];
+        let mut preview = Preview::of(lines);
         let expected = Preview {
             copied: 1,
             deleted: vec!["old/part-0.parquet".into()],
+            left: vec!["parquet/grid".into()],
+            mixed: vec!["parquet/patients".into()],
         };
-        assert_eq!(Preview::of(lines), expected);
+        assert_eq!(preview, expected);
+        let about = preview.about_left();
+        assert!(
+            about.contains("did not upload it: parquet/grid."),
+            "{about}"
+        );
+        assert!(
+            about.contains("did not upload in parquet/patients,"),
+            "{about}"
+        );
+        preview.left = ["a", "b", "c", "d"].map(String::from).into();
+        assert!(preview.about_left().contains(": a, b and 2 more."));
+        assert_eq!(Preview::default().about_left(), "");
     }
 }

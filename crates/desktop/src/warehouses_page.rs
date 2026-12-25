@@ -305,30 +305,33 @@ impl WarehousesPage {
                 refresh.busy = false;
                 refresh.run = None;
                 let took = precise_duration(refresh.started.elapsed());
+                let changes = Preview::of(refresh.lines.iter().map(|line| line.as_ref()));
+                let left = changes.about_left();
+                // Tables with files of two sources are something to act on.
+                let done = |text: String| match changes.mixed.is_empty() {
+                    true => Message::Good(text.into()),
+                    false => Message::Problem(text.into()),
+                };
                 refresh.message = match outcome {
                     Outcome::Succeeded => match (refresh.work, &refresh.upload) {
                         (Work::PreviewUpload, Some(upload)) => {
-                            let lines = refresh.lines.iter().map(|line| line.as_ref());
-                            let preview = Preview::of(lines);
-                            let message = would_change(&preview, upload);
-                            refresh.preview = Some(preview);
+                            let message = would_change(&changes, upload);
+                            refresh.preview = Some(changes);
                             message
                         }
                         (Work::Upload, Some(upload)) => {
                             match mark_started(&mut self.warehouses, &refresh.of, upload) {
-                                Ok(()) => Message::Good(
-                                    format!(
-                                        "Uploaded in {took}. From now on each refresh ends with \
-                                         an upload."
-                                    )
-                                    .into(),
-                                ),
+                                Ok(()) => done(format!(
+                                    "Uploaded in {took}. From now on each refresh ends with an \
+                                     upload.{left}"
+                                )),
                                 Err(why) => Message::Problem(why.into()),
                             }
                         }
-                        (_, Some(_)) => {
+                        (_, Some(_)) if left.is_empty() => {
                             Message::Good(format!("Refreshed and uploaded in {took}").into())
                         }
+                        (_, Some(_)) => done(format!("Refreshed and uploaded in {took}.{left}")),
                         (_, None) => Message::Good(format!("Refreshed in {took}").into()),
                     },
                     Outcome::Stopped => Message::Stopped(format!("Stopped after {took}").into()),
@@ -569,13 +572,18 @@ fn would_change(preview: &Preview, upload: &Upload) -> Message {
         files(preview.copied),
         upload.target()
     );
+    let left = preview.about_left();
     let Some(first) = preview.deleted.first() else {
-        return Message::Info(format!("{copied} and delete none there.").into());
+        let text = format!("{copied} and delete none there.{left}");
+        return match preview.mixed.is_empty() {
+            true => Message::Info(text.into()),
+            false => Message::Problem(text.into()),
+        };
     };
     Message::Problem(
         format!(
             "{copied} and delete {} there that this warehouse does not have, such as {first}. \
-             The output lists them.",
+             The output lists them.{left}",
             files(preview.deleted.len())
         )
         .into(),

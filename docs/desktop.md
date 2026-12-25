@@ -166,7 +166,9 @@ A warehouse can be uploaded to a bucket on Amazon S3, Cloudflare R2 or another S
 
 The tables can hold patients' data, so use a private bucket for them. For a public bucket, choose "Only Location files and map tiles". One warehouse has one upload.
 
-An upload makes the folders `parquet`, `tiles` and `views` in the bucket the same as the warehouse's: a file there that the warehouse does not have is deleted. The rest of the bucket is left alone, and so are the catalog files that Portolan keeps between the Location files. If you change the bucket, its folder or what to upload, the next upload needs a preview again.
+An upload sends the folders `parquet`, `tiles` and `views` and the list of tables, and replaces files with the same names. It deletes a file in the bucket only if this warehouse uploaded it earlier and no longer has it. Everything else in the bucket is left there, and the app names the tables it finds that it did not upload.
+
+If the bucket already has files of a table that this warehouse also makes, for example from an earlier warehouse, both are read together there. The app warns about it. Delete the old files in the bucket, or choose another folder. If you change the bucket, its folder or what to upload, the next upload needs a preview again.
 
 ## OMOP
 

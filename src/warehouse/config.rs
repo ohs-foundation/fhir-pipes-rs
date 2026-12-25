@@ -196,6 +196,9 @@ pub struct PushFile {
     /// Whether the files of [catalog] go too.
     #[serde(default = "yes")]
     pub catalog: bool,
+    /// A file in the warehouse that lists what was uploaded. With it only
+    /// those files are deleted from the bucket, and others are left there.
+    pub uploaded_list: Option<PathBuf>,
 }
 
 impl PushFile {
